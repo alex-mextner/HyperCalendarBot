@@ -1,5 +1,15 @@
-import { describe, expect, test } from 'bun:test';
+import { Database } from 'bun:sqlite';
+import { afterEach, describe, expect, mock, test } from 'bun:test';
+import { migrations } from '../../../src/database/migrations.ts';
+import { NotificationPreferencesRepository } from '../../../src/database/repositories/notification-preferences.repository.ts';
+import { TelegramSessionRepository } from '../../../src/database/repositories/telegram-session.repository.ts';
+import { UserRepository } from '../../../src/database/repositories/user.repository.ts';
+import { runMigrations } from '../../../src/database/schema.ts';
 import type { TelegramSession } from '../../../src/database/types.ts';
+import { encryptBlob } from '../../../src/services/crypto/session-crypto.ts';
+import { NotificationPreferencesService } from '../../../src/services/notification/preferences.ts';
+import { SessionBridge } from '../../../src/services/telegram-session/session-bridge.ts';
+import { makeCallbackTap } from '../../helpers/callback-handler.ts';
 
 function makeSession(overrides: Partial<TelegramSession> = {}): TelegramSession {
   return {
@@ -110,5 +120,52 @@ describe('settingsCategoryKeyboard', () => {
     const kb = settingsCategoryKeyboard('en', false);
     const kbJson = JSON.stringify(kb);
     expect(kbJson).toContain('stg:telegram');
+  });
+});
+
+describe('disconnect (stg:tg_disconnect_confirm)', () => {
+  const masterKey = Buffer.alloc(32, 7);
+  const original = { ...SessionBridge };
+  afterEach(() => Object.assign(SessionBridge, original));
+
+  async function disconnect(reconnectDuringLogout: boolean) {
+    const { handleSettingsCallback } = await import('../../../src/bot/commands/settings.ts');
+    const db = new Database(':memory:');
+    runMigrations(db, migrations);
+    const user = new UserRepository(db).create({ telegram_id: 100, language: 'en' });
+    const sessionRepo = new TelegramSessionRepository(db);
+    const replacement = encryptBlob(Buffer.from('synthetic S2'), masterKey);
+    sessionRepo.upsert(100, encryptBlob(Buffer.from('synthetic S1'), masterKey), '+1 ••• 0001', 'synthetic-hash');
+    SessionBridge.createTempSessionFile = mock(async () => '/tmp/synthetic-disconnect.session');
+    SessionBridge.cleanupTempFile = mock(async () => {});
+    SessionBridge.logOut = mock(async () => {
+      if (reconnectDuringLogout) sessionRepo.upsert(100, replacement, '+1 ••• 0002', 'synthetic-hash');
+      return { success: true as const, data: { status: 'ok' as const } };
+    });
+    const prefsService = new NotificationPreferencesService(new NotificationPreferencesRepository(db));
+    const { ctx, editText } = makeCallbackTap('stg:tg_disconnect_confirm', user);
+    await handleSettingsCallback(ctx, user, 'tg_disconnect_confirm', prefsService, undefined, undefined, undefined, {
+      sessionRepo,
+      masterKey,
+      enterScene: async () => {},
+    });
+    const result = { session: sessionRepo.findByUserId(100), text: String(editText.mock.calls[0]?.[0]), replacement };
+    db.close();
+    return result;
+  }
+
+  test('revokes the logged-out session', async () => {
+    const { session, text } = await disconnect(false);
+    expect(session?.status).toBe('revoked');
+    expect(text).toContain('disconnected');
+  });
+
+  test('a reconnect that lands while the remote logout is pending stays active and is shown as connected', async () => {
+    const { session, text, replacement } = await disconnect(true);
+    expect(session?.status).toBe('active');
+    expect(Buffer.from(session!.encrypted_session).equals(replacement)).toBe(true);
+    expect(text).toContain('connected');
+    expect(text).toContain('0002');
+    expect(text).not.toContain('disconnected');
   });
 });

@@ -2,6 +2,9 @@ import contextlib, importlib.util, io, json, sys, types, unittest
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
+# connect-session.py imports its sibling session_errors module, as it does when run as a script.
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+
 
 class Revoked(Exception):
     ID = "SESSION_REVOKED"

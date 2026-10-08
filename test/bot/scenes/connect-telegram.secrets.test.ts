@@ -126,6 +126,7 @@ function makeRuntime(options: { messagesPerMinute?: number } = {}) {
       submitCode: () => Promise.resolve({ success: true, data: { status: '2fa_required' } }),
       submitPassword: () => Promise.resolve({ success: true, data: { status: 'ok' } }),
       kill: () => undefined,
+      aborted: false,
     }),
   ];
 

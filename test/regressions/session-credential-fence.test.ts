@@ -48,4 +48,25 @@ describe('incident: async session expiry must be credential-bound', () => {
     sessions.setTzConsentAt(10, 'never');
     assert.equal(sessions.expireIfCurrent(10, credential), true);
   });
+
+  test('disconnecting S1 cannot revoke S2 installed while the remote logout was pending', () => {
+    const old = Buffer.from('test-only-old-ciphertext');
+    const current = Buffer.from('test-only-new-ciphertext');
+    sessions.upsert(10, old, 'masked', 'test-phone');
+    sessions.upsert(10, current, 'masked', 'test-phone');
+    assert.equal(sessions.revokeIfCurrent(10, old), false);
+    assert.equal(sessions.getActive(10)?.status, 'active');
+    assert.deepEqual(Buffer.from(sessions.getActive(10)!.encrypted_session), current);
+  });
+
+  test('disconnect revokes the credential it logged out, active or already expired', () => {
+    const credential = Buffer.from('test-only-current');
+    sessions.upsert(10, credential, 'masked', 'test-phone');
+    assert.equal(sessions.revokeIfCurrent(10, credential), true);
+    assert.equal(sessions.findByUserId(10)?.status, 'revoked');
+    sessions.upsert(10, credential, 'masked', 'test-phone');
+    assert.equal(sessions.expireIfCurrent(10, credential), true);
+    assert.equal(sessions.revokeIfCurrent(10, credential), true);
+    assert.equal(sessions.findByUserId(10)?.status, 'revoked');
+  });
 });

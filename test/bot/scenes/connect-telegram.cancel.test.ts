@@ -4,6 +4,7 @@ import {
   type ConnectTelegramDeps,
   createConnectTelegramScene,
 } from '../../../src/bot/scenes/connect-telegram.scene.ts';
+import { t } from '../../../src/config/constants.ts';
 import type { DatabaseService } from '../../../src/database/index.ts';
 import type { ContactRepository } from '../../../src/database/repositories/contact.repository.ts';
 import type { EventRepository } from '../../../src/database/repositories/event.repository.ts';
@@ -63,6 +64,7 @@ function makeCtx(overrides: {
   userId?: number;
   lang?: 'en' | 'ru';
   stepId?: number;
+  params?: { pendingEventId?: number; pendingInviteeIds?: number[] };
 }): MockCtx {
   const activeType = overrides.activeType ?? 'callback_query';
   const state: SceneState = overrides.state ?? {};
@@ -76,7 +78,7 @@ function makeCtx(overrides: {
     from: { id: overrides.userId ?? 100 },
     scene: {
       state,
-      params: {},
+      params: overrides.params ?? {},
       step: {
         id: overrides.stepId ?? 2,
         firstTime: false,
@@ -298,5 +300,109 @@ describe('connect-telegram: Cancel authorization button', () => {
     expect(text).toBe('Неверный формат. Используй международный формат: +79001234567');
     expect(opts?.reply_markup).toBeDefined();
     expect(ctx.scene.exit).not.toHaveBeenCalled();
+  });
+});
+
+describe('connect-telegram: a replaced or cancelled login never persists its session', () => {
+  const original = { ...SessionBridge };
+  afterEach(() => Object.assign(SessionBridge, original));
+
+  function sceneWithUpsertSpy() {
+    const upsert = mock(() => undefined);
+    const sessionRepo = {
+      findByUserId: () => null,
+      findByPhoneHash: () => null,
+      upsert,
+    } as unknown as TelegramSessionRepository;
+    const scene = createConnectTelegramScene(
+      sessionRepo,
+      { TELEGRAM_SESSION_MASTER_KEY: '0'.repeat(64) },
+      mockComposer,
+    );
+    return { scene, upsert };
+  }
+
+  function abortedHandle() {
+    const ok = { success: true as const, data: { status: 'ok' as const } };
+    return {
+      phoneCodeHash: 'synthetic',
+      aborted: true,
+      submitCode: mock(async () => ok),
+      submitPassword: mock(async () => ok),
+      kill: () => {},
+    };
+  }
+
+  for (const { step, text } of [
+    { step: 2, text: '1 2 3 4 5' },
+    { step: 3, text: 'synthetic password' },
+  ]) {
+    test(`step ${step}: a sign-in result from a superseded process is discarded without touching the new flow`, async () => {
+      const cleanup = mock(async (_path: string) => {});
+      SessionBridge.cleanupTempFile = cleanup;
+      const handle = abortedHandle();
+      SessionBridge.getLiveAuthHandle = () => handle;
+      const { scene, upsert } = sceneWithUpsertSpy();
+      const ctx = makeCtx({
+        activeType: 'message',
+        text,
+        stepId: step,
+        state: { encryptedPhoneHex: 'abcd', sessionPath: '/tmp/synthetic-old.session' },
+      });
+      await getStepFns(scene)[step]!(ctx, NOOP_NEXT);
+      expect(upsert).not.toHaveBeenCalled();
+      expect(ctx.scene.exit).not.toHaveBeenCalled();
+      expect(ctx.send).not.toHaveBeenCalled();
+      expect(cleanup).toHaveBeenCalledWith('/tmp/synthetic-old.session');
+    });
+  }
+});
+
+describe('connect-telegram: post-connect invitation batch', () => {
+  function batchScene(results: { success: boolean }[]) {
+    const sendInvitation = mock((_eventId: number, _inviterId: number, _inviteeId: number) => ({
+      ...results.shift()!,
+      invitation: undefined,
+    }));
+    const deps: ConnectTelegramDeps = {
+      eventRepo: { findById: () => null } as unknown as EventRepository,
+      userRepo: { findByTelegramId: () => null } as unknown as UserRepository,
+      contactRepo: { findByTelegramId: () => null } as unknown as ContactRepository,
+      invitationService: { sendInvitation } as unknown as InvitationService,
+    };
+    const scene = createConnectTelegramScene(
+      { findByUserId: () => null } as unknown as TelegramSessionRepository,
+      { TELEGRAM_SESSION_MASTER_KEY: '0'.repeat(64) },
+      mockComposer,
+      deps,
+    );
+    return { scene, sendInvitation };
+  }
+
+  test("a stale offer button for another event never sends this offer's invitees", async () => {
+    const { scene, sendInvitation } = batchScene([{ success: true }]);
+    const ctx = makeCtx({
+      data: 'ct:send_all:41',
+      stepId: 4,
+      lang: 'en',
+      params: { pendingEventId: 42, pendingInviteeIds: [5000000001] },
+    });
+    await getStepFns(scene)[4]!(ctx, NOOP_NEXT);
+    expect(sendInvitation).not.toHaveBeenCalled();
+    expect(ctx.send.mock.calls.map((call) => call[0])).toEqual([t('en').connectTelegram.pendingOfferStale]);
+    expect(ctx.scene.exit).toHaveBeenCalledTimes(1);
+  });
+
+  test('the reply counts only invitations that were actually created', async () => {
+    const { scene, sendInvitation } = batchScene([{ success: false }, { success: false }]);
+    const ctx = makeCtx({
+      data: 'ct:send_all:42',
+      stepId: 4,
+      lang: 'en',
+      params: { pendingEventId: 42, pendingInviteeIds: [5000000001, 5000000002] },
+    });
+    await getStepFns(scene)[4]!(ctx, NOOP_NEXT);
+    expect(sendInvitation).toHaveBeenCalledTimes(2);
+    expect(ctx.send.mock.calls.map((call) => call[0])).toEqual([t('en').connectTelegram.pendingNoneSent]);
   });
 });

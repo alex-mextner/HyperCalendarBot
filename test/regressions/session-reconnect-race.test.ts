@@ -73,3 +73,62 @@ test('keepalive snapshot cannot expire a reconnected user', async () => {
   expect(notify).not.toHaveBeenCalled();
   expect(cleanup).toHaveBeenCalledTimes(1);
 });
+
+test('disconnect during a pending send stays revoked and is not reported as an expiry', async () => {
+  const userId = 8765403;
+  sessions.upsert(userId, encryptBlob(Buffer.from('only session'), key), 'masked', 'synthetic-phone');
+  const started = Promise.withResolvers<void>();
+  const result = Promise.withResolvers<typeof expired>();
+  SessionBridge.sendAsUser = mock(async () => {
+    started.resolve();
+    return result.promise;
+  });
+  const notify = mock(() => {});
+  const send = createConnectedUserSender({ sessionRepo: sessions, masterKey: key, onSessionExpired: notify });
+  const pending = send(userId, 9000, 'synthetic message');
+  await started.promise;
+  const loggedOut = sessions.getActive(userId)!.encrypted_session;
+  expect(sessions.revokeIfCurrent(userId, loggedOut)).toBe(true);
+  result.resolve(expired);
+  expect(await pending).toBe(false);
+  expect(sessions.findByUserId(userId)?.status).toBe('revoked');
+  expect(notify).not.toHaveBeenCalled();
+});
+
+test('reconnecting twice: late failures of S1 and S2 cannot expire S3, a real S3 failure notifies once', async () => {
+  const userId = 8765404;
+  const credentials = ['s1', 's2', 's3'].map((name) => encryptBlob(Buffer.from(name), key));
+  sessions.upsert(userId, credentials[0]!, 'masked', 'synthetic-phone');
+  const calls: { started: PromiseWithResolvers<void>; result: PromiseWithResolvers<typeof expired> }[] = [];
+  SessionBridge.sendAsUser = mock(async () => {
+    const call = calls.shift()!;
+    call.started.resolve();
+    return call.result.promise;
+  });
+  const notify = mock(() => {});
+  const send = createConnectedUserSender({ sessionRepo: sessions, masterKey: key, onSessionExpired: notify });
+  const inFlight = async (credentialIndex: number) => {
+    const call = { started: Promise.withResolvers<void>(), result: Promise.withResolvers<typeof expired>() };
+    calls.push(call);
+    const pending = send(userId, 9000 + credentialIndex, 'synthetic message');
+    await call.started.promise;
+    sessions.upsert(userId, credentials[credentialIndex + 1]!, 'masked', 'synthetic-phone');
+    return { pending, call };
+  };
+  const first = await inFlight(0);
+  const second = await inFlight(1);
+  second.call.result.resolve(expired);
+  first.call.result.resolve(expired);
+  expect(await Promise.all([first.pending, second.pending])).toEqual([false, false]);
+  expect(Buffer.from(sessions.getActive(userId)!.encrypted_session).equals(credentials[2]!)).toBe(true);
+  expect(notify).not.toHaveBeenCalled();
+
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const call = { started: Promise.withResolvers<void>(), result: Promise.withResolvers<typeof expired>() };
+    calls.push(call);
+    call.result.resolve(expired);
+    expect(await send(userId, 9100, 'synthetic message')).toBe(false);
+  }
+  expect(sessions.findByUserId(userId)?.status).toBe('expired');
+  expect(notify).toHaveBeenCalledTimes(1);
+});
