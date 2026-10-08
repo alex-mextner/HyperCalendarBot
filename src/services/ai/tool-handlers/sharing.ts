@@ -798,13 +798,16 @@ export async function handleProposeEdit(ctx: AgentContext, input: ProposeEditInp
   if (ctx.sender?.sendEditProposal) {
     const ownerId = ctx.eventService.getEventOwnerId(input.event_id);
     if (ownerId) {
-      const proposerName = ctx.user.first_name ?? ctx.user.username ?? `User ${ctx.user.telegram_id}`;
+      // Sent as HTML: everything here comes from the proposer or the model (#737)
+      const proposerName = escapeHtml(ctx.user.first_name ?? ctx.user.username ?? `User ${ctx.user.telegram_id}`);
       const changeLines = Object.entries(changes)
-        .map(([k, v]) => `  ${k}: ${v ?? '(remove)'}`)
+        .map(([k, v]) => `  ${escapeHtml(k)}: ${v === null ? '(remove)' : escapeHtml(v)}`)
         .join('\n');
-      const text = `📝 <b>Edit proposal</b> from ${proposerName}:\n${changeLines}${input.reason ? `\n\nReason: ${input.reason}` : ''}`;
+      const reason = input.reason ? `\n\nReason: ${escapeHtml(input.reason)}` : '';
+      const text = `📝 <b>Edit proposal</b> from ${proposerName}:\n${changeLines}${reason}`;
       try {
-        await ctx.sender.sendEditProposal(ownerId, text, proposal.id);
+        // The sender answers null when Telegram refused the message
+        ownerNotified = (await ctx.sender.sendEditProposal(ownerId, text, proposal.id)) !== null;
       } catch (err) {
         deliveryLogger.error(
           { err, proposalId: proposal.id, ownerId },

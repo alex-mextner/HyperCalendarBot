@@ -2243,5 +2243,73 @@ describe('sharing tool handlers', () => {
         expect(notices).toEqual([]);
       });
     });
+
+    // The notice is sent with parse_mode HTML: unescaped proposer text could restyle the owner's
+    // Accept/Reject message, and an unsupported tag made the send fail so the owner never saw it (#737).
+    describe('the owner notice shows proposer text literally (#737)', () => {
+      function noticeCtx(editProposalRepo: EditProposalRepository, firstName: string, notices: string[]) {
+        return makeCtx({
+          user: { ...userRepo.findByTelegramId(USER_ID)!, first_name: firstName },
+          sharing: {
+            sharedEventRepo,
+            invitationRepo,
+            invitationService,
+            sharingSettingsRepo,
+            sharingService,
+            privacyService,
+            editProposalRepo,
+          },
+          sender: {
+            sendMessage: async () => ({ message_id: 1 }),
+            editMessageText: async () => {},
+            sendEditProposal: async (_ownerId, text) => {
+              notices.push(text);
+              return { message_id: 42 };
+            },
+          },
+        });
+      }
+
+      function invitedEvent(): number {
+        const event = eventService.createEvent({
+          user_id: OTHER_USER_ID,
+          title: 'Planning',
+          start_at: '2026-03-20T10:00:00Z',
+          timezone: 'UTC',
+        });
+        invitationRepo.create({ event_id: event.id, inviter_id: OTHER_USER_ID, invitee_id: USER_ID });
+        return event.id;
+      }
+
+      test('tags in the name, field, value and reason reach the owner escaped', async () => {
+        const editProposalRepo = new EditProposalRepository(db);
+        const notices: string[] = [];
+        const result = await handleProposeEdit(noticeCtx(editProposalRepo, 'Eve <i>Admin</i>', notices), {
+          event_id: invitedEvent(),
+          changes: { title: '<b>x</b> <script>alert(1)</script>', '<u>field</u>': 'a & b' },
+          reason: 'Moved <a href="https://example.com">here</a>',
+        });
+
+        expect(result.success).toBe(true);
+        expect(notices).toHaveLength(1);
+        const notice = notices[0]!;
+        expect(notice).toContain('📝 <b>Edit proposal</b> from Eve &lt;i&gt;Admin&lt;/i&gt;:');
+        expect(notice).toContain('  title: &lt;b&gt;x&lt;/b&gt; &lt;script&gt;alert(1)&lt;/script&gt;');
+        expect(notice).toContain('  &lt;u&gt;field&lt;/u&gt;: a &amp; b');
+        expect(notice).toContain('Reason: Moved &lt;a href=&quot;https://example.com&quot;&gt;here&lt;/a&gt;');
+        expect(notice).not.toContain('<script>');
+        expect(notice).not.toContain('<i>');
+      });
+
+      test('an undelivered notice tells the agent the owner may not have seen it', async () => {
+        const editProposalRepo = new EditProposalRepository(db);
+        const ctx = noticeCtx(editProposalRepo, 'Eve', []);
+        ctx.sender = { ...ctx.sender!, sendEditProposal: async () => null };
+        const result = await handleProposeEdit(ctx, { event_id: invitedEvent(), changes: { title: 'Retro' } });
+
+        expect(result.success).toBe(true);
+        expect(result.agentHint).toContain('could NOT be delivered');
+      });
+    });
   });
 });
