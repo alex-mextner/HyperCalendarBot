@@ -32,11 +32,13 @@ RUN ln -s /usr/local/bin/bun /usr/local/bin/node
 # fetch-birthdays). Heavy deps (torch, ntgcalls, silero) run on host, not in container.
 COPY requirements.docker.txt ./
 # tgcrypto ships no aarch64 wheel, so the arm64 image (home odroid) compiles it; the
-# toolchain is removed in the same layer.
+# toolchain is removed in the same layer. uv, unlike pip, skips bytecode compilation; without
+# --compile-bytecode every new container compiles pyrogram on its first import (~28 s on the
+# odroid), which pushes the first send-as-user.py after a deploy past its 60 s spawn timeout.
 RUN apt-get update && \
     apt-get install -y --no-install-recommends gcc libc6-dev python3-dev && \
     python3 -m venv venv && \
-    uv pip install --no-cache-dir -r requirements.docker.txt --python venv/bin/python && \
+    uv pip install --no-cache-dir --compile-bytecode -r requirements.docker.txt --python venv/bin/python && \
     apt-get purge -y --auto-remove gcc libc6-dev python3-dev && \
     rm -rf /var/lib/apt/lists/*
 

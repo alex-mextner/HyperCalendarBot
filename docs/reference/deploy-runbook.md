@@ -274,7 +274,9 @@ Requires:
 - `tzdata` package in Docker image — provides `/usr/share/zoneinfo/zone.tab` for timezone detection
   from Telegram authorizations. Already added to Dockerfile runner stage.
 - Python venv with pyrogram — `send-as-user.py` and `connect-session.py` use the venv at `/app/venv/`.
-  Docker builds this from `requirements.docker.txt`.
+  Docker builds this from `requirements.docker.txt` with `uv pip install --compile-bytecode`: uv skips
+  bytecode by default, and a container compiling pyrogram on its first import (~28 s on the odroid)
+  lets the first own-account invitation after a deploy hit the 60 s spawn timeout.
 - Key rotation: `OLD_KEY=<hex> NEW_KEY=<hex> bun scripts/rotate-session-master-key.ts` —
   re-encrypts all sessions atomically.
 
