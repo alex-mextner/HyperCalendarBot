@@ -45,6 +45,8 @@ async function judge(
     {
       canAskModel: !requestBudgetSpent(env.startTime, env.requestTimeoutMs),
       timeoutMs: env.validationTimeoutMs,
+      // The agent's prompt dates "today" from the run's start; a run can cross midnight.
+      now: new Date(env.startTime),
     },
   );
   state.validation = verdict;
@@ -140,6 +142,7 @@ export async function settleFinalResponse(env: TurnEnv, state: TurnState): Promi
     timezone: ctx.user.timezone,
     tools: env.ledger.toolEvidence,
     response: state.pendingResponseText.trim(),
+    ...(ctx.botAuthoredTurn && { botAuthoredTurn: true }),
   };
 
   let rejected = false;
