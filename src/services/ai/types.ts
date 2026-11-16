@@ -244,6 +244,12 @@ export interface AgentContext {
   /** Local 'YYYY-MM-DD' start days (ctx.user.timezone) of events created, updated or deleted in this run. */
   changedDays?: Set<string>;
   supplementMode?: boolean;
+  /**
+   * The bot composed this turn for the user (a picker result, a confirmed button, a delete report),
+   * so its text is the bot's own record of what it did, not something the user typed. Set only by
+   * continueWithAgent; the response validator reads it as provenance a typed copy cannot forge.
+   */
+  botAuthoredTurn?: true;
   /** The exact auto-response text that was sent by the intent matcher. Passed to supplement AI explicitly. */
   supplementAutoResponse?: string;
   /**

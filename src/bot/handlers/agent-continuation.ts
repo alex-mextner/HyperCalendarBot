@@ -35,5 +35,5 @@ export async function continueWithAgent(
   const ctx = deps.buildContext(user, chatId, text, groupInfo);
   // Private turns are stored without a chat id, like the logging middleware stores them.
   const chatHistoryId = ctx.conversationLogger.logUserMessage(user.telegram_id, text, groupInfo ? chatId : undefined);
-  await deps.agent.run({ ...ctx, chatHistoryId, ...(changedDays && { changedDays }) });
+  await deps.agent.run({ ...ctx, chatHistoryId, botAuthoredTurn: true, ...(changedDays && { changedDays }) });
 }
