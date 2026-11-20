@@ -14,7 +14,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 RUN = (ROOT / "scripts/stage-qa-run.sh").read_text()
-WORKFLOW = (ROOT / ".github/workflows/stage-qa.yml").read_text()
+WORKFLOW = (ROOT / ".github/workflows/rig-stage-build.yml").read_text()
 RUNBOOK = (ROOT / "docs/reference/deploy-runbook.md").read_text()
 SCRIPTS = ROOT / "scripts"
 SPEC = importlib.util.spec_from_file_location("stage_qa_driver", SCRIPTS / "stage-qa-driver.py")
@@ -50,13 +50,10 @@ class ExitCodeTable(unittest.TestCase):
         for unknown in (5, 77, 255):
             self.assertEqual(driver.wrapper_code(unknown), common.EXIT_FAILED)
 
-    def test_the_workflow_report_posts_error_for_4_and_failure_only_for_1(self):
-        self.assertRegex(
-            WORKFLOW,
-            r'failure:4\) post error "could not run: stage infrastructure failed \(image load or compose up\)',
-        )
-        self.assertRegex(WORKFLOW, r'failure:1\) post failure "failed run=')
-        self.assertEqual(len(re.findall(r"post failure", WORKFLOW)), 2)  # build failed, qa rc 1
+    def test_pr_workflows_have_no_authority_to_publish_a_qa_verdict(self):
+        self.assertNotIn("statuses: write", WORKFLOW)
+        self.assertNotIn("post success", WORKFLOW)
+        self.assertNotIn("stage-qa-driver", WORKFLOW)
 
     def test_the_runbook_documents_exit_4_and_the_rollout_order(self):
         self.assertIn("4 the stage infrastructure could not run", RUNBOOK)

@@ -272,15 +272,33 @@ Rollback (the odroid's `/opt/hypercal` and redis volume stay untouched until the
 
 ## Normal ship deployment
 
-`gh ship <PR>` first delegates to the shared review, acceptance, merge and local-CI gates. The post-merge step loads its own code from the exact merged Git commit, so removing a PR worktree cannot remove the deployment runner. It reuses the local prebuilt-image fallback and repeats its exact-source tests; no `--skip-tests` is passed automatically.
+`gh ship <PR>` first requires the installed `rig bot-stage gate` to read the real
+functional QA receipt for that exact PR head. The shared ship then owns the normal
+review, acceptance, CI and merge gates. After merge, the wrapper changes to the
+canonical checkout and invokes `rig bot-stage production-gate` for the exact merged
+SHA. The wrapper creates a private timestamped `/tmp/rig-bot-ship-*.log` and reports
+its path and final exit status, including refusals.
 
-The post-merge runner uses a nonblocking local release lock, then compares the production receipt, actual running image/revision, health and readiness. An already verified target is a no-op. A newer main is reported as superseded. An active hosted deployment remains its owner; an actual executed failing hosted step is not bypassed. A failed platform run with zero executable steps/runner or a bounded absence of a run may use the local gate. API errors are not treated as proof CI is down.
+The GitHub-hosted `deploy.yml` now contains only `test` and `build`. The build keeps
+its native arm64 image, `release-<sha>` artifact and `release-artifact` status with
+artifact ID and digest. It does not receive bot, admin or SSH credentials. The
+separately installed, root-owned Rig receiver admits only the current default
+branch SHA whose exact push run has completed successfully, rechecks it under the
+host deployment lock, and invokes the fixed Calendar activator. The post-merge
+proof binds the repository, SHA, run and attempt to the authenticated host receipt,
+live image/revision and health. Failed CI, missing provisioning or failed health
+never becomes a successful ship; pending CI or activation has a bounded wait.
 
-Since 2026-11-20 the `deploy` job runs on the Banana's self-hosted runner `bananapi-hcb` (from 2026-10-09 to then on the odroid's). While that runner is offline the job stays queued and the run is `in_progress`, so post-ship reports `hosted_pending` (exit 75) and the queued job deploys when the runner returns. A run that was cancelled, or whose build ran, is never treated as runner unavailability; deploy such a commit with `scripts/deploy-local-fallback.sh` directly.
+The controller/runtime release and the live takeover have separate acceptance
+criteria in [Rig issue 983](https://git.hyperide.ai/ultrabricks/rig-cli/issues/983).
+Source changes alone do not prove host installation. Drain and stop the legacy
+runner before changing the deployment checkout. Remove its registration and obsolete
+repository credentials only after the new controller and real stage QA are verified.
+See [the shared system](../stage-isolation.md#trusted-production-handoff).
 
-Set the existing `HYPERCAL_BUN_BIN` operator variable before shipping when the default `bun` differs from the pinned local toolchain. `HYPERCAL_DOCKER_BIN`/`HYPERCAL_DOCKER_CONTEXT` are only for building with a real Docker Engine instead of Apple `container`: setting `HYPERCAL_DOCKER_CONTEXT` alone switches the builder to Docker, so do not leave a stale value (e.g. `colima`) exported — the post-merge runner inherits the environment. Status is recorded under the common Git directory as `post-ship-release.json`. `hosted_pending`, `busy` and `superseded` return exit 75, not a false deployment success. `ok (unverified)` remains runtime-only verification.
+## Local deploy fallback (retained recovery implementation)
 
-## Local deploy fallback
+This is historical operator recovery code. Normal ship never executes this fallback or a deployment script from a PR checkout; the installed Rig receiver is the automatic production path. Any exceptional recovery must retain exact-source CI, schema/backup gates and fresh health verification.
 
 Use only when the hosted pipeline cannot deploy (no GitHub runner, or the Banana runner `bananapi-hcb` is down) and the exact commit has been locally verified. The fallback builds Linux arm64 locally from a clean `git archive` and deploys to `root@bananapi-m4` (override with `HYPERCAL_DEPLOY_HOST`). The production host only loads a checksum-verified image; it never compiles source or runs the test suite. It stages the source and the image archive in a `0700` directory `/opt/hypercal/.incoming-<sha>-<time>-<pid>`, the same namespace as hosted deploys, and removes it on exit. Not `/tmp`: on the Banana that is a tmpfs in its 1.7 GB of RAM.
 
@@ -295,7 +313,7 @@ scripts/deploy-local-fallback.sh
 scripts/deploy-local-fallback.sh --ref origin/main --skip-tests
 ```
 
-The script keeps the actual running image under a timestamped rollback tag, takes a WAL-safe DB backup before restart, preserves host files, reapplies runtime directory ownership and recreates only the bot service. It requires exact `/health=ok`, `/ready=ok` or `ok (unverified)`, and the expected image identity (see Docker, "Image identity"). An unverified readiness response is recorded as such, not a completed live AI test. A failure restores the previous image and host files without overwriting newer calendar writes, and the rollback counts only when the restored container is the previous image answering `/health=ok` (readiness is logged, not required: an AI provider outage fails it for every image); otherwise the log says `ROLLBACK FAILED` and the bot may be down. Before any backup or restart, the schema gate below decides whether the release's migrations may activate unattended. No broad prune or shared-proxy reload is performed. The receipt is stored in `/opt/hypercal/releases/current.json`: `revision`, `config_digest`, `image_id` (the container's `.Image` the activator verified), `archive_sha256`, `ready`, `rollback_image`, `verified_at`. Normal gh-ship invokes this same fallback after its merge and hosted-run checks; manual use remains an operator recovery path. End-to-end AI verification remains tracked under #276.
+The script keeps the actual running image under a timestamped rollback tag, takes a WAL-safe DB backup before restart, preserves host files, reapplies runtime directory ownership and recreates only the bot service. It requires exact `/health=ok`, `/ready=ok` or `ok (unverified)`, and the expected image identity (see Docker, "Image identity"). An unverified readiness response is recorded as such, not a completed live AI test. A failure restores the previous image and host files without overwriting newer calendar writes, and the rollback counts only when the restored container is the previous image answering `/health=ok` (readiness is logged, not required: an AI provider outage fails it for every image); otherwise the log says `ROLLBACK FAILED` and the bot may be down. Before any backup or restart, the schema gate below decides whether the release's migrations may activate unattended. No broad prune or shared-proxy reload is performed. The receipt is stored in `/opt/hypercal/releases/current.json`: `revision`, `config_digest`, `image_id` (the container's `.Image` the activator verified), `archive_sha256`, `ready`, `rollback_image`, `verified_at`. Normal gh-ship uses the installed Rig production proof; this fallback is retained only for explicitly scoped operator recovery. End-to-end AI verification remains tracked under #276.
 
 ### Disk space
 
@@ -380,7 +398,9 @@ ssh root@bananapi-m4 'chown root:root /usr/local/sbin/.hypercal-activate-release
 ```
 The new wrapper is backward compatible (every new file is optional), so install it BEFORE merging the change that ships those files. Never `docker system prune`; never kill PIDs you do not own; read `docker logs`/`inspect` and the failed-evidence directory before restarting anything.
 
-## Self-hosted runners
+## Legacy self-hosted runners (migration history)
+
+The repository workflows no longer target these runners. The details below record the retired assignment and activator history; do not use them to register another repository runner. The fixed Calendar activator remains behind the root-owned Rig admission path, which additionally requires the exact completed successful push run. Host rollout evidence, rather than this source edit, determines when each old service, registration and credential has been removed.
 
 Hosted deploys run on a self-hosted runner on the Banana Pi `bananapi-m4` (since 2026-11-20, #1015; from 2026-10-09, #784, the odroid runner `odroid-hcb`). Its user, sudoers file and timers are declared in the `bananapi-m4` machine config; the runner registration and the root wrapper are installed by hand:
 
@@ -429,7 +449,14 @@ Apt is bounded in `pr-ci.yml`. On 2026-10-27 the azure Ubuntu mirror was slow, n
 
 This is the hosted check only. Agents still validate the exact PR head with the full suite on the owner's server (`server-run`, AGENTS.md § Heavy work runs on the server), never a full `bun test` on the shared workstation.
 
-## Stage QA (per pull request, #840)
+## Stage QA through shared Rig
+
+The active stage path is documented in [isolated staging](../stage-isolation.md). Hosted CI builds the image; the trusted Rig controller deploys it with a stage-only token and the root receiver runs the existing dedicated-chat QA. Shipping requires its exact-PR receipt.
+
+### Legacy stage QA reference
+
+The following describes the retired self-hosted pipeline and its retained helper contracts. It is kept for diagnosis and migration history, not for installation or re-enabling a stage runner.
+
 
 Every same-repository, non-draft PR gets a stage bot, `@HyperCalendarStageBot`, running that PR's exact head, and a QA run that drives it with real Telegram messages through qa-cli. The result is the commit status `stage-qa` on the head SHA. `gh ship` refuses unless it is green for the exact head; after that it simply deploys. Nothing of this sits inside the production deploy (`deploy.yml`, the activator and its wrapper know nothing about the stage). There is no Telethon session and no 2FA step: the QA account is the Telegram Web login qa-cli holds (`qa telegram status`), whose session file lives on the browser host. The job runs on the Banana Pi `bananapi-m4` (production host, where the stage bot runs; the odroid until 2026-11-20); the browser runs on the server 65.21.40.51 because the production host has no memory for it (see "Why the browser runs on the server").
 

@@ -1,0 +1,37 @@
+{
+  "architecture": "amd64",
+  "build_workflow": ".github/workflows/rig-stage-build.yml",
+  "cpus": 0.5,
+  "default_branch": "main",
+  "defaults": {
+    "BOT_USERNAME": "HyperCalendarStageBot",
+    "DATABASE_PATH": "/app/data/stage.db",
+    "DISABLE_VOICE": "true",
+    "HOME": "/tmp",
+    "NODE_ENV": "production",
+    "RIG_STAGE_LIMITED": "true",
+    "XDG_CACHE_HOME": "/tmp/cache"
+  },
+  "env_allowlist": [
+    "BOT_TOKEN"
+  ],
+  "id": "calendar",
+  "image": "ghcr.io/alex-mextner/hypercalendarbot-stage",
+  "memory_mb": 384,
+  "network_hosts": [
+    "api.telegram.org"
+  ],
+  "pids": 128,
+  "qa": true,
+  "redis": true,
+  "repository": "alex-mextner/HyperCalendarBot",
+  "required_env": [
+    "BOT_TOKEN"
+  ],
+  "required_workflows": [
+    ".github/workflows/rig-stage-build.yml"
+  ],
+  "telegram_username": "HyperCalendarStageBot",
+  "trusted_build_blob": "beb69e1307a218470476d74416e773a4665d2692",
+  "ttl_seconds": 1800
+}

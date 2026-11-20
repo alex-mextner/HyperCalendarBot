@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
-# Shared ship owns review, local CI and merge; deployment follows that merge.
+# Shared ship owns review, CI and merge; the trusted controller proves deployment.
 set -euo pipefail
+ship_log="$(umask 077; mktemp "/tmp/rig-bot-ship-$(date -u +%Y%m%dT%H%M%SZ)-XXXXXX.log")"
+exec > >(tee -a "$ship_log") 2> >(tee -a "$ship_log" >&2)
+printf 'Ship log: %s\n' "$ship_log" >&2
+trap 'ship_rc=$?; printf "Ship finished exit=%s log=%s\n" "$ship_rc" "$ship_log" >&2; exit "$ship_rc"' EXIT
 common="$(git rev-parse --path-format=absolute --git-common-dir)"
 [[ "$common" == */.git ]] || {
   echo 'Canonical repository location required' >&2
@@ -19,10 +23,11 @@ root="${root:-${AGENT_TOOLS_ROOT:-}}"
   exit 127
 }
 shared="$root/ci/ship/ship.sh"
+delegate_only() { "$shared" "$@"; exit "$?"; }
 pr="${1:-}"
-[[ "$pr" =~ ^[0-9]+$ ]] || exec "$shared" "$@"
+[[ "$pr" =~ ^[0-9]+$ ]] || delegate_only "$@"
 for argument in "$@"; do
-  [[ "$argument" != --dry-run ]] || exec "$shared" "$@"
+  [[ "$argument" != --dry-run ]] || delegate_only "$@"
 done
 name="$(gh repo view --json nameWithOwner --jq .nameWithOwner)"
 previous=""
@@ -37,19 +42,10 @@ for argument in "$@"; do
   fi
   previous="$argument"
 done
-# Stage QA must be green for the exact PR head before the shared ship may merge (#840). The gate that
-# runs is origin/main's copy, never the PR checkout's: a PR could otherwise edit its own gate. Until the
-# script exists on main (bootstrap) there is nothing to run, and the notice says so.
-git -C "$canonical" fetch -q origin main 2>/dev/null || true
-gate="$(mktemp)"
-gate_rc=0
-if git -C "$canonical" show origin/main:scripts/stage-qa-gate.py >"$gate" 2>/dev/null; then
-  (cd "$(git rev-parse --show-toplevel)" && python3 -B "$gate" --repo "$name" --pr "$pr") || gate_rc=$?
-else
-  echo 'stage-qa gate: scripts/stage-qa-gate.py is not on origin/main yet (bootstrap); Stage QA is NOT enforced for this ship.' >&2
-fi
-rm -f "$gate"
-((gate_rc == 0)) || exit "$gate_rc"
+# The installed Rig CLI and its private operator registry live outside the PR checkout.
+# It reads the root-owned functional QA receipt and rechecks the current PR head.
+# Missing provisioning, a moved head or a failed QA run stops shipping.
+rig bot-stage gate --repository "$name" --pr "$pr"
 after_merge() {
   "$shared" "$@"
   cd "$canonical"
@@ -58,11 +54,8 @@ after_merge() {
     echo 'Merged PR has no full SHA' >&2
     return 1
   }
-  # Fetch the exact merged script even if shared ship removed the starting worktree.
-  git fetch origin main
-  temp="$(mktemp -d)"
-  trap 'rm -rf "$temp"' EXIT
-  git show "$sha:scripts/post-ship-deploy.py" >"$temp/post-ship-deploy.py"
-  python3 -B "$temp/post-ship-deploy.py" --repo "$canonical" --pr "$pr" --sha "$sha"
+  # The installed controller binds the current-main CI run and authenticated host
+  # receipt to this merge. A failed or pending deployment cannot count as shipped.
+  rig bot-stage production-gate --repository "$name" --sha "$sha"
 }
 after_merge "$@"

@@ -53,3 +53,42 @@ lint_checks:
     exempt_extensions: [json]
   ci:
     rig_source: git+https://git.hyperide.ai/ultrabricks/rig-cli@a71eb0a52e206aa2ee6bf824acfb7b8285c50ac9
+
+# PR application bytes run only through the installed, bounded stage receiver.
+bot_stage:
+  enabled: true
+  checks:
+  - command -v ffmpeg || (sudo timeout 300 apt-get update && sudo timeout 1200 apt-get
+    install -y --no-install-recommends ffmpeg)
+  - bunx playwright install --with-deps chromium-headless-shell
+  - ./node_modules/.bin/tsc --noEmit
+  - bun run lint
+  - bun test
+  dockerfile: Dockerfile
+  submodules: false
+  policy:
+    id: calendar
+    repository: alex-mextner/HyperCalendarBot
+    image: ghcr.io/alex-mextner/hypercalendarbot-stage
+    telegram_username: HyperCalendarStageBot
+    architecture: amd64
+    qa: true
+    env_allowlist:
+    - BOT_TOKEN
+    required_env:
+    - BOT_TOKEN
+    defaults:
+      NODE_ENV: production
+      BOT_USERNAME: HyperCalendarStageBot
+      RIG_STAGE_LIMITED: 'true'
+      DATABASE_PATH: /app/data/stage.db
+      HOME: /tmp
+      XDG_CACHE_HOME: /tmp/cache
+      DISABLE_VOICE: 'true'
+    network_hosts:
+    - api.telegram.org
+    memory_mb: 384
+    cpus: 0.5
+    pids: 128
+    ttl_seconds: 1800
+    redis: true

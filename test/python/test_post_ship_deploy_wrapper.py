@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import runpy
 import subprocess
 import sys
@@ -39,7 +40,21 @@ class WrapperTests(unittest.TestCase):
         )
         executable(
             bin / "git",
-            'case "$1" in rev-parse) echo "$CANONICAL/.git";; fetch) :;; show) cat "$BLOB";; *) exit 1;; esac',
+            'case "$1" in rev-parse) echo "$CANONICAL/.git";; *) exit 1;; esac',
+        )
+        executable(
+            bin / "rig",
+            'printf "%s\\n" "$*" >> "$RIG_CALLS"; '
+            'case "$1 $2" in '
+            '"bot-stage gate") '
+            '[ "$*" = "bot-stage gate --repository test/repo --pr 42" ]; '
+            '[ "$MODE" != stage_failed ] || exit 9;; '
+            '"bot-stage production-gate") '
+            '[ "$*" = "bot-stage production-gate --repository test/repo --sha $SHA" ]; '
+            '[ "$MODE" != proof_failed ] || exit 11; '
+            '[ -f "$CALLS" ] && [ ! -d "$WORK" ]; '
+            'python3 "$BLOB" "$@";; '
+            '*) exit 1;; esac',
         )
         blob = d / "blob.py"
         config = d / "config/agent-tools"
@@ -54,6 +69,7 @@ class WrapperTests(unittest.TestCase):
             "AGENT_TOOLS_ROOT": str(d / "tools"),
             "XDG_CONFIG_HOME": str(d / "config"),
             "CALLS": str(d / "calls"),
+            "RIG_CALLS": str(d / "rig-calls"),
             "MODE": mode,
             "WORK": str(work),
             "SHA": SHA,
@@ -68,12 +84,29 @@ class WrapperTests(unittest.TestCase):
             args += ["--repo", "other/repo"]
         if mode == "cross-repo-equals":
             args += ["--repo=other/repo"]
-        return subprocess.run(
+        result = subprocess.run(
             args, cwd=work, env=env, text=True, capture_output=True, timeout=10, check=False
         )
+        match = re.search(r"Ship log: (/tmp/rig-bot-ship-[^\s]+\.log)", result.stderr)
+        self.assertIsNotNone(match, result.stderr)
+        log = Path(match.group(1))
+        self.addCleanup(log.unlink, missing_ok=True)
+        self.assertEqual(log.stat().st_mode & 0o777, 0o600)
+        self.assertIn(f"Ship finished exit={result.returncode}", log.read_text())
+        return result
 
     def check_delegated(self, mode, out, d, root, work):
-        self.assertEqual(out.returncode, 7 if mode == "failed" else 0, out.stderr)
+        expected_exit = {"failed": 7, "proof_failed": 11}.get(mode, 0)
+        self.assertEqual(out.returncode, expected_exit, out.stderr)
+        expected_rig = [] if mode == "dry" else [
+            "bot-stage gate --repository test/repo --pr 42"
+        ]
+        if mode in {"normal", "proof_failed"}:
+            expected_rig.append(
+                f"bot-stage production-gate --repository test/repo --sha {SHA}"
+            )
+        recorded = (d / "rig-calls").read_text().splitlines() if (d / "rig-calls").exists() else []
+        self.assertEqual(recorded, expected_rig)
         self.assertEqual(
             (d / "calls").read_text().strip(),
             "42 --dry-run" if mode == "dry" else "42",
@@ -84,9 +117,13 @@ class WrapperTests(unittest.TestCase):
         self.assertEqual(json.loads(out.stdout)["cwd"], str(root.resolve()))
         self.assertFalse(work.exists())
         self.assertEqual(json.loads(out.stdout)["bun"], "/synthetic/pinned-bun")
+        self.assertEqual(
+            json.loads(out.stdout)["args"],
+            ["bot-stage", "production-gate", "--repository", "test/repo", "--sha", SHA],
+        )
 
-    def test_delegation_and_exact_merged_code_survive_worktree_removal(self):
-        for mode in ["normal", "dry", "failed", "cross-repo", "cross-repo-equals"]:
+    def test_trusted_proof_after_ship_survives_worktree_removal(self):
+        for mode in ["normal", "dry", "failed", "proof_failed", "cross-repo", "cross-repo-equals"]:
             with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp:
                 d = Path(tmp)
                 root, work, env = self.build_world(d, mode)
@@ -96,6 +133,18 @@ class WrapperTests(unittest.TestCase):
                     self.assertFalse((d / "calls").exists())
                 else:
                     self.check_delegated(mode, out, d, root, work)
+
+    def test_failed_functional_stage_gate_prevents_ship(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            _, work, env = self.build_world(d, "stage_failed")
+            out = self.run_wrapper(work, env, "stage_failed")
+            self.assertEqual(out.returncode, 9, out.stderr)
+            self.assertFalse((d / "calls").exists())
+            self.assertEqual(
+                (d / "rig-calls").read_text().splitlines(),
+                ["bot-stage gate --repository test/repo --pr 42"],
+            )
 
 
 class RemoteProbeHostTests(unittest.TestCase):
