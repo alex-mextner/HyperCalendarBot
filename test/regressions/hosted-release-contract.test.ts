@@ -277,7 +277,7 @@ test('the success notification runs on a GitHub-hosted runner after the deploy',
   const notify = z
     .object({
       needs: z.literal('deploy'),
-      if: z.literal('success()'),
+      if: z.literal("success() && vars.RIG_BOT_MIGRATION_QUIET != 'true'"),
       'runs-on': z.literal('ubuntu-latest'),
       permissions: z.object({}).strict(),
       steps: z.array(stepSchema),
@@ -289,6 +289,7 @@ test('the success notification runs on a GitHub-hosted runner after the deploy',
     .passthrough()
     .parse(jobs['notify-failure']);
   expect(failure.needs).toContain('deploy');
+  expect(failure.if).toContain("vars.RIG_BOT_MIGRATION_QUIET != 'true'");
   expect(failure.if).toContain("needs.deploy.result == 'failure'");
 });
 
