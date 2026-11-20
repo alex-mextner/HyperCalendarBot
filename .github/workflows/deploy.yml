@@ -176,7 +176,7 @@ jobs:
   notify-success:
     name: Notify on success
     needs: deploy
-    if: success()
+    if: success() && vars.RIG_BOT_MIGRATION_QUIET != 'true'
     runs-on: ubuntu-latest
     permissions: {}
     steps:
@@ -210,7 +210,7 @@ jobs:
   notify-failure:
     name: Notify on failure
     needs: [test, build, deploy]
-    if: always() && (needs.test.result == 'failure' || needs.build.result == 'failure' || needs.deploy.result == 'failure')
+    if: always() && vars.RIG_BOT_MIGRATION_QUIET != 'true' && (needs.test.result == 'failure' || needs.build.result == 'failure' || needs.deploy.result == 'failure')
     runs-on: ubuntu-latest
     steps:
       - name: Send failure alert

@@ -2,6 +2,23 @@
 # Remote prebuilt-image activation only: no compiler, package install, or registry credentials.
 set -euo pipefail
 
+# Metadata only: retain operation progress and failures without copying process output or env values.
+HCB_DEPLOY_LOG="$(umask 077; mktemp /tmp/hcb-prebuilt-XXXXXXXX.log)"
+HCB_DEPLOY_STARTED=$SECONDS
+hcb_deploy_log() {
+  # Diagnostic failures must not change the deployment verdict or suppress its receipt.
+  if ! printf 'HCB_DEPLOY %s\n' "$1" >> "$HCB_DEPLOY_LOG"; then
+    printf 'HCB_DEPLOY log write failed: %s\n' "$HCB_DEPLOY_LOG" >&2 || true
+  fi
+  printf 'HCB_DEPLOY %s\n' "$1" >&2 || true
+}
+hcb_deploy_finish() {
+  hcb_deploy_log "completed exit=$1 elapsed=$((SECONDS - HCB_DEPLOY_STARTED))s log=$HCB_DEPLOY_LOG"
+}
+trap 'hcb_deploy_finish "$?"' EXIT
+trap 'hcb_deploy_log "failed line=$LINENO exit=$?"' ERR
+hcb_deploy_log "started log=$HCB_DEPLOY_LOG"
+
 DEPLOY_PATH="${1:?Deployment directory required}"
 REMOTE_SRC="${2:?Release staging directory required}"
 IMAGE="${3:?Image name required}"
@@ -35,7 +52,8 @@ if not (hosted or local):
     raise SystemExit("Staging is outside the owned release namespaces; no cleanup armed")
 PYGUARD
 STAMP="$(date +%Y-%m-%d_%H-%M-%S)"
-trap 'rm -rf "$REMOTE_SRC"' EXIT
+hcb_deploy_log "phase=admitted sha=$SHA"
+trap 'rc=$?; rm -rf "$REMOTE_SRC"; hcb_deploy_finish "$rc"' EXIT
 exec 9>"$DEPLOY_PATH/.release.lock"
 flock -n 9 || {
   echo 'Another release owns this service' >&2
@@ -215,6 +233,7 @@ rollback() {
     restore_image || rc=1
   fi
   rm -rf "$REMOTE_SRC"
+  hcb_deploy_finish "$rc"
   exit "$rc"
 }
 trap rollback EXIT
@@ -222,6 +241,7 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 # Back up the live DB before replacing any deployed host files or container.
+hcb_deploy_log "phase=backup"
 "$DEPLOY_PATH/scripts/backup-db.sh"
 # Readiness before the swap. The verdict waives /ready only when it was KNOWINGLY worse (an answered
 # 503, e.g. the AI chain is down for every image); a probe that failed or answered something that
@@ -287,6 +307,7 @@ if [[ "$PUBLIC_DOMAIN_VALUE" =~ ^[A-Za-z0-9.-]+$ ]]; then
   printf 'PUBLIC_PROBE host=%s health=%s (informational: the release is verified on its own port)\n' "$PUBLIC_DOMAIN_VALUE" "${PUBLIC_HEALTH:-<none>}"
 fi
 switched=0
+hcb_deploy_log "phase=verified"
 printf 'RUNTIME_VERIFIED sha=%s image=%s ready=%s\n' "$REVISION" "$ACTUAL_IMAGE_ID" "$READY"
 # config_digest is the release identity on every store; image_id is what this daemon reports as the
 # container's .Image, which scripts/post-ship-deploy.py compares with the live container.
@@ -333,5 +354,6 @@ RETENTION
 # The installed copy is what root cron runs between deploys (disk-space watchdog, runbook).
 install -m 0755 "$SCRIPT_DIR/log-retention.py" "$DEPLOY_PATH/scripts/log-retention.py" >&2 \
   || echo 'LOG_RETENTION install failed; cron keeps running the previous copy' >&2
-python3 "$SCRIPT_DIR/log-retention.py" --root "$DEPLOY_PATH/logs" --env-file "$DEPLOY_PATH/.env" --alert >&2 \
+# Deployment records retention results locally; scheduled host monitoring stays independent.
+python3 "$SCRIPT_DIR/log-retention.py" --root "$DEPLOY_PATH/logs" >&2 \
   || echo 'LOG_RETENTION reported a violated criterion; the verified release stays in place' >&2
