@@ -258,7 +258,7 @@ class GateHarness(unittest.TestCase):
         Path(str(self.routes_file) + ".log").unlink(missing_ok=True)
         env = dict(
             os.environ,
-            PATH=f"{self.tmp / 'bin'}:{os.environ['PATH']}",
+            PATH=f"{self.tmp / 'bin'}:/usr/bin:/bin",
             FAKE_GH_ROUTES=str(self.routes_file),
             **env,
         )
@@ -822,17 +822,10 @@ class ReportVerdictTest(GateHarness):
         routes[REPORT_LOG_KEY] = {"error": "HTTP 404"}
         self.assertCannotEvaluate(routes, "cannot read the log")
 
-    def test_the_real_workflow_report_step_declares_exactly_the_inputs_the_gate_reads(self):
-        text = (ROOT / ".github" / "workflows" / "stage-qa.yml").read_text()
-        report = text.split("\n  report:\n", 1)[1]
-        self.assertEqual(
-            len(re.findall(r"^      - ", report.split("\n    steps:\n", 1)[1], re.MULTILINE)), 1
-        )
-        self.assertIn("- name: Post the stage-qa status", report)
-        env = report.split("        env:\n", 1)[1].split("        run:", 1)[0]
-        declared = re.findall(r"^          ([A-Z_]+): ", env, re.MULTILINE)
-        for name in ("HEAD_SHA", "RUN_ID", "BUILD_CONCLUSION", "QA_RESULT", "QA_RC", "QA_CASES"):
-            self.assertEqual(declared.count(name), 1, name)
+    def test_the_active_ship_gate_reads_the_real_receiver_receipt(self):
+        ship = (ROOT / ".claude/scripts/pr-ship.sh").read_text()
+        self.assertIn('rig bot-stage gate --repository "$name" --pr "$pr"', ship)
+        self.assertNotIn("stage-qa-gate.py", ship)
 
 
 class StatusFromReportJobTest(GateHarness):
@@ -955,21 +948,11 @@ class LogReaderTest(unittest.TestCase):
 class WorkflowAssumptionsTest(unittest.TestCase):
     """The log binding is only as good as the workflow it reads: pin what it relies on."""
 
-    def test_the_qa_job_has_one_step_and_it_gets_only_the_token_and_the_head_sha(self):
-        text = (ROOT / ".github" / "workflows" / "stage-qa.yml").read_text()
-        qa_job = text.split("\n  qa:\n", 1)[1].split("\n  report:\n", 1)[0]
-        steps = qa_job.split("\n    steps:\n", 1)[1]
-        self.assertEqual(len(re.findall(r"^      - ", steps, re.MULTILINE)), 1)
-        self.assertIsNone(re.search(r"^\s*(- )?uses:", qa_job, re.MULTILINE))
-        self.assertIn("- name: Run the stage QA through qa-cli", steps)
-        env = steps.split("        env:\n", 1)[1].split("        run:", 1)[0]
-        self.assertEqual(
-            dict(re.findall(r"^          ([A-Z_]+): (.*)$", env, re.MULTILINE)),
-            {
-                "GH_TOKEN": "${{ secrets.GITHUB_TOKEN }}",
-                "HEAD_SHA": "${{ github.event.workflow_run.head_sha }}",
-            },
-        )
+    def test_pr_artifact_workflow_has_no_qa_runner_or_status_authority(self):
+        text = (ROOT / ".github/workflows/rig-stage-build.yml").read_text()
+        self.assertNotIn("self-hosted", text)
+        self.assertNotIn("statuses: write", text)
+        self.assertNotIn("secrets.", text)
 
 
 class PrShipTest(unittest.TestCase):
@@ -997,18 +980,11 @@ class PrShipTest(unittest.TestCase):
         path.write_text(text)
         path.chmod(0o755)
 
-    def commit_gate_on_main(self, body):
-        # The gate that ships is origin/main's copy: commit it and point refs/remotes/origin/main at it.
-        self.write_exec(self.repo / "scripts" / "stage-qa-gate.py", body)
-        git = ["git", "-C", str(self.repo), "-c", "user.name=t", "-c", "user.email=t@example.test"]
-        subprocess.run([*git, "add", "scripts/stage-qa-gate.py"], check=True)
-        subprocess.run([*git, "commit", "-qm", "gate"], check=True)
-        subprocess.run([*git, "update-ref", "refs/remotes/origin/main", "HEAD"], check=True)
-
     def set_gate(self, code):
-        # Records cwd and args so the test can assert where and how the gate ran.
-        self.commit_gate_on_main(
-            f'import os, sys\nopen("{self.log}", "a").write("gate cwd=" + os.getcwd() + " " + " ".join(sys.argv[1:]) + "\\n")\n'
+        # The installed Rig CLI is external to the PR checkout.
+        self.write_exec(
+            self.tmp / "bin" / "rig",
+            f'#!/usr/bin/env python3\nimport os, sys\nopen("{self.log}", "a").write("gate cwd=" + os.getcwd() + " " + " ".join(sys.argv[1:]) + "\\n")\n'
             f'sys.stderr.write("gate says no\\n") if {code} else None\nsys.exit({code})\n',
         )
 
@@ -1018,7 +994,7 @@ class PrShipTest(unittest.TestCase):
             HOME=str(self.tmp),
             XDG_CONFIG_HOME=str(self.tmp / "cfg"),
             AGENT_TOOLS_ROOT=str(self.tmp / "tools"),
-            PATH=f"{self.tmp / 'bin'}:{os.environ['PATH']}",
+            PATH=f"{self.tmp / 'bin'}:/usr/bin:/bin",
         )
         self.write_exec(self.tmp / "tools" / "ci" / "ship" / "ship.sh", self.shared.read_text())
         return subprocess.run(
@@ -1039,7 +1015,7 @@ class PrShipTest(unittest.TestCase):
         self.assertEqual(len(calls), 2, calls)
         self.assertTrue(calls[0].startswith("gate cwd="), calls)
         self.assertIn(os.path.realpath(self.repo), calls[0])
-        self.assertIn(f"--repo {REPO} --pr 7", calls[0])
+        self.assertIn(f"bot-stage gate --repository {REPO} --pr 7", calls[0])
         self.assertEqual(calls[1], "ship 7")
 
     def test_failing_gate_stops_ship_with_message(self):
@@ -1063,15 +1039,12 @@ class PrShipTest(unittest.TestCase):
         self.assertIn("gate says no", done.stderr)
         self.assertEqual([c for c in self.calls() if c.startswith("ship")], [])
 
-    def test_bootstrap_when_main_has_no_gate_script_yet_says_so_and_ships(self):
-        subprocess.run(
-            ["git", "-C", str(self.repo), "update-ref", "-d", "refs/remotes/origin/main"],
-            check=True,
-        )
+    def test_missing_installed_rig_cannot_create_a_bootstrap_pass(self):
+        (self.tmp / "bin" / "rig").unlink()
         done = self.run_ship("7")
-        self.assertIn("stage-qa-gate.py is not on origin/main", done.stderr)
-        self.assertIn("NOT enforced", done.stderr)
-        self.assertEqual(self.calls(), ["ship 7"])
+        self.assertEqual(done.returncode, 127)
+        self.assertIn("rig: command not found", done.stderr)
+        self.assertEqual(self.calls(), [])
 
 
 if __name__ == "__main__":

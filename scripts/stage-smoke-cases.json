@@ -2,47 +2,70 @@
   {
     "name": "start",
     "send": "/start",
-    "expect": ["Choose your language|Выберите язык|Welcome back|С возвращением"],
-    "forbid": ["Traceback|went wrong|пошло не так|Произошла ошибка"],
+    "expect": [
+      "Choose your language|Выберите язык|Welcome back|С возвращением"
+    ],
+    "forbid": [
+      "Traceback|went wrong|пошло не так|Произошла ошибка"
+    ],
     "max_first_reply_s": 60,
     "timeout_s": 90
   },
   {
     "name": "ping",
     "send": "/ping",
-    "expect": ["pong|понг"],
+    "expect": [
+      "pong|понг"
+    ],
     "max_first_reply_s": 20,
     "timeout_s": 40
   },
   {
     "name": "help-lists-commands",
     "send": "/help",
-    "expect": ["/today"],
-    "forbid": ["Traceback|went wrong|пошло не так|Произошла ошибка"],
+    "expect": [
+      "/today"
+    ],
+    "forbid": [
+      "Traceback|went wrong|пошло не так|Произошла ошибка"
+    ],
     "max_first_reply_s": 20,
     "timeout_s": 40
   },
   {
     "name": "today-read-only-calendar",
     "send": "/today",
-    "forbid": ["Traceback|went wrong|пошло не так|Произошла ошибка"],
+    "forbid": [
+      "Traceback|went wrong|пошло не так|Произошла ошибка"
+    ],
     "max_first_reply_s": 30,
     "timeout_s": 60
   },
   {
     "name": "validation-search-without-query",
     "send": "/search",
-    "expect": ["/search\\s+<(query|запрос)>"],
-    "forbid": ["Traceback|went wrong|пошло не так|Произошла ошибка"],
+    "expect": [
+      "/search\\s+<(query|запрос)>"
+    ],
+    "forbid": [
+      "Traceback|went wrong|пошло не так|Произошла ошибка"
+    ],
     "max_first_reply_s": 20,
     "timeout_s": 40
   },
   {
     "name": "simple-intent-phrase",
     "send": "что у меня завтра?",
-    "forbid": ["Traceback|went wrong|пошло не так|Произошла ошибка|не удалось ответить"],
+    "forbid": [
+      "Traceback|went wrong|пошло не так|Произошла ошибка|не удалось|not configured|configuration error",
+      "Choose your language|Выберите язык"
+    ],
     "max_first_reply_s": 90,
     "timeout_s": 120,
-    "settle_s": 5
+    "settle_s": 5,
+    "expect": [
+      "завтра|tomorrow",
+      "событи|встреч|план|event|meeting|schedule"
+    ]
   }
 ]

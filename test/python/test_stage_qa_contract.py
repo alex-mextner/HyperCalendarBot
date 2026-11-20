@@ -28,10 +28,9 @@ def text(relative):
 CASES = json.loads(text("scripts/stage-smoke-cases.json"))
 RUN = text("scripts/stage-qa-run.sh")
 SMOKE = text("scripts/stage-smoke.py")
-GATE = text("scripts/stage-qa-gate.py")
 SHIP = text(".claude/scripts/pr-ship.sh")
-QA_WORKFLOW = text(".github/workflows/stage-qa.yml")
-BUILD_WORKFLOW = text(".github/workflows/stage-build.yml")
+BUILD_WORKFLOW = text(".github/workflows/rig-stage-build.yml")
+POLICY = json.loads(text(".rig/bot-stage.json"))
 STAGE_COMPOSE = text("docker-compose.stage.yml")
 PROD_COMPOSE = text("docker-compose.yml")
 
@@ -86,6 +85,13 @@ class SmokeHasSomethingToCheck(unittest.TestCase):
             "a validation failure must assert its message",
         )
 
+    def test_fresh_database_onboarding_cannot_count_as_a_successful_intent(self):
+        case = next(case for case in CASES if case["name"] == "simple-intent-phrase")
+        for onboarding_reply in ["Choose your language", "Выберите язык"]:
+            self.assertTrue(any(re.search(pattern, onboarding_reply, re.I)
+                                for pattern in case.get("forbid", [])))
+        self.assertTrue(case.get("expect"), "intent QA must require a calendar result")
+
     def test_no_case_changes_the_calendar(self):
         # A stage database is thrown away every run, but the cases stay read-only so a failure
         # never depends on what an earlier case wrote.
@@ -119,7 +125,7 @@ class SmokeTargetsOnlyTheStageBot(unittest.TestCase):
         self,
     ):
         self.assertRegex(RUN, r"stage-smoke\.py")
-        self.assertNotIn("stage-smoke.py", BUILD_WORKFLOW + QA_WORKFLOW)
+        self.assertNotIn("stage-smoke.py", BUILD_WORKFLOW)
 
     def test_stage_compose_shares_nothing_with_production(self):
         self.assertNotIn("env_file: .env", STAGE_COMPOSE)
@@ -133,12 +139,12 @@ class SmokeTargetsOnlyTheStageBot(unittest.TestCase):
         self.assertRegex(STAGE_COMPOSE, r"127\.0\.0\.1:3002:3311")
         self.assertNotIn("ghcr.io", STAGE_COMPOSE)
 
-    def test_the_stage_image_name_is_spelled_the_same_in_every_place_that_uses_it(self):
-        # One load-bearing name: the build tags it, the odroid fetcher checks the archive for it, the run script loads and removes it.
+    def test_the_stage_image_name_matches_the_reviewed_operator_manifest(self):
         name = "ghcr.io/alex-mextner/hypercalendarbot-stage"
-        self.assertEqual(BUILD_WORKFLOW.count(f"{name}:"), 3)
-        self.assertIn(f'f"{name}:{{SHA}}"', text("scripts/stage-fetch-artifact.py"))
-        self.assertIn(f"readonly IMAGE_REPO={name}\n", RUN)
+        self.assertEqual(POLICY["image"], name)
+        self.assertIn(f"{name}:", BUILD_WORKFLOW)
+        self.assertEqual(POLICY["env_allowlist"], ["BOT_TOKEN"])
+        self.assertEqual(POLICY["defaults"]["RIG_STAGE_LIMITED"], "true")
 
     def test_stage_environment_is_an_allow_list_without_telegram_google_or_mtproto(
         self,
@@ -289,8 +295,7 @@ class TheQaRunsThroughQaCliOnTheBrowserHost(unittest.TestCase):
             ("stage_qa_common.py", self.COMMON),
             ("stage-qa-run.sh", RUN),
             ("odroid-stage-qa.sh", self.WRAPPER),
-            ("stage-qa.yml", QA_WORKFLOW),
-            ("stage-build.yml", BUILD_WORKFLOW),
+            ("rig-stage-build.yml", BUILD_WORKFLOW),
             ("install-stage-qa-browser.sh", self.BROWSER_INSTALLER),
             ("install-stage-qa.sh", self.ODROID_INSTALLER),
         ):
@@ -363,8 +368,11 @@ class TheQaRunsThroughQaCliOnTheBrowserHost(unittest.TestCase):
         self.assertNotIn("min_cases", self.DRIVER)
         self.assertNotIn("min_cases", self.ODROID_INSTALLER)
 
-    def test_the_workflow_runs_the_root_installed_driver(self):
-        self.assertIn("python3 /usr/local/lib/hypercal-stage/stage-qa-driver.py", QA_WORKFLOW)
+    def test_functional_qa_runs_outside_the_pr_workflow(self):
+        self.assertTrue(POLICY["qa"])
+        self.assertNotIn("stage-qa-driver.py", BUILD_WORKFLOW)
+        self.assertNotIn("self-hosted", BUILD_WORKFLOW)
+        self.assertNotIn("statuses: write", BUILD_WORKFLOW)
 
     def test_the_odroid_installer_installs_the_driver_and_its_common_module(self):
         lib = re.search(r"LIB_SOURCES=\((.*?)\)", self.ODROID_INSTALLER, re.DOTALL).group(1)
@@ -392,13 +400,11 @@ class TheProductionDeployDoesNotDependOnTheStage(unittest.TestCase):
             ):
                 self.assertNotIn(word, body, f"{relative} still mentions {word!r}")
 
-    def test_the_stage_never_takes_the_deploy_runner_label(self):
-        self.assertIn("runs-on: [self-hosted, stage-qa]", QA_WORKFLOW)
-        runs_on = re.findall(r"^\s*runs-on:.*$", QA_WORKFLOW, re.MULTILINE)
+    def test_the_stage_never_takes_any_persistent_runner_label(self):
+        runs_on = re.findall(r"^\s*runs-on: (.*)$", BUILD_WORKFLOW, re.MULTILINE)
         self.assertTrue(runs_on)
-        for line in runs_on:
-            self.assertNotIn("bananapi-hcb", line)
-        self.assertNotIn(f"qa-{RETIRED_RUNNER}", QA_WORKFLOW)
+        self.assertTrue(all(label.startswith("ubuntu-") for label in runs_on))
+        self.assertNotIn("self-hosted", BUILD_WORKFLOW)
 
     def test_nothing_tracked_still_names_the_pc_runner(self):
         listed = subprocess.run(
@@ -424,19 +430,19 @@ class TheProductionDeployDoesNotDependOnTheStage(unittest.TestCase):
 
 class TheShipGateRequiresTheCheck(unittest.TestCase):
     def test_pr_ship_runs_the_gate_before_the_shared_ship_merges(self):
-        self.assertLess(SHIP.index("stage-qa-gate.py"), SHIP.rindex('after_merge "$@"'))
+        self.assertLess(SHIP.index("rig bot-stage gate"), SHIP.rindex('after_merge "$@"'))
 
-    def test_the_gate_names_the_context_workflow_and_job_the_workflows_really_use(self):
-        self.assertIn("stage-qa", GATE)
-        self.assertIn(".github/workflows/stage-qa.yml", GATE)
-        self.assertIn("Stage QA run", GATE)
-        self.assertIn("name: Stage QA run", QA_WORKFLOW)
-        self.assertIn("context=stage-qa", BUILD_WORKFLOW)
-        self.assertRegex(QA_WORKFLOW, r"-f context=stage-qa|context=stage-qa")
+    def test_the_gate_is_the_installed_shared_rig_receipt_gate(self):
+        self.assertIn('rig bot-stage gate --repository "$name" --pr "$pr"', SHIP)
+        self.assertNotIn("stage-qa-gate.py", SHIP)
+        self.assertNotIn("NOT enforced", SHIP)
+        self.assertTrue(POLICY["qa"])
 
-    def test_the_gate_binds_the_status_to_a_trusted_run_not_to_the_status_alone(self):
-        for needle in ("workflow_run", "github-actions[bot]", "head_sha"):
-            self.assertIn(needle, GATE)
+    def test_a_pr_cannot_choose_the_receipt_host_or_pass_its_own_catalog(self):
+        gate_command = next(line for line in SHIP.splitlines() if line.startswith("rig bot-stage gate "))
+        self.assertNotIn("--target", gate_command)
+        self.assertNotIn("--catalog", gate_command)
+        self.assertNotIn("--sha", gate_command)
 
 
 if __name__ == "__main__":

@@ -119,10 +119,8 @@ function buildChain(
   // one path where the configured order could not be honoured.
   const fallback = slotsFor(fallbackOrder);
   if (fallback.length === 0) {
-    // Not reachable today — loadConfig requires the z.ai and HF credentials and
-    // refuses to start without them, so at least two providers always have both.
-    // Kept because that is a startup rule, not an invariant of this function,
-    // and an empty chain fails every request.
+    // Production requires provider credentials. An explicitly limited isolated stage
+    // may omit them; it can exercise command handlers, while AI requests fail honestly.
     logOnce(`none:${kind}:${order.join(',')}`, () =>
       aiLogger.error(
         { chain: kind, order },

@@ -156,10 +156,10 @@ function parseUserIdList(name: string): number[] | undefined {
   return [...new Set(parts.map(Number))];
 }
 
-function requireEnv(name: string): string {
+function requireEnv(name: string, required = true): string {
   const value = process.env[name];
-  if (!value) throw new Error(`${name} environment variable is required`);
-  return value;
+  if (!value && required) throw new Error(`${name} environment variable is required`);
+  return value || '';
 }
 
 /** An optional string variable: unset and empty both mean "not configured". */
@@ -238,7 +238,18 @@ function parseTelegramSessionMasterKey(): string | undefined {
   return undefined;
 }
 
+/** A deliberately limited stage never needs production provider credentials. */
+function limitedStageEnabled(): boolean {
+  if (process.env.RIG_STAGE_LIMITED !== 'true') return false;
+  const username = process.env.BOT_USERNAME ?? '';
+  if (!/^[a-z][a-z0-9_]{4,31}$/i.test(username) || !/bot$/i.test(username) || !/stage|stg|test/i.test(username)) {
+    throw new Error('RIG_STAGE_LIMITED requires a dedicated stage bot username');
+  }
+  return true;
+}
+
 export function loadConfig(): EnvConfig {
+  const requiredExternal = !limitedStageEnabled();
   const BOT_TOKEN = requireEnv('BOT_TOKEN');
   const claudeTransport = optionalEnv('AI_CLAUDE_TRANSPORT') ?? 'native';
   if (claudeTransport !== 'native' && claudeTransport !== 'openai') {
@@ -269,16 +280,16 @@ export function loadConfig(): EnvConfig {
     NODE_ENV: (process.env.NODE_ENV as EnvConfig['NODE_ENV']) || 'development',
 
     // AI fallback (z.ai)
-    ZAI_API_KEY: requireEnv('ZAI_API_KEY'),
-    ZAI_BASE_URL: requireEnv('ZAI_BASE_URL'),
-    ZAI_MODEL: requireEnv('ZAI_MODEL'),
-    ZAI_FAST_MODEL: requireEnv('ZAI_FAST_MODEL'),
+    ZAI_API_KEY: requireEnv('ZAI_API_KEY', requiredExternal),
+    ZAI_BASE_URL: requireEnv('ZAI_BASE_URL', requiredExternal),
+    ZAI_MODEL: requireEnv('ZAI_MODEL', requiredExternal),
+    ZAI_FAST_MODEL: requireEnv('ZAI_FAST_MODEL', requiredExternal),
 
     // HuggingFace
-    HF_TOKEN: requireEnv('HF_TOKEN'),
-    HF_BASE_URL: requireEnv('HF_BASE_URL'),
-    HF_MODEL: requireEnv('HF_MODEL'),
-    HF_FAST_MODEL: requireEnv('HF_FAST_MODEL'),
+    HF_TOKEN: requireEnv('HF_TOKEN', requiredExternal),
+    HF_BASE_URL: requireEnv('HF_BASE_URL', requiredExternal),
+    HF_MODEL: requireEnv('HF_MODEL', requiredExternal),
+    HF_FAST_MODEL: requireEnv('HF_FAST_MODEL', requiredExternal),
 
     REDIS_URL,
     GOOGLE_CLIENT_ID,
