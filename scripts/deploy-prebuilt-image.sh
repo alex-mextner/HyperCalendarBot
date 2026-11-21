@@ -2,6 +2,11 @@
 # Remote prebuilt-image activation only: no compiler, package install, or registry credentials.
 set -euo pipefail
 
+if [[ "$#" == 1 && "$1" == --activation-control-version ]]; then
+  printf 'native-activation-control-v1\n'
+  exit 0
+fi
+
 DEPLOY_PATH="${1:?Deployment directory required}"
 REMOTE_SRC="${2:?Release staging directory required}"
 IMAGE="${3:?Image name required}"
@@ -35,7 +40,137 @@ if not (hosted or local):
     raise SystemExit("Staging is outside the owned release namespaces; no cleanup armed")
 PYGUARD
 STAMP="$(date +%Y-%m-%d_%H-%M-%S)"
-trap 'rm -rf "$REMOTE_SRC"' EXIT
+# BEGIN ACTIVATION_RECOVERY
+# Argument 7 is required from the native root supervisor. An older six-argument
+# caller must refuse before changing the runtime, even during a mixed-version rollout.
+CONTROL_DIR="${7:-}"
+[[ -n "$CONTROL_DIR" ]] || {
+  echo 'Native activation supervisor/control required; no activation started' >&2
+  exit 2
+}
+switched=0
+activation_outcome=preflight_failed
+control_event() {
+  python3 - "$CONTROL_DIR" "$DEPLOY_PATH" "$REMOTE_SRC" "$SHA" "$PPID" "$$" "$@" <<'CONTROL'
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
+import stat
+import sys
+import tempfile
+import time
+
+control, root, stage, sha, parent, child, operation, *values = sys.argv[1:]
+control, root = Path(control), Path(root).resolve(strict=True)
+info = control.lstat()
+if (control.is_symlink() or not stat.S_ISDIR(info.st_mode)
+        or info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o700
+        or control.resolve(strict=True).parent != root
+        or not re.fullmatch(r"\.activation-" + sha + r"-[a-zA-Z0-9_-]+", control.name)):
+    raise SystemExit("Unsafe activation control directory; stage retained")
+
+
+def private_file(name):
+    fd = os.open(control / name, os.O_RDWR | os.O_NOFOLLOW)
+    details = os.fstat(fd)
+    if (not stat.S_ISREG(details.st_mode) or details.st_uid != os.geteuid()
+            or stat.S_IMODE(details.st_mode) != 0o600 or details.st_nlink != 1
+            or details.st_size > 4096):
+        os.close(fd)
+        raise SystemExit("Unsafe activation control file; stage retained")
+    return os.fdopen(fd, "r+")
+
+
+with private_file("request.json") as stream:
+    request = json.load(stream)
+if (set(request) != {"version", "sha", "stage", "nonce", "supervisor_pid"}
+        or type(request["version"]) is not int or request["version"] != 1 or request["sha"] != sha
+        or request["stage"] != str(Path(stage).resolve(strict=True))
+        or type(request["supervisor_pid"]) is not int
+        or request["supervisor_pid"] != int(parent)
+        or not isinstance(request["nonce"], str)
+        or not re.fullmatch(r"[0-9a-f]{32}", request["nonce"])):
+    raise SystemExit("Activation control does not bind this child; stage retained")
+if operation == "validate":
+    raise SystemExit(0)
+with private_file("lock") as lock:
+    # Serialize the forward -> recovery transition with the supervisor's only
+    # group cancellation. During this handshake the shell ignores TERM/INT.
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    record = {**request, "child_pid": int(child), "at": time.monotonic()}
+    if operation == "recovering":
+        record["phase"] = "recovering"
+    elif operation == "terminal" and len(values) == 2:
+        outcome, code = values
+        if outcome not in {"preflight_failed", "verified", "rolled_back", "recovery_required"}:
+            raise SystemExit("Unknown activation outcome; stage retained")
+        record.update(phase="terminal", outcome=outcome, exit_code=int(code))
+    else:
+        raise SystemExit("Unknown activation control operation; stage retained")
+    fd, temporary = tempfile.mkstemp(prefix=".state-", dir=control)
+    try:
+        with os.fdopen(fd, "w") as stream:
+            json.dump(record, stream)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, control / "state.json")
+        directory = os.open(control, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(directory)
+        finally:
+            os.close(directory)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+CONTROL
+}
+control_event validate
+# A closed SSH log pipe must not kill this shell before its recovery trap runs.
+trap '' PIPE
+finish_activation() {
+  local rc=$? host_restored=0 image_restored=0
+  trap - EXIT
+  # Ignore cancellation only while publishing the phase transition. Restore a
+  # handled trap before recovery children, so their own timeouts remain effective.
+  trap '' INT TERM HUP
+  set +e
+  if [[ "$switched" == 1 ]]; then
+    [[ "$rc" != 0 ]] || rc=1
+    activation_outcome=recovery_required
+    if control_event recovering; then
+      trap ':' INT TERM HUP
+      # Evidence first, with a real kill-after bound; it stays in the owned group.
+      FAILED_EVIDENCE="$(timeout --foreground --kill-after=10 300 python3 "$SCRIPT_DIR/deploy-evidence.py" failed --container hypercal-bot --logs-root "$DEPLOY_PATH/logs" \
+        --sha "$SHA" --receipt "$DEPLOY_PATH/releases/current.json" 2>&1 | sed -n 's/^EVIDENCE_DIR=//p')"
+      [[ -z "$FAILED_EVIDENCE" ]] || printf 'FAILED_EVIDENCE %s\n' "$FAILED_EVIDENCE" >&2
+      if old_image_may_run; then
+        echo 'Verification failed; restoring image and host files, never restoring an older user database' >&2
+        restore_host_files && host_restored=1
+        restore_image && image_restored=1
+        if [[ "$host_restored" == 1 && "$image_restored" == 1 ]]; then
+          activation_outcome=rolled_back
+        fi
+      fi
+    fi
+  fi
+  trap ':' INT TERM HUP
+  if ! control_event terminal "$activation_outcome" "$rc"; then
+    activation_outcome=recovery_required
+    rc=1
+  fi
+  # Only the supervisor may remove the stage, after this process and its group exit.
+  if [[ "$activation_outcome" == recovery_required ]]; then
+    printf 'ACTIVATION_RETAINED stage=%s outcome=%s\n' "$REMOTE_SRC" "$activation_outcome" >&2
+  fi
+  exit "$rc"
+}
+trap finish_activation EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
+# END ACTIVATION_RECOVERY
 exec 9>"$DEPLOY_PATH/.release.lock"
 flock -n 9 || {
   echo 'Another release owns this service' >&2
@@ -174,9 +309,10 @@ restore_image() {
   printf 'services:\n  bot:\n    image: "%s"\n' "$CURRENT_IMAGE_ID" >"$REMOTE_SRC/rollback.yml"
   (cd "$DEPLOY_PATH" && docker compose -f docker-compose.yml -f "$REMOTE_SRC/rollback.yml" up -d --no-deps --no-build --pull never --force-recreate bot) || return 1
   restored="$(docker inspect hypercal-bot --format '{{.Image}}' 2>/dev/null)"
-  wait_for_bot health
+  local health_rc=0
+  wait_for_bot health || health_rc=$?
   printf 'ROLLBACK image=%s health=%s ready=%s data=preserved\n' "$restored" "${HEALTH:-<none>}" "${READY:-<none>}" >&2
-  [[ "$restored" == "$CURRENT_IMAGE_ID" && "$HEALTH" == ok ]] && return 0
+  [[ "$restored" == "$CURRENT_IMAGE_ID" && "$HEALTH" == ok && "$health_rc" == 0 ]] && return 0
   echo "ROLLBACK FAILED: the container is not the previous image $CURRENT_IMAGE_ID answering /health=ok; the bot may be down" >&2
   return 1
 }
@@ -198,28 +334,6 @@ old_image_may_run() {
   return 1
 }
 
-switched=0
-rollback() {
-  rc=$?
-  trap - EXIT INT TERM
-  set +e
-  if [[ "$rc" != 0 && "$switched" == 1 ]]; then
-    # Evidence first: the rollback recreates the container and its logs would be gone.
-    FAILED_EVIDENCE="$(timeout 300 python3 "$SCRIPT_DIR/deploy-evidence.py" failed --container hypercal-bot --logs-root "$DEPLOY_PATH/logs" \
-      --sha "$SHA" --receipt "$DEPLOY_PATH/releases/current.json" 2>&1 | sed -n 's/^EVIDENCE_DIR=//p')"
-    [[ -z "$FAILED_EVIDENCE" ]] || printf 'FAILED_EVIDENCE %s\n' "$FAILED_EVIDENCE" >&2
-  fi
-  if [[ "$rc" != 0 && "$switched" == 1 ]] && old_image_may_run; then
-    echo 'Verification failed; restoring image and host files, never restoring an older user database' >&2
-    restore_host_files || rc=1
-    restore_image || rc=1
-  fi
-  rm -rf "$REMOTE_SRC"
-  exit "$rc"
-}
-trap rollback EXIT
-trap 'exit 130' INT
-trap 'exit 143' TERM
 
 # Back up the live DB before replacing any deployed host files or container.
 "$DEPLOY_PATH/scripts/backup-db.sh"
@@ -253,7 +367,7 @@ done
 
 # The outgoing container's complete log goes to the host before the recreate destroys it (owner
 # requirement 7). Best effort: it never blocks the release.
-timeout 300 python3 "$SCRIPT_DIR/deploy-evidence.py" release-logs --container hypercal-bot --logs-root "$DEPLOY_PATH/logs" \
+timeout --foreground --kill-after=10 300 python3 "$SCRIPT_DIR/deploy-evidence.py" release-logs --container hypercal-bot --logs-root "$DEPLOY_PATH/logs" \
   --label "${CURRENT_REVISION:-${CURRENT_IMAGE_ID:7:12}}" >&2 || true
 
 # Pin the runtime selector, independent of environment or stale :latest aliases.
@@ -286,7 +400,7 @@ if [[ "$PUBLIC_DOMAIN_VALUE" =~ ^[A-Za-z0-9.-]+$ ]]; then
   PUBLIC_HEALTH="$(curl -sS --max-time 20 "https://$PUBLIC_DOMAIN_VALUE/health" 2>/dev/null || true)"
   printf 'PUBLIC_PROBE host=%s health=%s (informational: the release is verified on its own port)\n' "$PUBLIC_DOMAIN_VALUE" "${PUBLIC_HEALTH:-<none>}"
 fi
-switched=0
+activation_outcome=verified switched=0
 printf 'RUNTIME_VERIFIED sha=%s image=%s ready=%s\n' "$REVISION" "$ACTUAL_IMAGE_ID" "$READY"
 # config_digest is the release identity on every store; image_id is what this daemon reports as the
 # container's .Image, which scripts/post-ship-deploy.py compares with the live container.
