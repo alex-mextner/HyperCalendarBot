@@ -2,9 +2,9 @@
 
 `ssh`/`scp` run the remote commands locally, Docker is a fake that builds nothing
 but saves a valid arm64 docker-save archive, and the remote activator is the real
-scripts/deploy-prebuilt-image.sh from the exact git archive, stopped right after its
-staging guard by a held release lock. The odroid's /tmp is a small RAM tmpfs, so the
-stage must live on the deploy path in the activator's release namespace.
+scripts/deploy-prebuilt-image.sh from the exact git archive. The legacy caller is
+refused after the staging guard because it has no native supervisor/control.
+The stage must still use the private deploy-path namespace and be cleaned up.
 """
 
 import json
@@ -97,8 +97,8 @@ class LocalFallbackStagingTests(unittest.TestCase):
             "while [[ $1 == -* ]]; do [[ $1 == -q ]] && shift || shift 2; done\n"
             'cp "$1" "${2#*:}"\n',
         )
-        # A held release lock stops the real activator right after its staging guard.
-        exe(self.bin / "flock", "#!/bin/sh\nexit 1\n")
+        # Tripwire: protocol refusal must happen before attempting the service lock.
+        exe(self.bin / "flock", f"#!/bin/sh\ntouch '{record}/lock-attempt'\nexit 1\n")
         exe(
             self.bin / "docker",
             "#!/usr/bin/env python3\n"
@@ -158,10 +158,11 @@ class LocalFallbackStagingTests(unittest.TestCase):
 
     def test_stage_is_a_private_release_directory_on_the_deploy_path(self):
         result = self.run_fallback()
-        # The held lock ends the run after the guard; a rejected stage would say "no cleanup armed".
-        self.assertIn("Another release owns this service", result.stderr)
+        self.assertIn("Native activation supervisor/control required; no activation started", result.stderr)
         self.assertNotIn("no cleanup armed", result.stderr)
-        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.returncode, 2)
+        self.assertFalse((self.deploy / ".release.lock").exists())
+        self.assertFalse((self.record / "lock-attempt").exists())
         built = json.loads((self.record / "build.json").read_text())
         self.assertEqual(built["platform"], "linux/arm64")
         activations = [
