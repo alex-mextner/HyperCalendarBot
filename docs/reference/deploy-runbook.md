@@ -282,6 +282,8 @@ Set the existing `HYPERCAL_BUN_BIN` operator variable before shipping when the d
 
 ## Local deploy fallback
 
+After #1031, this legacy six-argument caller is intentionally refused by the inner activator before runtime mutation. It is not the native deadline/recovery route and must not be used to bypass a failed hosted attempt. A future reviewed caller update is required before this fallback can activate a new release. The following describes the existing legacy builder/transport; it is not a working alternative for the protocol transition.
+
 Use only when the hosted pipeline cannot deploy (no GitHub runner, or the Banana runner `bananapi-hcb` is down) and the exact commit has been locally verified. The fallback builds Linux arm64 locally from a clean `git archive` and deploys to `root@bananapi-m4` (override with `HYPERCAL_DEPLOY_HOST`). The production host only loads a checksum-verified image; it never compiles source or runs the test suite. It stages the source and the image archive in a `0700` directory `/opt/hypercal/.incoming-<sha>-<time>-<pid>`, the same namespace as hosted deploys, and removes it on exit. Not `/tmp`: on the Banana that is a tmpfs in its 1.7 GB of RAM.
 
 Local builder: on the dev Mac it is Apple's native `container` CLI (Homebrew `container`; run `container system start` if `container system status` reports it stopped), with no always-on Linux VM; on Apple Silicon the arm64 build is native. `container build --platform linux/arm64` builds the image, `container image save` exports an OCI image layout, and `scripts/oci-to-docker-archive.py --platform linux/arm64` converts that — verifying the digest of every blob it reads and keeping the config bytes, so the config digest is unchanged — into the `docker save` format that `scripts/release-artifact.py` and the server's `docker load` identity checks expect, including the OCI layout (`oci-layout`, `index.json` and an image manifest for the uncompressed layers) whose manifest digest becomes the image ID on production's containerd image store (see Docker, "Image identity"). The local image is deleted after export. **Colima was removed from the Mac on 2026-09-26 (its VM disk kept growing) and is no longer a supported builder: do not reinstall it, Docker Desktop, OrbStack or another Docker VM for this.** A real Docker Engine elsewhere is still accepted via `HYPERCAL_BUILD_BACKEND=docker` (local Unix-socket context `HYPERCAL_DOCKER_CONTEXT`, default `default`, and CLI `HYPERCAL_DOCKER_BIN`); on an x86_64 Linux host it builds `--platform linux/arm64` only with binfmt_misc/QEMU arm64 emulation registered (for example `docker run --privileged --rm tonistiigi/binfmt --install arm64`), and much slower than native.
@@ -324,10 +326,7 @@ data-deletion: no
 
 A release that declares `rollback-compatible: no` or `data-deletion: yes`, changes code outside the entries, or ships a migration that the database records but the running image lacks (after an image-only rollback) needs a written, reviewed migration procedure, as for 062 and 063. The operator runs the activation by hand on the host and names the one transition that was reviewed. The refusal prints the pair, but it is the reviewed procedure that authorizes it:
 
-```bash
-HYPERCAL_REVIEWED_SCHEMA_TRANSITION="<running sha256>:<release sha256>" \
-  bash "$STAGE/scripts/deploy-prebuilt-image.sh" /opt/hypercal "$STAGE" "$IMAGE" "$SHA" "$ARCHIVE_SUM" "$CONFIG_ID"
-```
+After #1031 the old standalone six-argument invocation is refused. A reviewed schema transition needs a separately reviewed supervisor-aware procedure; do not fabricate a control request to revive the old call. The ordinary hosted wrapper never forwards this override.
 
 The two values are `sha256sum /app/src/database/migrations.ts` in the running container and in the release image. Hosted CI, the local fallback and gh-ship never set the variable. It never accepts a missing, empty or malformed doc; an edited, renamed, removed or reordered shipped migration (the runner would never run the edit); a `migrations.ts` that cannot be read or parsed; exports that differ from the source entries; or applied migrations or docs that cannot be read.
 
@@ -371,6 +370,75 @@ One incident, 2026-10-24 (`evidence` in `~/.local/state/hcb-incidents/2026-10-24
 On the Banana the root timer `hcb-log-retention` (hourly at :17, declared in the `bananapi-m4` machine config) runs the installed copy between deploys (the deploy installs `/opt/hypercal/scripts/log-retention.py`) as `/opt/hypercal/scripts/log-retention.py --root /opt/hypercal/logs --env-file /opt/hypercal/.env --alert` (alerts reach Telegram, so the output is not kept; running it by hand prints every action). It replaces the odroid's root cron line `17 * * * *`.
 
 
+### Native activation deadline and recovery (#1031)
+
+The root-installed `hypercal-activate-release` and the release's
+`deploy-prebuilt-image.sh` now use `native-activation-control-v1` together.
+The wrapper has a fixed **2700-second forward budget measured from wrapper start**,
+including artifact verification, lock waits, image loading and activation. It
+starts the inner helper in a separate session with a clean environment and closed
+stdin. A deadline or TERM/INT/HUP requests cancellation of only that owned process
+group. Recovery gets at most **1500 seconds**, inside the caller's 4500-second
+transport ceiling; these are fixed Calendar budgets, not environment overrides.
+
+The wrapper creates a fresh root-owned 0700
+`/opt/hypercal/.activation-<sha>-<random>` directory outside the extracted artifact.
+Its 0600 request binds the protocol version, exact SHA, stage path, fresh nonce and
+supervisor PID; the inner helper also binds its own PID. Before runtime changes,
+the wrapper checks the inner protocol and the inner validates its private control
+request. Artifact files and receipts from an older attempt supply no cleanup credit.
+The deployment directory and installed wrapper must remain root-owned, with no
+untrusted writer able to replace their paths.
+
+A short phase lock serializes the supervisor's one cooperative cancellation with
+the inner helper's transition into recovery. Once recovery has started, repeated
+cancellation does not signal its commands again. The supervisor never waits
+indefinitely on that lock. At grace expiry it durably records an `unknown` outcome
+in `supervisor.json` before terminating only the owned group. Closing the log reader
+does not remove this hard bound.
+
+The inner helper never removes the stage. The wrapper removes stage and control
+files only after the child has exited, no live descendant remains in its process
+group, and the matching private terminal record reports one of:
+
+- `preflight_failed`: no runtime or deployed-host-file switch started;
+- `verified`: exact candidate image/revision and the normal runtime verdict passed;
+- `rolled_back`: both host-file restoration and the exact previous-image health
+  verdict completed successfully.
+
+`recovery_required`, a skipped or failed rollback, a missing/mismatched outcome,
+a remaining child, or an expired recovery grace retains the stage and control.
+`supervisor.json` is the authoritative unresolved hold when present; the inner
+cannot overwrite it with a later state update. Preserve that evidence and establish
+the exact running revision/image and database compatibility before any new release.
+Unknown completion never authorizes automatic replay, an older database restore,
+or clearing admission. Ordinary nonzero inner exits remain nonzero; a native
+deadline returns 124 and cancellation normally returns 128 plus its signal.
+
+**Mixed-version rollout is fail-closed.** An old outer calling the new inner with
+six arguments is refused before the service lock, Docker or deployed host files
+are touched. A new outer refuses an old inner that lacks the protocol before
+activation. The existing running bot remains in place in either case. The old
+six-argument local fallback and standalone migration invocation are not upgraded
+by this change and cannot activate the new inner.
+
+**Release order.** Complete exact native review and canonical PR CI first.
+A normal accepted merge triggers the real push-to-main deploy workflow; its first
+attempt may refuse on the old installed outer. Record that as a real failed
+attempt, never as a pass. Once that release has ended, verify there is no active
+release owner and take the per-service `/opt/hypercal/.release.lock` and shared
+`/run/lock/odroid-deploy.lock` while installing the outer atomically from the exact
+accepted commit, retaining its previous bytes for rollback. Verify root ownership,
+0755 mode and the installed SHA256 before releasing the locks. Then use the
+ordinary workflow rerun for the current exact main revision. The wrapper rechecks
+main, run, artifact and digest; a superseded commit is refused.
+
+Only the actual successful rerun plus exact receipt/image and runtime QA proves
+the new contract installed and working. The common Rig production adapter remains
+held, with its existing audited helper pins unchanged, until the accepted source,
+installed helper bytes and real recovery/QA contract are independently verified.
+The protocol name alone is not rollout or admission proof.
+
 **Installing the activator after this change (root, by hand, with an instant rollback).** The wrapper has to know the new release files before the first release that ships them:
 ```bash
 ssh root@bananapi-m4 'cp -p /usr/local/sbin/hypercal-activate-release /usr/local/sbin/hypercal-activate-release.bak-$(date +%Y%m%d-%H%M%S)'
@@ -378,7 +446,7 @@ scp scripts/odroid-activate-release.sh root@bananapi-m4:/usr/local/sbin/.hyperca
 ssh root@bananapi-m4 'chown root:root /usr/local/sbin/.hypercal-activate-release.new && chmod 0755 /usr/local/sbin/.hypercal-activate-release.new && mv /usr/local/sbin/.hypercal-activate-release.new /usr/local/sbin/hypercal-activate-release'
 # Instant rollback: mv the newest .bak-* back over hypercal-activate-release (the wrapper is read per invocation).
 ```
-The new wrapper is backward compatible (every new file is optional), so install it BEFORE merging the change that ships those files. Never `docker system prune`; never kill PIDs you do not own; read `docker logs`/`inspect` and the failed-evidence directory before restarting anything.
+For the #1031 protocol transition, follow the accepted-merge, idle/locked atomic install and actual rerun order above. The optional-file compatibility of #823 does not make an old inner compatible with the new mandatory control protocol. Copy only the exact accepted source, never a mutable PR worktree. Never `docker system prune`; never kill PIDs you do not own; read `docker logs`/`inspect` and retained failure evidence before any recovery action.
 
 ## Self-hosted runners
 
@@ -406,7 +474,7 @@ Hosted deploys run on a self-hosted runner on the Banana Pi `bananapi-m4` (since
   3. fetches that artifact by id and requires: name `release-<sha>`, not expired, the digest the status names, and an upload by the run the status links to. That run must have `event` `push`, `head_branch` `main`, `head_sha` the SHA, `path` `.github/workflows/deploy.yml`, and this repository as both `repository` and `head_repository`. A `pull_request_target` run also reports `head_branch` `main`; the event and path checks exclude it;
   4. downloads the artifact zip, following at most 3 redirects itself and never sending the token past the first request, so it does not reach the storage host. It streams the zip into a fresh root-owned `0700` stage `/opt/hypercal/.incoming-<sha>-<time>-<pid>` (each file at most 4 GiB actually written) and refuses unless its sha256 equals that digest;
   5. extracts only the known release paths (`image.tar.gz`, `docker-compose.yml`, `Caddyfile`, `artifact.json`, the six core `scripts/` files the build copies, and the optional helper files named in the wrapper's `OPTIONAL_SCRIPTS` / `OPTIONAL`: `odroid-deploy-lock.sh`, `deploy-health.py`, `deploy-evidence.py` and `log-retention.py`), never names taken from the zip, then deletes the zip. The helpers are optional only for the wrapper: `deploy-prebuilt-image.sh` refuses a release that lacks one it needs, so a release built before them still unpacks but the new activator never runs without them;
-  6. computes the archive sha256 and, with the staged `scripts/release-artifact.py`, the image config digest, and runs the staged `scripts/deploy-prebuilt-image.sh` with an empty environment at `nice 10` / `ionice -c2 -n7`. It returns the activator's exit code and always removes the stage. Refusals exit 2.
+  6. computes the archive sha256 and, with the staged `scripts/release-artifact.py`, the image config digest, requires the native activation protocol, and starts the staged `scripts/deploy-prebuilt-image.sh` in its own session with a clean environment at `nice 10` / `ionice -c2 -n7`. The 2700/1500-second deadline/recovery contract above governs cancellation and proof-based cleanup. Unresolved recovery retains the stage. Refusals before activation exit 2.
 
   Residual risk: code running as `hcb-runner` (a job, or a process a job left behind) can at most redeploy the release that main's GitHub-hosted build job recorded. Artifacts it uploads itself are never deployed, and it cannot supply files, scripts or checksums. The `release-artifact` status itself can be posted only by a token with `statuses: write`: the hosted build job, or a collaborator with write access (whose branch workflows can request that permission). Combined with a backdoor planted on the runner, a malicious write collaborator could still reach root here; fork pull requests cannot (their tokens are read-only). While the zip and the extracted image are both on disk, a deploy needs about twice the archive size free under `/opt/hypercal`.
 - Secrets never go on a command line in a job that runs here: every local user can read process argument lists (`ps`, `/proc/*/cmdline`). The token reaches the wrapper on stdin. A job's environment is readable too (`/proc/<pid>/environ`) by anything running as `hcb-runner`. So a job on a self-hosted runner, in any workflow, gets no secret except its short-lived `GITHUB_TOKEN`. The deploy success and failure notifications (`BOT_TOKEN`, `BOT_ADMIN_ID`, `ADMIN_ALERT_TOKEN`) run in the GitHub-hosted jobs `notify-success` and `notify-failure`. `test/regressions/hosted-release-contract.test.ts` checks the secrets rule across all workflows. It and `test/python/test_odroid_activate_release.py` also look for the token in every process's argv during the run.

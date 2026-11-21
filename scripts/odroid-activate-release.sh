@@ -30,6 +30,7 @@ readonly DEPLOY_PATH=/opt/hypercal
 readonly IMAGE=ghcr.io/alex-mextner/hypercalendarbot
 readonly SAFE_PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 export PATH="$SAFE_PATH"
+STARTED="$(python3 -c 'import time; print(time.monotonic())')"
 
 fail() {
   echo "hypercal-activate-release: $*" >&2
@@ -44,23 +45,33 @@ SHA="$1"
 # The activator's own guard accepts a stage only as $DEPLOY_PATH/.incoming-<sha>-<n>-<n>.
 STAGE="$DEPLOY_PATH/.incoming-$SHA-$(date +%s)-$$"
 mkdir -m 0700 "$STAGE"
-trap 'rm -rf "$STAGE"' EXIT
 
-# The Python program comes in on fd 3 so that stdin stays the token pipe.
-RESULT="$(
-  python3 /dev/fd/3 "$API" "$REPO" "$WORKFLOW_PATH" "$IMAGE" "$SHA" "$STAGE" 3<<'PY'
+# Exec makes this PID the supervisor: cancellation never waits on a Bash
+# foreground child before it can start the bounded native recovery protocol.
+# The program arrives on fd 3; stdin remains exclusively the token pipe.
+exec python3 /dev/fd/3 "$API" "$REPO" "$WORKFLOW_PATH" "$IMAGE" "$SHA" "$STAGE" "$STARTED" 3<<'PY'
+import fcntl
 import hashlib
 import json
+import math
 import os
+from pathlib import Path
 import re
+import secrets
+import shutil
+import signal
+import stat
 import subprocess
 import sys
+import tempfile
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
 
-API, REPO, WORKFLOW_PATH, IMAGE, SHA, STAGE = sys.argv[1:]
+API, REPO, WORKFLOW_PATH, IMAGE, SHA, STAGE, STARTED = sys.argv[1:]
+STARTED = float(STARTED)
 MAX_ARTIFACT_BYTES = 4 * 1024**3
 MAX_JSON_BYTES = 8 * 1024 * 1024
 MAX_STATUS_PAGES = 10
@@ -304,6 +315,7 @@ def release_config_digest(archive_sum):
         stdin=subprocess.DEVNULL,
         capture_output=True,
         text=True,
+        timeout=remaining_budget(),
     )
     if inspected.returncode != 0:
         lines = inspected.stderr.strip().splitlines()
@@ -320,31 +332,239 @@ def release_config_digest(archive_sum):
     return config
 
 
-token = read_token()
-main_still_targets_release(token)
-artifact_id, expected_digest = release_artifact(token)
-zip_path = os.path.join(STAGE, "release.zip")
-download(token, artifact_id, expected_digest, zip_path)
-del token
-sums = extract_known_files(zip_path)
-os.unlink(zip_path)
-archive_sum = sums["image.tar.gz"]
-print(archive_sum, release_config_digest(archive_sum))
-PY
-)"
-read -r ARCHIVE_SUM CONFIG_ID <<<"$RESULT"
-[[ "$ARCHIVE_SUM" =~ ^[0-9a-f]{64}$ && "$CONFIG_ID" =~ ^sha256:[0-9a-f]{64}$ ]] || fail 'release identity was not computed'
 
-# The deploy shares the box with the live bots: run the activator (docker load, backup,
-# checks) at low CPU and I/O priority. Containers are started by dockerd, so the bot
-# itself is not deprioritized.
-PRIORITY=(nice -n 10)
-if command -v ionice >/dev/null 2>&1; then
-  PRIORITY+=(ionice -c 2 -n 7)
-fi
-rc=0
-env -i PATH="$SAFE_PATH" HOME=/root LANG=C.UTF-8 "${PRIORITY[@]}" \
-  bash "$STAGE/scripts/deploy-prebuilt-image.sh" "$DEPLOY_PATH" "$STAGE" "$IMAGE" "$SHA" "$ARCHIVE_SUM" "$CONFIG_ID" \
-  || rc=$?
-rm -rf "$STAGE"
-exit "$rc"
+# Native activation supervision. Fixed production budgets have no environment
+# override; the caller's 4500-second transport cap leaves room beyond 2700+1500.
+FORWARD_BUDGET = 2700
+RECOVERY_GRACE = 1500
+STOP_REQUESTED = 0
+
+
+def request_stop(signum, _frame):
+    global STOP_REQUESTED
+    if not STOP_REQUESTED:
+        STOP_REQUESTED = signum
+
+
+def remaining_budget():
+    if STOP_REQUESTED:
+        raise SystemExit(128 + STOP_REQUESTED)
+    remaining = STARTED + FORWARD_BUDGET - time.monotonic()
+    if remaining <= 0:
+        raise SystemExit(124)
+    return remaining
+
+
+def preflight_stop(signum, _frame):
+    raise SystemExit(124 if signum == signal.SIGALRM else 128 + signum)
+
+
+def private_record(path):
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    with os.fdopen(fd, "r") as stream:
+        info = os.fstat(stream.fileno())
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
+                or stat.S_IMODE(info.st_mode) != 0o600 or info.st_nlink != 1
+                or info.st_size > 4096):
+            raise ValueError("unsafe activation state")
+        return json.load(stream)
+
+
+def write_record(control, name, record):
+    fd, temporary = tempfile.mkstemp(prefix=".record-", dir=control)
+    try:
+        with os.fdopen(fd, "w") as stream:
+            json.dump(record, stream)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, control / name)
+        directory = os.open(control, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(directory)
+        finally:
+            os.close(directory)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+
+
+def child_state(control, request, pid):
+    try:
+        state = private_record(control / "state.json")
+        if not isinstance(state, dict) or any(state.get(k) != v for k, v in request.items()):
+            return {}
+        if type(state.get("child_pid")) is not int or state["child_pid"] != pid:
+            return {}
+        if (type(state.get("at")) not in (int, float)
+                or not math.isfinite(state["at"]) or not 0 < state["at"] <= time.monotonic()):
+            return {}
+        return state
+    except (OSError, ValueError):
+        return {}
+
+
+def group_has_live_descendants(pid):
+    # The leader is still an unreaped child (waitid WNOWAIT), so its process-group
+    # ID cannot be recycled before this check/termination. Read only proc metadata.
+    try:
+        entries = Path("/proc").iterdir()
+        for path in entries:
+            if not path.name.isdecimal() or int(path.name) == pid:
+                continue
+            try:
+                fields = (path / "stat").read_text().rsplit(")", 1)[1].split()
+                if fields[0] != "Z" and int(fields[2]) == pid and int(fields[3]) == pid:
+                    return True
+            except (OSError, ValueError, IndexError):
+                continue
+    except OSError:
+        return True
+    return False
+
+
+def signal_owned_group(child, signum):
+    try:
+        os.killpg(child.pid, signum)
+    except ProcessLookupError:
+        pass
+
+
+def report(message, *, error=False):
+    # A disconnected SSH reader must not interrupt recovery or the hard deadline.
+    try:
+        print(message, file=sys.stderr if error else sys.stdout, flush=True)
+    except OSError:
+        pass
+
+
+def retain_unknown(control, request, child, reason):
+    record = {**request, "child_pid": child.pid, "at": time.monotonic(),
+              "phase": "terminal", "outcome": "unknown", "reason": reason}
+    try:
+        write_record(control, "supervisor.json", record)
+    except OSError:
+        report("ACTIVATION_RETAINED: state write failed; never remove the stage", error=True)
+    report(f"ACTIVATION_RETAINED stage={STAGE} control={control} outcome=unknown reason={reason}", error=True)
+
+
+def wait_for_activation(child, control, request, lock):
+    recovery_deadline = None
+    stop_code = 0
+    cancel_sent = False
+    while os.waitid(os.P_PID, child.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is None:
+        now = time.monotonic()
+        cancelled = STOP_REQUESTED or now >= STARTED + FORWARD_BUDGET
+        if cancelled:
+            stop_code = stop_code or (128 + STOP_REQUESTED if STOP_REQUESTED else 124)
+            if recovery_deadline is None:
+                recovery_deadline = min(now + RECOVERY_GRACE,
+                                        STARTED + FORWARD_BUDGET + RECOVERY_GRACE)
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            pass  # A stuck phase writer must not block the outer hard deadline.
+        else:
+            try:
+                state = child_state(control, request, child.pid)
+                if state.get("phase") == "recovering":
+                    end = min(state["at"] + RECOVERY_GRACE,
+                              STARTED + FORWARD_BUDGET + RECOVERY_GRACE)
+                    recovery_deadline = min(recovery_deadline or end, end)
+                if cancelled and not cancel_sent:
+                    if state.get("phase") not in {"recovering", "terminal"}:
+                        # The only cooperative cancellation. The same lock protects
+                        # the inner transition before it starts recovery commands.
+                        signal_owned_group(child, signal.SIGTERM)
+                    cancel_sent = True
+            finally:
+                fcntl.flock(lock, fcntl.LOCK_UN)
+        if recovery_deadline is not None and now >= recovery_deadline:
+            retain_unknown(control, request, child, "recovery_deadline")
+            signal_owned_group(child, signal.SIGKILL)
+            child.wait(timeout=10)
+            return 124, {}
+        time.sleep(0.05)
+    state = child_state(control, request, child.pid)
+    if group_has_live_descendants(child.pid):
+        retain_unknown(control, request, child, "unfinished_child_group")
+        signal_owned_group(child, signal.SIGKILL)
+        child.wait(timeout=10)
+        return stop_code or 1, {}
+    rc = child.wait(timeout=10)
+    rc = 128 - rc if rc < 0 else rc
+    if (state.get("phase") != "terminal" or type(state.get("exit_code")) is not int
+            or state["exit_code"] != rc):
+        retain_unknown(control, request, child, "missing_terminal_proof")
+        return stop_code or rc or 1, {}
+    return stop_code or rc, state
+
+
+def supervise_activation(archive_sum, config_id):
+    remaining_budget()  # No child/mutation after the forward budget is exhausted.
+    control = Path(tempfile.mkdtemp(prefix=f".activation-{SHA}-", dir=Path(STAGE).parent))
+    request = {"version": 1, "sha": SHA, "stage": str(Path(STAGE).resolve(strict=True)),
+               "nonce": secrets.token_hex(16), "supervisor_pid": os.getpid()}
+    write_record(control, "request.json", request)
+    lock_fd = os.open(control / "lock", os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(lock_fd, "r+") as lock:
+        priority = ["nice", "-n", "10"]
+        if shutil.which("ionice"):
+            priority += ["ionice", "-c", "2", "-n", "7"]
+        command = [*priority, "bash", str(Path(STAGE) / "scripts/deploy-prebuilt-image.sh"),
+                   str(Path(STAGE).parent), STAGE, IMAGE, SHA, archive_sum, config_id, str(control)]
+        remaining_budget()
+        child = subprocess.Popen(command, start_new_session=True, stdin=subprocess.DEVNULL,
+                                 env={"PATH": os.environ["PATH"], "HOME": "/root", "LANG": "C.UTF-8"})
+        rc, state = wait_for_activation(child, control, request, lock)
+        outcome = state.get("outcome", "unknown")
+        if outcome in {"preflight_failed", "verified", "rolled_back"}:
+            shutil.rmtree(STAGE)
+            shutil.rmtree(control)
+            report(f"ACTIVATION_COMPLETE sha={SHA} outcome={outcome}")
+        else:
+            report(f"ACTIVATION_RETAINED stage={STAGE} control={control} outcome={outcome}", error=True)
+        return rc or (0 if outcome in {"preflight_failed", "verified", "rolled_back"} else 1)
+
+
+def require_activation_protocol():
+    probe = subprocess.run(
+        ["bash", str(Path(STAGE) / "scripts/deploy-prebuilt-image.sh"), "--activation-control-version"],
+        stdin=subprocess.DEVNULL, capture_output=True, text=True,
+        env={"PATH": os.environ["PATH"], "HOME": "/root", "LANG": "C.UTF-8"},
+        timeout=min(10, remaining_budget()),
+    )
+    if probe.returncode or probe.stdout.strip() != "native-activation-control-v1":
+        refuse("release helper lacks native-activation-control-v1; no activation started")
+
+
+def main():
+    # During artifact preparation no runtime mutation has happened. An alarm bounds
+    # all reads and the inspector, including a source that keeps delivering bytes.
+    for signum in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP, signal.SIGALRM):
+        signal.signal(signum, preflight_stop)
+    signal.setitimer(signal.ITIMER_REAL, remaining_budget())
+    try:
+        token = read_token()
+        main_still_targets_release(token)
+        artifact_id, expected_digest = release_artifact(token)
+        zip_path = os.path.join(STAGE, "release.zip")
+        download(token, artifact_id, expected_digest, zip_path)
+        del token
+        sums = extract_known_files(zip_path)
+        os.unlink(zip_path)
+        archive_sum = sums["image.tar.gz"]
+        config_id = release_config_digest(archive_sum)
+        require_activation_protocol()
+    except BaseException:
+        shutil.rmtree(STAGE)
+        raise
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+    for signum in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        signal.signal(signum, request_stop)
+    return supervise_activation(archive_sum, config_id)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
+PY
