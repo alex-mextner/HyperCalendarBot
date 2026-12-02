@@ -4,6 +4,7 @@ import { resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import OpenAI from 'openai';
 import { z } from 'zod';
+import { jsonCodec } from '../../src/utils/json-codec.ts';
 import { evaluate, type Fixture, summarize, type Trace } from './core.ts';
 import { fixtures } from './fixtures.ts';
 import { type Candidate, candidates } from './models.ts';
@@ -96,7 +97,8 @@ writeFileSync(`${out}/fixtures.json`, `${JSON.stringify(chosen, null, 2)}\n`, { 
 let spentEnvelope = 0;
 let requestCount = 0;
 const nextAllowed = new Map<string, number>();
-const objectSchema = z.record(z.string(), z.json());
+const argumentsCodec = jsonCodec(z.record(z.string(), z.json()));
+const jsonValueCodec = jsonCodec(z.json());
 interface Row extends Trace {
   candidate: string;
   caseId: string;
@@ -251,7 +253,12 @@ async function execute(candidate: Candidate, fixture: Fixture, repetition: numbe
         break;
       }
       if (choice?.finish_reason === 'length') throw new Error('TRUNCATED_TOOL_BATCH');
-      const parsed = calls.map((call) => ({ ...call, args: objectSchema.parse(JSON.parse(call.function.arguments)) }));
+      const parsed = calls.map((call) => {
+        const args = argumentsCodec.safeParse(call.function.arguments);
+        // Fixed code (not the parser message) so malformed tool JSON is distinguishable in reports.
+        if (!args.success) throw new Error('MALFORMED_TOOL_ARGUMENTS');
+        return { ...call, args: args.data };
+      });
       if (new Set(parsed.map((x) => x.id)).size !== parsed.length || parsed.some((x) => !x.id || !x.function.name))
         throw new Error('MALFORMED_TOOL_BATCH');
       messages.push(preserveAssistant(message, candidate.provider));
@@ -265,7 +272,7 @@ async function execute(candidate: Candidate, fixture: Fixture, repetition: numbe
         const executed = intercepted
           ? {
               call: { name: call.function.name, args: call.args, success: intercepted.success },
-              result: JSON.parse(JSON.stringify(intercepted)),
+              result: jsonValueCodec.parse(JSON.stringify(intercepted)),
               wait: false,
             }
           : sandbox.execute(call.function.name, call.args);
