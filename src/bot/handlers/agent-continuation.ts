@@ -12,7 +12,7 @@ export interface AgentContinuationDeps {
     user: User,
     chatId: number,
     messageText: string,
-    groupInfo?: { isGroup: boolean; groupChatId?: number },
+    groupInfo?: { isGroup: boolean; groupChatId?: number; topicThreadId?: number },
   ) => AgentContext;
 }
 
@@ -30,10 +30,16 @@ export async function continueWithAgent(
   deps: AgentContinuationDeps,
   chatId = user.telegram_id,
   changedDays?: Set<string>,
+  topicThreadId?: number,
 ): Promise<void> {
-  const groupInfo = chatId === user.telegram_id ? undefined : { isGroup: true, groupChatId: chatId };
+  const inGroup = chatId !== user.telegram_id;
+  const groupInfo = inGroup
+    ? { isGroup: true, groupChatId: chatId, topicThreadId }
+    : topicThreadId === undefined
+      ? undefined
+      : { isGroup: false, topicThreadId };
   const ctx = deps.buildContext(user, chatId, text, groupInfo);
   // Private turns are stored without a chat id, like the logging middleware stores them.
-  const chatHistoryId = ctx.conversationLogger.logUserMessage(user.telegram_id, text, groupInfo ? chatId : undefined);
+  const chatHistoryId = ctx.conversationLogger.logUserMessage(user.telegram_id, text, inGroup ? chatId : undefined);
   await deps.agent.run({ ...ctx, chatHistoryId, ...(changedDays && { changedDays }) });
 }

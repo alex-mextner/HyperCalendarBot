@@ -69,7 +69,7 @@ describe('handleToday', () => {
     expect(ctx.send).toHaveBeenCalledTimes(1);
   });
 
-  test('returns with the text before a slow render ends; the late picture is delivered once and pinned', async () => {
+  test('returns with the text before a slow render ends; the late picture is delivered once and stays unpinned', async () => {
     const { delivery, renderer, release } = gatedDelivery();
     const ctx = makeCtx();
 
@@ -86,11 +86,7 @@ describe('handleToday', () => {
 
     expect(ctx.sendPhoto).toHaveBeenCalledTimes(1);
     expect(ctx.send).toHaveBeenCalledTimes(1); // no note: the picture arrived
-    expect(ctx.bot.api.pinChatMessage).toHaveBeenCalledWith({
-      chat_id: user.telegram_id,
-      message_id: 42,
-      disable_notification: true,
-    });
+    expect(ctx.bot.api.pinChatMessage).not.toHaveBeenCalled();
   });
 
   test('a double command while the first picture renders delivers one picture', async () => {

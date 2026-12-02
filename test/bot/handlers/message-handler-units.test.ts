@@ -320,3 +320,11 @@ describe('buildAgentContextFactory', () => {
     expect(ctx.birthday?.userMemoryRepo).toBeUndefined();
   });
 });
+
+test('callback-style context construction derives group privacy from its actual recipient', () => {
+  const user = makeUserRow({ telegram_id: 1, language: 'en', timezone: 'UTC' });
+  const ctx = buildAgentContextFactory(makeHandlerDeps())(user, -100, 'Continue the saved request');
+  expect(ctx.isGroup).toBe(true);
+  expect(ctx.groupChatId).toBe(-100);
+  expect(ctx.recentEventsWindow).toBeUndefined();
+});

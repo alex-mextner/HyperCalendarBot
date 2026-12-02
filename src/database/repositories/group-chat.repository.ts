@@ -62,8 +62,12 @@ export class GroupChatRepository {
     return result.changes > 0;
   }
 
-  setPinHintShown(chatId: number): void {
-    this.db.prepare('UPDATE group_chats SET pin_hint_shown = 1 WHERE chat_id = ?').run(chatId);
+  /** Atomically claim the existing once-only hint across concurrent topic failures. */
+  setPinHintShown(chatId: number): boolean {
+    return (
+      this.db.prepare('UPDATE group_chats SET pin_hint_shown = 1 WHERE chat_id = ? AND pin_hint_shown = 0').run(chatId)
+        .changes > 0
+    );
   }
 
   getTimezone(chatId: number): string | null {

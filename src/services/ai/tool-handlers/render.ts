@@ -3,12 +3,12 @@ import { format, startOfWeek } from 'date-fns';
 import { t } from '../../../config/constants.ts';
 import type { EventOccurrence } from '../../../database/types.ts';
 import { agendaImageErrorMessage, sendAgendaImage } from '../../../utils/agenda-image.ts';
-import { autoPin } from '../../../utils/auto-pin.ts';
-import { getDayRangeUtc, getWeekRangeUtc, localCalendarDate } from '../../../utils/date.ts';
+import { getDayRangeUtc, localCalendarDate } from '../../../utils/date.ts';
 import { logger } from '../../../utils/logger.ts';
 import type { ImageRenderJob } from '../../../worker/image-render.queue.ts';
 import { getTheme } from '../../../worker/templates/themes.ts';
 import { enrichAgenda } from '../../event/agenda-enrichment.ts';
+import { deferCreationImage } from '../../image/creation-preview.ts';
 import { formatWeekLabel } from '../../image/data-mapper.ts';
 import type { ImageDelivery, ImageEnqueueResult, ImageKind } from '../../image/image-delivery.ts';
 import { dayImageJob } from '../../image/render-day.ts';
@@ -21,25 +21,6 @@ import { resolveScope } from './shared.ts';
 type Scope = 'personal' | 'group';
 
 const renderLogger = logger.child({ module: 'ai-tools' });
-
-/**
- * Pin the rendered image if chat policy demands it. Pin is a secondary
- * side-effect: the photo is already delivered before this runs, so the tool
- * result is returned with the pin still in flight. Any failure is logged and
- * swallowed — pinning is best-effort, not a delivery guarantee.
- */
-function schedulePinFireAndForget(ctx: AgentContext, messageId: number): void {
-  const sender = ctx.sender;
-  if (!sender) return;
-  autoPin(ctx.chatId, messageId, {
-    pinChatMessage: (cId, mId, opts) => sender.pinChatMessage?.(cId, mId, opts) ?? Promise.resolve(true as true),
-    sendMessage: (cId, text) => sender.sendMessage(cId, text).then(() => {}),
-    isGroupChat: ctx.isGroup,
-    groupChatRepo: ctx.group?.groupChatRepo,
-  }).catch((err) => {
-    renderLogger.error({ err }, 'autoPin failed');
-  });
-}
 
 /**
  * The earliest upcoming day this run changed, when the requested day is already past. After a
@@ -143,8 +124,8 @@ type QueueImageResult = ImageEnqueueResult | { status: 'supplement' };
 
 /**
  * Hand the picture to the background delivery and return at once: it goes to this chat as its own
- * message (a photo, or a document when oversized) whenever the render ends, then the best-effort pin
- * runs. The failure note and the timeout alert are the delivery service's.
+ * message (a photo, or a document when oversized) whenever the render ends. Ordinary previews stay
+ * unpinned. The failure note and the timeout alert are the delivery service's.
  */
 function queueImage(ctx: AgentContext, imageDelivery: ImageDelivery, image: QueuedImage): QueueImageResult {
   // A supplement is silent: its sender drops everything, so its picture would reach nobody. Queued anyway it
@@ -156,6 +137,7 @@ function queueImage(ctx: AgentContext, imageDelivery: ImageDelivery, image: Queu
   const sendPhoto = sender.sendPhoto.bind(sender);
   return imageDelivery.enqueue({
     chatId: ctx.chatId,
+    topicThreadId: ctx.topicThreadId,
     language: imageLanguage(ctx),
     kind: image.kind,
     label: image.label,
@@ -167,15 +149,21 @@ function queueImage(ctx: AgentContext, imageDelivery: ImageDelivery, image: Queu
       const file = new File([png], image.filename, { type: 'image/png' });
       const sent = await sendAgendaImage(file, {
         language: ctx.user.language,
-        sendPhoto: (photo) => sendPhoto(ctx.chatId, photo),
+        sendPhoto: (photo) =>
+          ctx.topicThreadId ? sendPhoto(ctx.chatId, photo, ctx.topicThreadId) : sendPhoto(ctx.chatId, photo),
         sendDocument: sender.sendDocument
-          ? (document, options) => sender.sendDocument!(ctx.chatId, document, options.caption)
+          ? (document, options) =>
+              ctx.topicThreadId
+                ? sender.sendDocument!(ctx.chatId, document, options.caption, ctx.topicThreadId)
+                : sender.sendDocument!(ctx.chatId, document, options.caption)
           : undefined,
       });
-      schedulePinFireAndForget(ctx, sent.message_id);
       return sent.message_id;
     },
-    notify: (text) => sender.sendMessage(ctx.chatId, text),
+    notify: (text) =>
+      ctx.topicThreadId
+        ? sender.sendMessage(ctx.chatId, text, undefined, ctx.topicThreadId)
+        : sender.sendMessage(ctx.chatId, text),
   });
 }
 
@@ -283,6 +271,15 @@ function pictureOwner(ctx: AgentContext, target: ImageRenderTarget): { key: stri
     : { key: `user:${target.userId}`, dataOwner: target.userId };
 }
 
+function creationWeekPending(ctx: AgentContext): ToolResult {
+  return {
+    success: true,
+    output: t(ctx.user.language).aiTools.meta.creationWeekPending,
+    agentHint:
+      'The current-week creation picture is scheduled after this batch finishes. It has NOT been sent. Do not render this creation day again; unrelated explicit calendar reads remain available.',
+  };
+}
+
 export async function handleRenderDayImage(
   ctx: AgentContext,
   input: { date: string; scope?: Scope; owner_id?: number },
@@ -295,6 +292,7 @@ export async function handleRenderDayImage(
   const day = resolveDayToRender(ctx, input.date);
   if (!day) return { success: false, error: 'Invalid calendar date.' };
   const { date, dateObj, redirected } = day;
+  if (deferCreationImage(ctx, target, date, 'day')) return creationWeekPending(ctx);
 
   const lang = imageLanguage(ctx);
   const tr = t(lang).aiTools.meta;
@@ -390,10 +388,9 @@ export async function handleRenderWeekImage(
     return { success: false, error: tr.weekImageFailed(input.week_start) };
   }
 
-  const { start: startUtc, end: endUtc } = getWeekRangeUtc(
-    localCalendarDate(weekStartIso, ctx.user.timezone),
-    ctx.user.timezone,
-  );
+  if (deferCreationImage(ctx, target, weekStartIso, 'week')) return creationWeekPending(ctx);
+  const now = new Date();
+  const weekDate = localCalendarDate(weekStartIso, ctx.user.timezone);
   const owner = pictureOwner(ctx, target);
 
   try {
@@ -405,11 +402,20 @@ export async function handleRenderWeekImage(
       dataOwner: owner.dataOwner,
       buildJob: () =>
         weekImageJob(
-          agendaForImage(ctx, target, rangeOccurrences(ctx, target, startUtc, endUtc), lang),
+          agendaForImage(
+            ctx,
+            target,
+            target.scope === 'group'
+              ? ctx.eventService.getEventsForWeekForGroup(ctx.groupChatId!, weekDate, ctx.user.timezone)
+              : ctx.eventService.getEventsForWeek(target.userId, weekDate, ctx.user.timezone),
+            lang,
+          ),
           weekStartIso,
           ctx.user.timezone,
           lang,
           target.userId,
+          undefined,
+          { now },
         ),
     }).status;
     return queuedResult(status, tr, {

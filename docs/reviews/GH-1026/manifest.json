@@ -1,0 +1,117 @@
+{
+  "issue": "https://github.com/alex-mextner/HyperCalendarBot/issues/1026",
+  "baseline_sha": "0850fd11830f3caa6d5759a61186618b9197eab3",
+  "synthetic": true,
+  "clock": "2026-11-21T12:00:00.000Z",
+  "timezone": "Europe/Belgrade",
+  "week_start": "2026-11-16",
+  "highlighted_event_ids": [
+    5,
+    8
+  ],
+  "renderer": "processRenderJob",
+  "runtime": "Bun 1.4.3, isolated server-run checkout, actual PlaywrightPool",
+  "source_sha256": {
+    "src/services/image/render-week.ts": "821a991bc4ec09ccb1645dd280cb0340fc559c6e98d1eddf149c8e4d357913eb",
+    "src/services/image/data-mapper.ts": "e246d963c8c627a8e0608b657085dd9ed1563c020778bc9f30820ea16b3d6ee4",
+    "src/worker/templates/types.ts": "e8fb9724ac3fd9cc5b78bd9cbb72d4934db017d402b800fe052ca1f5e9f96215",
+    "src/worker/templates/weekly-overview.ts": "125c6ac3f2d51bf9c32e6f5b54cd914f5e808a975a20f46a80a544f239564008",
+    "src/worker/templates/agenda-details.ts": "fd11cb66b11f0590cd8660c79a68363fd074b00f4edd34f64d870d815c9777ac",
+    "src/worker/templates/labels.ts": "d88094f0ef1226564671384c02fc2d9d3d71a42eab01b8509cb99a5e6908c7f4"
+  },
+  "artifacts": {
+    "before": {
+      "png": "before.png",
+      "sha256": "1ca13bd57ce11434f21aa07890ea78352991828a5a53a465fffce5cce69a0bc9",
+      "width": 2160,
+      "height": 1872
+    },
+    "after": {
+      "png": "after.png",
+      "sha256": "458011faa300b8ac997b1de46cade2168cb2c6ecd39ec587df5b25eb1a54870f",
+      "width": 2160,
+      "height": 1892
+    }
+  },
+  "original_receipt_sha256": {
+    "before": "9857b9b8388ed008417b79c56020205cd049f29266800f27332d81197d05ee08",
+    "after": "d0b02e473067aab787462dc57a6b5b43eb0ceb10987cf046cbc9f09261072f89"
+  },
+  "receipt_sanitization": "Checked-in receipts omit private host and scratch-log locations only. Inputs, source/PNG/font digests, render data and browser metrics match the retained original receipts.",
+  "fixture_sha256": "b99e4008113971659eda38563383841b0fb1dfe563c163c975c1b91c4d124317",
+  "expected_overlap_difference": {
+    "before_day_counts": [
+      1,
+      1,
+      1,
+      0,
+      1,
+      3,
+      1
+    ],
+    "after_day_counts": [
+      2,
+      1,
+      1,
+      1,
+      1,
+      3,
+      1
+    ],
+    "explanation": "Original baseline start-only bucketing omits the Sunday-start overnight event from Monday and the Wednesday-start all-day event from Thursday. Current renderer preserves those visible overlaps. These are renderer output differences from the same input, not fixture additions."
+  },
+  "visual_metrics": {
+    "threshold": 4.5,
+    "min": 5.569678108742179,
+    "max": 5.7546254422770104,
+    "sample_count": 24,
+    "method": "Browser-computed colors and opacity; transparent ancestor backgrounds composited, then relative luminance ratio. All sampled past labels, titles and detail text passed.",
+    "continuation": {
+      "label": "Continued",
+      "labelBottom": 196,
+      "titleTop": 198,
+      "titleText": "Overnight trip",
+      "overnightWordRectCount": 1,
+      "titleWidth": 103,
+      "titleScrollWidth": 103
+    },
+    "fontUsage": [
+      {
+        "familyName": "Noto Color Emoji",
+        "postScriptName": "NotoColorEmoji",
+        "isCustomFont": false,
+        "glyphCount": 1
+      },
+      {
+        "familyName": "Inter",
+        "postScriptName": "Inter-Regular",
+        "isCustomFont": true,
+        "glyphCount": 9
+      }
+    ]
+  },
+  "fonts": [
+    {
+      "production_path": "/usr/share/fonts/truetype/noto/NotoColorEmoji.ttf",
+      "file": "NotoColorEmoji.ttf",
+      "sha256": "e5899ed38b8ed83e08bd3ac5de09791e9d19d288333a796de1d35ad17396f1ec",
+      "bytes": 10980856
+    },
+    {
+      "production_path": "/usr/share/fonts/opentype/unifont/unifont_upper.otf",
+      "file": "unifont_upper.otf",
+      "sha256": "29adae95e09d12c0169319669f82ae814dcafef029526c7c1304d07dd0e6fe1c",
+      "bytes": 858848
+    }
+  ],
+  "verification": "Before production source matches baseline0850; all six after source hashes match the integrated renderer. Both renders use identical inputs and production font bytes. No production changes or synthetic Telegram messages.",
+  "focused_tests": "20 passed, 56 assertions; 138ms; one test file, coverage disabled. Preceding red18pass/2expectedfail proves missing-end regression. Membership remains point-by-start; explicit end==start remains a point.",
+  "limitations": [
+    "Proof uses production font coverage, not an identical production OS/architecture. Metrics apply to the captured fixture and theme."
+  ],
+  "integration_verified_at": "2026-11-21T17:43:06.954145+00:00",
+  "renderer_base_index_tree": "1cbc1fedc8e54eab66535a4042697e05261c727e",
+  "source_state": "The rerendered integrated source is identified by the six source_sha256 digests; the missing-end display correction is newer than the retained renderer base index tree.",
+  "rerendered_at": "2026-11-21T17:41:18.372916+00:00",
+  "rerender_comparison": "Missing-end display/ended-state fallback restored to 60 minutes while membership stays point-by-start. Actual rerender of the same fixture produced identical PNG, mapped data, styles and font usage; the mapper source digest and raw receipt were refreshed."
+}

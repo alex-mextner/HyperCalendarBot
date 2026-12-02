@@ -5,7 +5,7 @@ import type { CreateOutcome, EventRepository } from '../../database/repositories
 import type { GroupMemberRepository } from '../../database/repositories/group-member.repository.ts';
 import type { ParticipantRepository } from '../../database/repositories/participant.repository.ts';
 import type { CalendarEvent, CreateEventData, EventOccurrence, UpdateEventData } from '../../database/types.ts';
-import { getDayRangeUtc, getNDayRangeUtc, getWeekRangeUtc } from '../../utils/date.ts';
+import { getDayRangeUtc, getNDayRangeUtc } from '../../utils/date.ts';
 import { logger } from '../../utils/logger.ts';
 import { computeEventDiff, snapshotFromCalendarEvent } from '../google/change-detection.ts';
 import type { ReminderMaterializer } from '../notification/materializer.ts';
@@ -18,6 +18,7 @@ import {
   recurrenceExpansionRange,
 } from './free-slots.ts';
 import { expandRecurrence } from './recurrence.ts';
+import { floatingDateCandidates, occurrenceOverlapsWindow, weekWindow } from './week-window.ts';
 
 /**
  * How recently an identical event (same calendar, title, start, end) must have been created for a
@@ -220,8 +221,19 @@ export class EventService {
   }
 
   getEventsForWeek(userId: number, date: Date, timezone: string): EventOccurrence[] {
-    const { start, end } = getWeekRangeUtc(date, timezone);
-    return this.getEventsInRange(userId, start, end);
+    const window = weekWindow(date, timezone);
+    const candidates = floatingDateCandidates(window);
+    return this.getOverlapCandidates(userId, candidates.start, candidates.end)
+      .filter((occurrence) => occurrenceOverlapsWindow(occurrence, window.start, window.end, timezone))
+      .sort((a, b) => a.occurrence_start.localeCompare(b.occurrence_start));
+  }
+
+  getEventsForWeekForGroup(groupId: number, date: Date, timezone: string): EventOccurrence[] {
+    const window = weekWindow(date, timezone);
+    const candidates = floatingDateCandidates(window);
+    return this.getOverlapCandidatesForGroup(groupId, candidates.start, candidates.end)
+      .filter((occurrence) => occurrenceOverlapsWindow(occurrence, window.start, window.end, timezone))
+      .sort((a, b) => a.occurrence_start.localeCompare(b.occurrence_start));
   }
 
   getEventsForNDays(userId: number, date: Date, days: number, timezone: string): EventOccurrence[] {

@@ -3,6 +3,7 @@ import { scenes } from '@gramio/scenes';
 import type { DatabaseService } from '../../database/index.ts';
 import type { EventService } from '../../services/event/event-service.ts';
 import type { HolidayService } from '../../services/holiday/holiday-service.ts';
+import type { CreationPreviewNotifier } from '../../services/image/creation-preview.ts';
 import type { LocationVerificationService } from '../../services/location/location-verification-service.ts';
 import type { NotificationPreferencesService } from '../../services/notification/preferences.ts';
 import type { DeepLinkService } from '../../services/sharing/deep-link-service.ts';
@@ -58,6 +59,7 @@ export function createScenesPlugin(
   onEventCreated?: (userId: number, eventId: number) => Promise<void>,
   connectTelegramSceneDeps?: ConnectTelegramSceneDeps,
   locationVerification?: LocationVerificationService,
+  previewCreatedEvents?: CreationPreviewNotifier,
 ) {
   const addEventScene = createAddEventScene(
     eventService,
@@ -65,9 +67,10 @@ export function createScenesPlugin(
     db.actionLog,
     onEventCreated,
     locationVerification,
+    previewCreatedEvents,
   );
   const editValueScene = createEditValueScene(eventService, userComposer, db.actionLog, locationVerification);
-  const importScene = createImportScene(eventService, botToken, userComposer, db.actionLog);
+  const importScene = createImportScene(eventService, botToken, userComposer, db.actionLog, previewCreatedEvents);
   const timezoneScene = createTimezoneScene(db, userComposer);
   const onboardingScene = createOnboardingScene(
     db,

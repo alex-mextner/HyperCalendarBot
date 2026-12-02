@@ -30,7 +30,7 @@ const closes: (() => void)[] = [];
 afterEach(() => {
   for (const close of closes.splice(0)) close();
 });
-function makeRuntime(groupTimezone?: string) {
+function makeRuntime(groupTimezone?: string, topicThreadId?: number, forumTopic = true) {
   const db = new DatabaseService(':memory:');
   const service = new EventService({ eventRepo: db.events });
   const storage = createSceneStorage(db.db);
@@ -74,7 +74,25 @@ function makeRuntime(groupTimezone?: string) {
     server.stop(true);
     db.db.close();
   });
-  const scene = createAddEventScene(service, createUserResolverComposer(db), db.actionLog);
+  const creationPreviews: { chatId: number; eventIds: number[]; topicThreadId?: number }[] = [];
+  const scheduledPushes: { userId: number; eventId: number }[] = [];
+  const scene = createAddEventScene(
+    service,
+    createUserResolverComposer(db),
+    db.actionLog,
+    async (userId, eventId) => {
+      scheduledPushes.push({ userId, eventId });
+    },
+    undefined,
+    async (user, chatId, events, topicThreadId) => {
+      expect(user.telegram_id).toBe(userId);
+      creationPreviews.push({
+        chatId,
+        eventIds: events.map((event) => event.id),
+        ...(topicThreadId ? { topicThreadId } : {}),
+      });
+    },
+  );
   const bot = new Bot('1:synthetic-test', {
     info: { id: 1, is_bot: true, first_name: 'Test', username: 'SyntheticTestBot' },
     api: { baseURL: `http://127.0.0.1:${server.port}/bot` },
@@ -91,6 +109,8 @@ function makeRuntime(groupTimezone?: string) {
       update_id: incoming++,
       message: {
         message_id: incoming,
+        message_thread_id: topicThreadId,
+        is_topic_message: topicThreadId && forumTopic ? true : undefined,
         date: 1,
         chat,
         from: { id: userId, is_bot: false, first_name: 'Synthetic' },
@@ -110,13 +130,19 @@ function makeRuntime(groupTimezone?: string) {
         chat_instance: 'synthetic',
         data,
         from: { id: userId, is_bot: false, first_name: 'Synthetic' },
-        message: { message_id: messageId, date: 1, chat },
+        message: {
+          message_id: messageId,
+          date: 1,
+          chat,
+          message_thread_id: topicThreadId,
+          is_topic_message: topicThreadId && forumTopic ? true : undefined,
+        },
       },
     });
     expect(errors).toEqual([]);
   }
   const count = () => db.db.query<{ n: number }, []>('SELECT count(*) AS n FROM events').get()!.n;
-  return { db, storage, send, click, count, messages, userId };
+  return { db, storage, send, click, count, messages, userId, creationPreviews, scheduledPushes };
 }
 
 describe('real GramIO /add dialogue (GH-359)', () => {
@@ -238,7 +264,7 @@ test('Back permits correction and does not replay the old message into another s
   await r.click('ar:none');
   expect((await finishDraft(r)).end_at).toBe('2027-01-15T20:00:00.000Z');
 });
-test('two simultaneous confirmation callbacks create exactly one event', async () => {
+test('two simultaneous confirmation callbacks create one event and schedule one push', async () => {
   const r = makeRuntime();
   await r.send('/add Once 2027-01-15 19:00');
   await r.click('ask:2');
@@ -248,6 +274,8 @@ test('two simultaneous confirmation callbacks create exactly one event', async (
   const previewId = r.messages.at(-1)!.id;
   await Promise.all([r.click('add:confirm', previewId), r.click('add:confirm', previewId)]);
   expect(r.count()).toBe(1);
+  expect(r.creationPreviews).toEqual([{ chatId: r.userId, eventIds: [1] }]);
+  expect(r.scheduledPushes).toEqual([{ userId: r.userId, eventId: 1 }]);
 });
 
 test('a long description is stored fully but Telegram replies stay within limits', async () => {
@@ -284,4 +312,26 @@ test('Back allows editing a title seeded by the command without applying it agai
   await r.click('ask:2');
   await r.click('ar:none');
   expect((await finishDraft(r)).title).toBe('Changed title');
+});
+
+test('a forum wizard queues its one creation preview in the originating topic', async () => {
+  const r = makeRuntime('Europe/Belgrade', 77);
+  await r.send('/add');
+  await r.send('Forum event');
+  await r.send('2027-01-15 19:00');
+  await r.click('add:duration:30');
+  await r.click('ar:none');
+  await finishDraft(r);
+  expect(r.creationPreviews).toEqual([{ chatId: -700002, eventIds: [1], topicThreadId: 77 }]);
+});
+
+test('an ordinary reply thread keeps the shared chat pin scope', async () => {
+  const r = makeRuntime('Europe/Belgrade', 77, false);
+  await r.send('/add');
+  await r.send('Reply event');
+  await r.send('2027-01-15 19:00');
+  await r.click('add:duration:30');
+  await r.click('ar:none');
+  await finishDraft(r);
+  expect(r.creationPreviews).toEqual([{ chatId: -700002, eventIds: [1] }]);
 });

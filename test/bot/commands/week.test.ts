@@ -20,7 +20,7 @@ function makeCtx(overrides = {}) {
 
 function makeEventService(occurrences = []) {
   return {
-    getEventsInRange: mock(() => occurrences),
+    getEventsForWeek: mock(() => occurrences),
   };
 }
 
@@ -147,10 +147,10 @@ describe('handleWeek', () => {
 });
 
 describe('handleWeek group context', () => {
-  test('in group uses getEventsInRangeForGroup, not personal', async () => {
+  test('in group uses getEventsForWeekForGroup, not personal', async () => {
     const eventService = {
-      getEventsInRange: mock(() => []),
-      getEventsInRangeForGroup: mock(() => []),
+      getEventsForWeek: mock(() => []),
+      getEventsForWeekForGroup: mock(() => []),
     };
     const groupRepo = { getTimezone: mock(() => 'Europe/Moscow') };
     const ctx = {
@@ -160,8 +160,8 @@ describe('handleWeek group context', () => {
       sendPhoto: mock(() => Promise.resolve()),
     };
     await handleWeek(ctx as never, eventService as never, undefined, undefined, groupRepo as never);
-    expect(eventService.getEventsInRangeForGroup).toHaveBeenCalled();
-    expect(eventService.getEventsInRange).not.toHaveBeenCalled();
+    expect(eventService.getEventsForWeekForGroup).toHaveBeenCalledWith(-100, expect.any(Date), 'Europe/Moscow');
+    expect(eventService.getEventsForWeek).not.toHaveBeenCalled();
   });
 
   test('in group with no timezone sends Russian prompt containing таймзону', async () => {
@@ -189,7 +189,7 @@ describe('handleWeek group context', () => {
       },
     };
     const groupRepo = { getTimezone: () => 'Europe/Kyiv' };
-    const eventService = { getEventsInRangeForGroup: () => [] };
+    const eventService = { getEventsForWeekForGroup: () => [] };
     const ctx = {
       chat: { type: 'group', id: -100 },
       dbUser: { telegram_id: 1, language: 'en', timezone: 'UTC' },
@@ -208,8 +208,8 @@ describe('handleWeek group context', () => {
 
   test('in private chat uses personal calendar', async () => {
     const eventService = {
-      getEventsInRange: mock(() => []),
-      getEventsInRangeForGroup: mock(() => []),
+      getEventsForWeek: mock(() => []),
+      getEventsForWeekForGroup: mock(() => []),
     };
     const ctx = {
       chat: { type: 'private', id: 1 },
@@ -218,13 +218,13 @@ describe('handleWeek group context', () => {
       sendPhoto: mock(() => Promise.resolve()),
     };
     await handleWeek(ctx as never, eventService as never);
-    expect(eventService.getEventsInRange).toHaveBeenCalled();
-    expect(eventService.getEventsInRangeForGroup).not.toHaveBeenCalled();
+    expect(eventService.getEventsForWeek).toHaveBeenCalledWith(1, expect.any(Date), 'UTC');
+    expect(eventService.getEventsForWeekForGroup).not.toHaveBeenCalled();
   });
 
   test('in group includes weather when weatherService provided', async () => {
     const eventService = {
-      getEventsInRangeForGroup: mock(() => []),
+      getEventsForWeekForGroup: mock(() => []),
     };
     const GROUP_TZ = 'Europe/Moscow';
     const groupRepo = { getTimezone: mock(() => GROUP_TZ) };

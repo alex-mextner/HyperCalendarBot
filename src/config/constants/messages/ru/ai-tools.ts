@@ -84,6 +84,7 @@ export const ruAiTools = {
       deleteFailed: (titles: string) => `⚠️ Не удалось удалить: ${titles}`,
       deleteCancelled: '❌ Отменено, ничего не удалено.',
       dayImageQueued: (date: string) => `Картинка календаря за ${date} готовится и придёт в чат отдельным сообщением.`,
+      creationWeekPending: 'Обзор текущей недели придёт после завершения запроса.',
       weekImageQueued: (week: string) => `Недельная картинка за ${week} готовится и придёт в чат отдельным сообщением.`,
       monthImageQueued: (month: string) =>
         `Месячная картинка за ${month} готовится и придёт в чат отдельным сообщением.`,

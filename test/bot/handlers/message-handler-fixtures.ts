@@ -58,8 +58,11 @@ export type MessageCtx = BotCommandContext & { send: Mock<BotCommandContext['sen
  * double throws.
  */
 export function makeMessageCtx(overrides: Partial<MessageCtx> = {}): MessageCtx {
-  return stub<MessageCtx>({
+  const context = {
     id: 1,
+    // The topic helper accepts callback wrappers too; a plain message has no wrapper.
+    message: undefined,
+    isTopicMessage: undefined,
     threadId: undefined,
     venue: undefined,
     location: undefined,
@@ -74,7 +77,8 @@ export function makeMessageCtx(overrides: Partial<MessageCtx> = {}): MessageCtx 
     dbUser: makeUserRow({ telegram_id: 100, language: 'ru', timezone: 'UTC' }),
     send: mock<BotCommandContext['send']>(() => Promise.resolve(sentMessage())),
     ...overrides,
-  });
+  } satisfies Partial<MessageCtx> & { message: undefined };
+  return stub<MessageCtx>(context);
 }
 
 /** Message handler dependencies: the required ones stubbed for a plain text turn; `overrides` replace or add. */

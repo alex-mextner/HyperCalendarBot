@@ -130,7 +130,7 @@ botHandle.set(bot);
 patchBotRef(ctx.botRef, bot.api);
 // Created after botRef is patched so every send is the real implementation.
 broadcast.startWorker(ctx, bot.api);
-if (imageRender) recoverImageDeliveries(imageRender.imageDelivery, createTelegramSender(bot));
+if (imageRender) recoverImageDeliveries(imageRender.imageDelivery, createTelegramSender(bot), ctx.db.groupChats);
 
 await initScheduledAi(ctx, {
   domainEventBus,

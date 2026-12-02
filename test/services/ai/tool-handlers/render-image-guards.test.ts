@@ -3,6 +3,7 @@
 // tool call only queues, so a typed agenda-image error or an unexpected render failure arrives as one
 // short note in the chat, never as a failed tool call.
 import { describe, expect, mock, test } from 'bun:test';
+import { TZDate } from '@date-fns/tz';
 import { t } from '../../../../src/config/constants.ts';
 import type { UserRepository } from '../../../../src/database/repositories/user.repository.ts';
 import {
@@ -30,6 +31,8 @@ function makeCtx(renderDirect: () => Promise<Buffer> = () => Promise.resolve(png
     imageDelivery: makeImageDelivery(renderDirect).delivery,
     eventService: {
       getEventsForDay: mock(() => []),
+      getEventsForWeek: mock(() => []),
+      getEventsForWeekForGroup: mock(() => []),
       getEventsInRange: mock(() => []),
       getEventsInRangeForGroup: mock(() => []),
     },
@@ -174,15 +177,13 @@ describe('handleRenderDayImage specifics', () => {
 
 describe('handleRenderWeekImage specifics', () => {
   test('a week that cannot be read fails the tool call with the localized text', async () => {
-    const ctx = makeCtx(undefined, {
-      eventService: {
-        getEventsInRange: () => {
-          throw new Error('boom');
-        },
-      },
+    const getEventsForWeek = mock(() => {
+      throw new Error('boom');
     });
+    const ctx = makeCtx(undefined, { eventService: { getEventsForWeek } });
     const result = await handleRenderWeekImage(ctx, { week_start: '2026-04-08' });
     expect(result).toEqual({ success: false, error: meta.weekImageFailed('2026-04-08') });
+    expect(getEventsForWeek).toHaveBeenCalledTimes(1);
   });
 
   test('malformed or overflowing week_start is rejected with the localized failure text', async () => {
@@ -192,15 +193,16 @@ describe('handleRenderWeekImage specifics', () => {
     }
   });
 
-  test('group scope queries the group range of the Monday-based week', async () => {
+  test('group scope queries the group week using its normalized local Monday', async () => {
     const ctx = makeCtx(undefined, { groupChatId: -100 });
     const result = await handleRenderWeekImage(ctx, { week_start: '2026-04-08', scope: 'group' });
     expect(result.success).toBe(true);
-    expect(ctx.eventService.getEventsInRangeForGroup).toHaveBeenCalledWith(
+    expect(ctx.eventService.getEventsForWeekForGroup).toHaveBeenCalledWith(
       -100,
-      '2026-04-06T00:00:00.000Z',
-      '2026-04-12T23:59:59.999Z',
+      new TZDate(2026, 3, 6, 12, 'UTC'),
+      'UTC',
     );
+    expect(ctx.eventService.getEventsForWeek).not.toHaveBeenCalled();
   });
 });
 

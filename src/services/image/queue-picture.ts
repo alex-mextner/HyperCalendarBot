@@ -23,6 +23,9 @@ export interface PictureRequest {
   slot: string;
   /** The Telegram message id (command) or callback query id (button): half of the deterministic delivery id. */
   requestId: number | string;
+  creationGeneration?: number;
+  weeklyPinGeneration?: number;
+  topicThreadId?: number;
   /** Whose calendar the picture shows, so a write meanwhile rebuilds it from the current data. */
   dataOwner?: number | 'group';
   filename: string;
@@ -37,7 +40,7 @@ export interface PictureRequest {
   failureNote?: string;
   /** Sends a short note to the same chat. */
   notify(text: string): Promise<unknown>;
-  /** Runs after the picture is delivered (the best-effort pin); must not throw. */
+  /** Runs after the picture is delivered; must not throw. */
   onSent?(messageId: number): void;
 }
 
@@ -64,6 +67,9 @@ export async function queuePicture(delivery: ImageDelivery, request: PictureRequ
       label: request.label,
       slot: request.slot,
       requestId: request.requestId,
+      creationGeneration: request.creationGeneration,
+      weeklyPinGeneration: request.weeklyPinGeneration,
+      topicThreadId: request.topicThreadId,
       dataOwner: request.dataOwner,
       buildJob: request.buildJob,
       send: async (png) => {

@@ -1,0 +1,30 @@
+{
+  "threshold": 4.5,
+  "min": 5.569678108742179,
+  "max": 5.7546254422770104,
+  "sample_count": 24,
+  "method": "Browser-computed colors and opacity; transparent ancestor backgrounds composited, then relative luminance ratio. All sampled past labels, titles and detail text passed.",
+  "continuation": {
+    "label": "Continued",
+    "labelBottom": 196,
+    "titleTop": 198,
+    "titleText": "Overnight trip",
+    "overnightWordRectCount": 1,
+    "titleWidth": 103,
+    "titleScrollWidth": 103
+  },
+  "fontUsage": [
+    {
+      "familyName": "Noto Color Emoji",
+      "postScriptName": "NotoColorEmoji",
+      "isCustomFont": false,
+      "glyphCount": 1
+    },
+    {
+      "familyName": "Inter",
+      "postScriptName": "Inter-Regular",
+      "isCustomFont": true,
+      "glyphCount": 9
+    }
+  ]
+}

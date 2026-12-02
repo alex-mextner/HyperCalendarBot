@@ -18,9 +18,10 @@ interface TelegramSenderOptions {
 
 export function createTelegramSender(bot: Bot, options?: TelegramSenderOptions): TelegramSender {
   return {
-    async sendMessage(chatId: number, text: string, parseMode?: ParseMode) {
+    async sendMessage(chatId: number, text: string, parseMode?: ParseMode, topicThreadId?: number) {
       const result = await bot.api.sendMessage({
         chat_id: chatId,
+        ...(topicThreadId ? { message_thread_id: topicThreadId } : {}),
         text,
         ...(parseMode ? { parse_mode: parseMode } : {}),
       });
@@ -55,12 +56,21 @@ export function createTelegramSender(bot: Bot, options?: TelegramSenderOptions):
       });
       return { message_id: result.message_id };
     },
-    async sendDocument(chatId: number, document: File, caption: string) {
-      const result = await bot.api.sendDocument({ chat_id: chatId, document, caption });
+    async sendDocument(chatId: number, document: File, caption: string, topicThreadId?: number) {
+      const result = await bot.api.sendDocument({
+        chat_id: chatId,
+        document,
+        caption,
+        ...(topicThreadId ? { message_thread_id: topicThreadId } : {}),
+      });
       return { message_id: result.message_id };
     },
-    async sendPhoto(chatId: number, photo: File) {
-      const result = await bot.api.sendPhoto({ chat_id: chatId, photo });
+    async sendPhoto(chatId: number, photo: File, topicThreadId?: number) {
+      const result = await bot.api.sendPhoto({
+        chat_id: chatId,
+        photo,
+        ...(topicThreadId ? { message_thread_id: topicThreadId } : {}),
+      });
       return { message_id: result.message_id };
     },
     async pinChatMessage(chatId: number, messageId: number, options: { disable_notification: boolean }) {
@@ -69,6 +79,9 @@ export function createTelegramSender(bot: Bot, options?: TelegramSenderOptions):
         message_id: messageId,
         disable_notification: options.disable_notification,
       });
+    },
+    async unpinChatMessage(chatId: number, messageId: number) {
+      return bot.api.unpinChatMessage({ chat_id: chatId, message_id: messageId });
     },
     async sendInvitation(
       inviteeId: number,

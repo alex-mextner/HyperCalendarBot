@@ -3,6 +3,8 @@
 
 import type { User } from '../../../database/types.ts';
 import { executeTool } from '../../../services/ai/tool-executor.ts';
+import type { AgentContext } from '../../../services/ai/types.ts';
+import { type CreationPreviewBatch, flushCreationPreviews } from '../../../services/image/creation-preview.ts';
 import type { EventMentionStore } from '../../../services/intent/event-mention-store.ts';
 import type { EventSummary } from '../../../services/intent/variable-resolver.ts';
 import { cmdLogger } from '../../../utils/logger.ts';
@@ -37,6 +39,7 @@ export interface IntentMessageScope {
   isGroup: boolean;
   messageText: string;
   incomingMessageId: number | undefined;
+  topicThreadId?: number;
 }
 
 /** Remembers the event the user just talked about; a store failure is logged, never raised. */
@@ -62,11 +65,18 @@ function toolContextText(
   return originIsHere ? origin.text : scope.messageText;
 }
 
+interface IntentCreationBatch {
+  preview: CreationPreviewBatch;
+  ids: Set<number>;
+  context?: AgentContext;
+}
+
 function runIntentTool(
   shared: IntentLayerShared,
   scope: IntentMessageScope,
   toolName: string,
   input: unknown,
+  batch: IntentCreationBatch,
   origin?: { text: string; actorId: number; chatId: number },
 ) {
   const { deps, agentContextBuilder, eventMentionStore } = shared;
@@ -75,11 +85,14 @@ function runIntentTool(
     user,
     chatId,
     toolContextText(scope, origin),
-    { isGroup, groupChatId: isGroup ? chatId : undefined, groupTitle: chatTitle },
+    { isGroup, groupChatId: isGroup ? chatId : undefined, groupTitle: chatTitle, topicThreadId: scope.topicThreadId },
     scope.incomingMessageId,
   );
   // Inject sender so pick_users / ask_user / send_invitation work in intent context
   agentCtx.sender = deps.agent.getSender();
+  agentCtx.creationPreview = batch.preview;
+  agentCtx.createdEventIds = batch.ids;
+  batch.context = agentCtx;
   // Seeded write workflows ask their own confirmation before any write step.
   agentCtx.toolOrigin = 'intent_workflow';
   // chatHistoryId is set via buildAgentContextFactory from deps.chatHistoryIds
@@ -94,11 +107,12 @@ function runIntentTool(
 export function createIntentLayerFor(shared: IntentLayerShared, scope: IntentMessageScope): PipelineLayer | undefined {
   const { deps, workflowSessions, notifyAdmin, getEventContext, eventMentionStore } = shared;
   if (!(deps.intentMatcher && deps.intentRepo && deps.intentExecutor)) return undefined;
-  return createIntentMatcherLayer(
+  const batch: IntentCreationBatch = { preview: { now: new Date(), events: [], flushed: false }, ids: new Set() };
+  const layer = createIntentMatcherLayer(
     deps.intentMatcher,
     deps.intentRepo,
     deps.intentExecutor,
-    (toolName, input, origin) => runIntentTool(shared, scope, toolName, input, origin),
+    (toolName, input, origin) => runIntentTool(shared, scope, toolName, input, batch, origin),
     workflowSessions,
     notifyAdmin,
     getEventContext,
@@ -107,4 +121,11 @@ export function createIntentLayerFor(shared: IntentLayerShared, scope: IntentMes
     },
     deps.actionLogRepo,
   );
+  return async (ctx, text, extra) => {
+    try {
+      return await layer(ctx, text, extra);
+    } finally {
+      if (batch.context) await flushCreationPreviews(batch.context);
+    }
+  };
 }

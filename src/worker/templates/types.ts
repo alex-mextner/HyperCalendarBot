@@ -44,6 +44,10 @@ export interface DailyAgendaData {
 }
 
 export interface MiniEvent {
+  id?: number;
+  isPast?: boolean;
+  isHighlighted?: boolean;
+  continuesFromPreviousDay?: boolean;
   location?: string;
   displayMetadata?: EventDisplayMetadata;
   title: string;
@@ -54,6 +58,7 @@ export interface MiniEvent {
 }
 
 export interface WeekDay {
+  isPast?: boolean;
   dayNumber: number;
   dayName: string;
   eventCount: number;
