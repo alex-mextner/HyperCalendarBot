@@ -11,7 +11,7 @@ import { decryptString, encryptBlob, encryptString } from '../../services/crypto
 import type { DeepLinkService } from '../../services/sharing/deep-link-service.ts';
 import type { InvitationService } from '../../services/sharing/invitation-service.ts';
 import { buildUserSessionInvitationText } from '../../services/telegram-session/invitation-text.ts';
-import { SessionBridge } from '../../services/telegram-session/session-bridge.ts';
+import { type AuthHandle, SessionBridge } from '../../services/telegram-session/session-bridge.ts';
 import { formatDateShort, formatTime } from '../../utils/date.ts';
 import { logger } from '../../utils/logger.ts';
 import type { UserResolverComposer } from '../middleware/user-resolver.ts';
@@ -381,6 +381,11 @@ export function createConnectTelegramScene(
           return;
         }
         const result = await handle.submitCode(code);
+        if (handle.aborted) {
+          // Cancelled or replaced by a newer login meanwhile: that flow owns the chat and the scene.
+          await SessionBridge.cleanupTempFile(sessionPath);
+          return;
+        }
 
         if (!result.success) {
           if (result.error === 'CODE_EXPIRED') {
@@ -429,7 +434,7 @@ export function createConnectTelegramScene(
 
         // status === 'ok' — finalize
         const phone = decryptPhoneFromState(encryptedPhoneHex, masterKeyHex);
-        const hasPending = await finalizeSession(context, sessionRepo, config, phone, sessionPath, l, deps);
+        const hasPending = await finalizeSession(context, sessionRepo, config, phone, sessionPath, l, handle, deps);
         if (hasPending) {
           await context.scene.step.go(4); // Jump to pending invitation step
         }
@@ -486,6 +491,10 @@ export function createConnectTelegramScene(
         await context.scene.update({ passwordAttempts: attempts }, { step: undefined });
 
         const result = await handle.submitPassword(text);
+        if (handle.aborted) {
+          await SessionBridge.cleanupTempFile(sessionPath);
+          return;
+        }
 
         if (!result.success) {
           if (attempts >= MAX_PASSWORD_ATTEMPTS) {
@@ -510,7 +519,7 @@ export function createConnectTelegramScene(
         }
 
         const phone = decryptPhoneFromState(encryptedPhoneHex, masterKeyHex);
-        const hasPending = await finalizeSession(context, sessionRepo, config, phone, sessionPath, l, deps);
+        const hasPending = await finalizeSession(context, sessionRepo, config, phone, sessionPath, l, handle, deps);
         if (hasPending) {
           await context.scene.step.go(4); // Jump to pending invitation step
         }
@@ -552,7 +561,15 @@ export function createConnectTelegramScene(
           }
 
           const pending = context.scene.params;
-          const inviteeIds = pending?.pendingInviteeIds ?? [];
+          // An offer button left over from an earlier wizard names another event: never attach
+          // this offer's invitees to it.
+          if (eventId !== pending?.pendingEventId) {
+            sceneLogger.warn({ userId, eventId }, 'Stale send_all offer for another event');
+            await context.send(ct.pendingOfferStale);
+            await context.scene.exit();
+            return;
+          }
+          const inviteeIds = pending.pendingInviteeIds ?? [];
           let sentCount = 0;
 
           for (const inviteeId of inviteeIds) {
@@ -574,7 +591,7 @@ export function createConnectTelegramScene(
             { userId, eventId, total: inviteeIds.length, sent: sentCount },
             'Batch post-connect invitations',
           );
-          await context.send(ct.pendingSent(sentCount || inviteeIds.length));
+          await context.send(sentCount > 0 ? ct.pendingSent(sentCount) : ct.pendingNoneSent);
           await context.scene.exit();
           return;
         }
@@ -678,6 +695,7 @@ async function finalizeSession(
   phone: string,
   sessionPath: string,
   lang: 'en' | 'ru',
+  login: Pick<AuthHandle, 'aborted'>,
   deps?: ConnectTelegramDeps,
 ): Promise<boolean> {
   const userId = context.from.id;
@@ -699,7 +717,11 @@ async function finalizeSession(
     const phoneMasked = maskPhone(phone);
     const hash = SessionBridge.phoneHash(phone);
 
-    // Persist
+    // A login cancelled or replaced while the file was read must not overwrite the newer connection.
+    if (login.aborted) {
+      sceneLogger.info({ userId }, 'Discarded the session of an abandoned login');
+      return false;
+    }
     sessionRepo.upsert(userId, encryptedSession, phoneMasked, hash);
 
     sceneLogger.info({ userId, phoneHash: hash }, 'Telegram account connected');

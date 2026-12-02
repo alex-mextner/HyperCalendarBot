@@ -879,6 +879,8 @@ export const MSG = {
       sendPendingBtn: (count: number) => `Send ${count} invitation${count > 1 ? 's' : ''}`,
       skipPendingBtn: 'Not now',
       pendingSent: (count: number) => `✅ ${count} invitation${count > 1 ? 's' : ''} sent.`,
+      pendingNoneSent: 'No new invitations were sent.',
+      pendingOfferStale: 'This offer is out of date. No invitations were sent.',
       tzDetected: (region: string, iana: string) =>
         `It looks like you're now in ${region}.\nUpdate timezone to ${iana}?`,
       tzUpdated: (iana: string) => `✅ Timezone updated to ${iana}`,
@@ -1912,6 +1914,8 @@ export const MSG = {
       skipPendingBtn: 'Не сейчас',
       pendingSent: (count: number) =>
         `✅ ${count} ${ruPlural(count, 'приглашение отправлено', 'приглашения отправлены', 'приглашений отправлено')}.`,
+      pendingNoneSent: 'Новые приглашения не отправлены.',
+      pendingOfferStale: 'Это предложение устарело. Приглашения не отправлены.',
       tzDetected: (region: string, iana: string) => `Похоже, ты сейчас в ${region}.\nОбновить таймзону на ${iana}?`,
       tzUpdated: (iana: string) => `✅ Таймзона обновлена: ${iana}`,
       tzSkipped: 'Таймзона не изменена.',

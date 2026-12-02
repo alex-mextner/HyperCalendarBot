@@ -217,7 +217,7 @@ async function sendAsUser(sessionPath: string, userId: number, text: string, use
  * Long-lived auth handle: one Python process does send_code + sign_in + check_password
  * within the same MTProto session (avoids CODE_EXPIRED and auth_key overwrites).
  */
-interface AuthHandle {
+export interface AuthHandle {
   /** Phone code hash from send_code */
   phoneCodeHash: string;
   /** Send OTP code to the process and get sign_in result */
@@ -226,6 +226,11 @@ interface AuthHandle {
   submitPassword(password: string): Promise<BridgeResult>;
   /** Kill the process if user cancels */
   kill(): void;
+  /**
+   * True once this login was cancelled, replaced by a newer login of the same user, or timed out.
+   * A result it still delivers afterwards belongs to an abandoned login and must not be persisted.
+   */
+  readonly aborted: boolean;
 }
 
 /** In-memory map: userId → live auth process handle */
@@ -266,13 +271,19 @@ async function spawnSendAndSign(
     },
   );
 
-  const timeout = setTimeout(
-    () => {
-      proc.kill();
-      liveAuthHandles.delete(userId);
-    },
-    5 * 60 * 1000,
-  ); // 5 min timeout for entire flow
+  let aborted = false;
+  let registered: AuthHandle | undefined;
+  /** Forget this login only while it is still the user's live one, never a newer replacement. */
+  const release = () => {
+    if (registered && liveAuthHandles.get(userId) === registered) liveAuthHandles.delete(userId);
+  };
+  const abort = () => {
+    aborted = true;
+    clearTimeout(timeout);
+    release();
+    proc.kill();
+  };
+  const timeout = setTimeout(abort, 5 * 60 * 1000); // 5 min timeout for entire flow
 
   // Read the first line from stdout (phone_code_hash JSON)
   const reader = proc.stdout.getReader();
@@ -339,7 +350,7 @@ async function spawnSendAndSign(
   /** Close stdin, wait for process exit, clean up. */
   async function finalize(): Promise<void> {
     clearTimeout(timeout);
-    liveAuthHandles.delete(userId);
+    release();
     try {
       proc.stdin.end();
     } catch {
@@ -370,13 +381,13 @@ async function spawnSendAndSign(
       await finalize();
       return result;
     },
-    kill() {
-      clearTimeout(timeout);
-      liveAuthHandles.delete(userId);
-      proc.kill();
+    kill: abort,
+    get aborted() {
+      return aborted;
     },
   };
 
+  registered = handle;
   liveAuthHandles.set(userId, handle);
   return { success: true, data: { phone_code_hash: phoneCodeHash }, handle };
 }

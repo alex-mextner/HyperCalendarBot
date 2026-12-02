@@ -9,6 +9,7 @@ import sys
 from pathlib import Path
 
 from recipient_identity import RecipientMismatch, send_to_recipient
+from session_errors import session_loss_reason
 
 from pyrogram import Client
 from pyrogram.enums import ParseMode
@@ -22,6 +23,11 @@ from pyrogram.errors import (
 
 API_ID = int(os.environ.get("MTPROTO_API_ID", "0"))
 API_HASH = os.environ.get("MTPROTO_API_HASH", "")
+
+
+def report_session_loss(error: BaseException, reason: str) -> None:
+    print(json.dumps({"error": "SESSION_EXPIRED", "message": str(error), "reason": reason}))
+    sys.exit(1)
 
 
 async def send_message(
@@ -41,20 +47,14 @@ async def send_message(
         await send_to_recipient(client, user_id, text, username, parse_mode=ParseMode.DISABLED)
         print(json.dumps({"status": "ok"}))
     except (AuthKeyUnregistered, SessionRevoked, UserDeactivated) as e:
-        print(
-            json.dumps(
-                {
-                    "error": "SESSION_EXPIRED",
-                    "message": str(e),
-                    "reason": "revoked"
-                    if isinstance(e, SessionRevoked)
-                    else "account_unavailable"
-                    if isinstance(e, UserDeactivated)
-                    else "expired",
-                }
-            )
+        report_session_loss(
+            e,
+            "revoked"
+            if isinstance(e, SessionRevoked)
+            else "account_unavailable"
+            if isinstance(e, UserDeactivated)
+            else "expired",
         )
-        sys.exit(1)
     except RecipientMismatch as e:
         print(json.dumps({"error": "RECIPIENT_MISMATCH", "message": str(e)}))
         sys.exit(1)
@@ -68,6 +68,13 @@ async def send_message(
     except FloodWait as e:
         print(json.dumps({"error": "FLOOD_WAIT", "retry_after": e.value}))
         sys.exit(1)
+    except Exception as e:
+        # The remaining authorization-ending RPC errors (AUTH_KEY_INVALID, USER_DEACTIVATED_BAN,
+        # AUTH_KEY_DUPLICATED, ...) are reported exactly like the keepalive check reports them.
+        reason = session_loss_reason(e)
+        if reason is None:
+            raise
+        report_session_loss(e, reason)
     finally:
         try:
             await client.disconnect()
