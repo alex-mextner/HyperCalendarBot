@@ -10,6 +10,7 @@ import { ParticipantRepository } from '../../../src/database/repositories/partic
 import { SharingSettingsRepository } from '../../../src/database/repositories/sharing-settings.repository.ts';
 import { UserRepository } from '../../../src/database/repositories/user.repository.ts';
 import { runMigrations } from '../../../src/database/schema.ts';
+import { EventService } from '../../../src/services/event/event-service.ts';
 import { DomainEventBus } from '../../../src/services/scheduled/domain-event-bus.ts';
 import { InvitationCardRefresher, type InvitationEditOptions } from '../../../src/services/sharing/invitation-cards.ts';
 import { groupRsvpKeyboard, invitationRsvpKeyboard } from '../../../src/services/sharing/invitation-rsvp-keyboard.ts';
@@ -71,6 +72,10 @@ function setup() {
   bus.on('invitationRoster.changed', (change) => {
     passes.push(refresher.refresh(change));
   });
+  const events = new EventService({ eventRepo, domainEvents: bus });
+  bus.on('myCalendar.updatedEvent', (edit) => {
+    passes.push(refresher.refreshAfterEdit(edit));
+  });
   const settled = async () => {
     while (passes.length) await passes.shift();
   };
@@ -89,7 +94,7 @@ function setup() {
     editGate = promise;
     return resolve;
   };
-  return { event, eventRepo, service, edits, deliver, settled, lastEdit, holdEdits };
+  return { event, eventRepo, events, invitationRepo, service, edits, deliver, settled, lastEdit, holdEdits };
 }
 
 describe('delivered invitation cards follow the roster', () => {
@@ -221,5 +226,51 @@ describe('delivered invitation cards follow the roster', () => {
     expect(lastEdit(11)?.text).toContain('❌ Gleb — not going');
     // One pass for the first answer plus one catch-up pass, however many answers queued meanwhile.
     expect(edits.filter((edit) => edit.messageId === 11).length).toBeLessThanOrEqual(2);
+  });
+});
+
+describe('delivered invitation cards follow edits of the event (#746)', () => {
+  for (const [field, change, visible] of [
+    ['title', { title: 'Late dinner' }, 'Late dinner'],
+    ['date and time', { start_at: '2030-05-14T17:30:00Z', end_at: '2030-05-14T19:00:00Z' }, '19:30'],
+    ['duration', { start_at: '2030-05-14T17:30:00Z', end_at: '2030-05-14T20:15:00Z' }, '22:15'],
+    ['repetition', { recurrence_rule: 'FREQ=WEEKLY' }, '🔁'],
+  ] as const) {
+    test(`a ${field} edit re-renders every live card, each keeping its answer and buttons`, async () => {
+      const { event, eventRepo, events, invitationRepo, service, deliver, settled, edits, lastEdit } = setup();
+      if (field === 'duration') {
+        eventRepo.update(event.id, ORGANIZER, { start_at: '2030-05-14T17:30:00Z', end_at: '2030-05-14T19:00:00Z' });
+      }
+      const boris = await deliver(201, 11);
+      const vera = await deliver(202, 12);
+      await deliver(GROUP_CHAT, 13);
+      const gleb = await deliver(203, 14);
+      service.acceptInvitation(vera.id, 202);
+      service.cancelInvitation(gleb.id, ORGANIZER);
+      await settled();
+      edits.length = 0;
+      const answersBefore = invitationRepo.getByEvent(event.id);
+
+      const updated = events.updateEvent(event.id, ORGANIZER, change)!;
+      await settled();
+
+      expect(new Set(edits.map((edit) => edit.messageId))).toEqual(new Set([11, 12, 13]));
+      for (const id of [11, 12, 13]) expect(lastEdit(id)?.text).toContain(visible);
+      expect(lastEdit(11)?.keyboard).toBe(JSON.stringify(invitationRsvpKeyboard(boris.id, 'en', updated)));
+      expect(lastEdit(12)?.text).toContain('✅ Vera (you) — going');
+      expect(lastEdit(12)?.keyboard).toBeUndefined();
+      expect(lastEdit(13)?.keyboard).toBe(JSON.stringify(groupRsvpKeyboard(event.id, 'en', updated)));
+      expect(invitationRepo.getByEvent(event.id)).toEqual(answersBefore);
+    });
+  }
+
+  test('an edit that leaves title and time alone does not touch the cards', async () => {
+    const { event, events, deliver, settled, edits } = setup();
+    await deliver(201, 11);
+
+    events.updateEvent(event.id, ORGANIZER, { description: 'bring flowers' });
+    await settled();
+
+    expect(edits).toEqual([]);
   });
 });

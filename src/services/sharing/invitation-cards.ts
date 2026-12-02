@@ -1,5 +1,6 @@
-// Delivered invitation cards, re-rendered in place when the event's place is confirmed or dropped
-// and whenever its roster changes (someone is invited, answers, or is withdrawn).
+// Delivered invitation cards, re-rendered in place when the event's place is confirmed or dropped,
+// when its title or time is edited, and whenever its roster changes (someone is invited, answers,
+// or is withdrawn).
 import type { InlineKeyboard } from 'gramio';
 import type { AgendaRepository } from '../../database/repositories/agenda.repository.ts';
 import type { EventRepository } from '../../database/repositories/event.repository.ts';
@@ -133,9 +134,10 @@ export async function refreshInvitationCards(
 }
 
 /**
- * Keeps delivered cards in step with their roster. One event is refreshed one pass at a time: a change
- * that arrives mid-pass schedules exactly one more, so a burst of answers (a group tapping Going)
- * costs at most two passes, and the last edit of every card renders the latest roster.
+ * Keeps delivered cards in step with their roster and the event's title and time. One event is
+ * refreshed one pass at a time, each pass reading the stored event: a change that arrives mid-pass
+ * schedules exactly one more, so a burst of answers (a group tapping Going) costs at most two
+ * passes, and the last edit of every card renders the latest event and roster.
  */
 export class InvitationCardRefresher {
   private readonly inFlight = new Map<number, { rerun: boolean }>();
@@ -163,5 +165,28 @@ export class InvitationCardRefresher {
     } finally {
       this.inFlight.delete(change.eventId);
     }
+  }
+
+  /**
+   * An edit changed what a card shows of the event (title, time, category, repetition, birthday
+   * line): re-render its cards so no invitee answers to details the event no longer has. Location
+   * changes are re-rendered by the location verification flow, which orders them around the place
+   * question.
+   */
+  async refreshAfterEdit(edit: DomainEventMap['myCalendar.updatedEvent']): Promise<void> {
+    const { oldEvent: before, updatedEvent: after } = edit;
+    if (
+      before.title === after.title &&
+      before.start_at === after.start_at &&
+      before.end_at === after.end_at &&
+      before.all_day === after.all_day &&
+      before.timezone === after.timezone &&
+      before.category === after.category &&
+      before.recurrence_rule === after.recurrence_rule &&
+      before.event_type === after.event_type &&
+      before.birth_year === after.birth_year
+    )
+      return;
+    await this.refresh({ userId: after.user_id, eventId: after.id });
   }
 }
