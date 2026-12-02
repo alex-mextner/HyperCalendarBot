@@ -26,6 +26,7 @@ from pyrogram.errors import (
     PhoneNumberInvalid,
     SessionPasswordNeeded,
 )
+from session_errors import session_loss_reason
 
 API_ID = int(os.environ.get("MTPROTO_API_ID", "0"))
 API_HASH = os.environ.get("MTPROTO_API_HASH", "")
@@ -186,31 +187,12 @@ async def cmd_get_authorizations(args: argparse.Namespace) -> None:
         ]
         print(json.dumps({"authorizations": result}))
     except Exception as e:
-        reason = getattr(e, "ID", "")
-        fatal = reason in {
-            "SESSION_REVOKED",
-            "SESSION_EXPIRED",
-            "AUTH_KEY_UNREGISTERED",
-            "AUTH_KEY_INVALID",
-            "USER_DEACTIVATED",
-            "USER_DEACTIVATED_BAN",
-            "AUTH_KEY_DUPLICATED",
-        }
+        reason = session_loss_reason(e)
         print(
             error_json(
-                "SESSION_EXPIRED" if fatal else "AUTH_QUERY_FAILED",
+                "SESSION_EXPIRED" if reason else "AUTH_QUERY_FAILED",
                 type(e).__name__,
-                {
-                    "reason": "revoked"
-                    if reason == "SESSION_REVOKED"
-                    else "account_unavailable"
-                    if reason.startswith("USER_DEACTIVATED")
-                    else "local"
-                    if reason == "AUTH_KEY_DUPLICATED"
-                    else "expired"
-                }
-                if fatal
-                else None,
+                {"reason": reason} if reason else None,
             )
         )
         sys.exit(1)

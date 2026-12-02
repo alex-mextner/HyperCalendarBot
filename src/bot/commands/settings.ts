@@ -557,10 +557,21 @@ export async function handleSettingsCallback(
 
   if (subAction === 'tg_disconnect_confirm' && telegramDeps) {
     const session = telegramDeps.sessionRepo.getActive(user.telegram_id);
-    if (session && telegramDeps.masterKey) {
-      await revokeRemoteSession(session, telegramDeps.masterKey, user.telegram_id);
+    if (session) {
+      if (telegramDeps.masterKey) await revokeRemoteSession(session, telegramDeps.masterKey, user.telegram_id);
+      // Revoke only the credential that was logged out: a reconnect during the remote logout stays connected.
+      if (!telegramDeps.sessionRepo.revokeIfCurrent(user.telegram_id, session.encrypted_session)) {
+        const current = telegramDeps.sessionRepo.findByUserId(user.telegram_id);
+        if (current?.status === 'active') {
+          const { text, kb } = buildTelegramView(current, lang);
+          await ctx.answer();
+          await ctx.editText(text, { reply_markup: kb });
+          return;
+        }
+      }
+    } else {
+      telegramDeps.sessionRepo.updateStatus(user.telegram_id, 'revoked');
     }
-    telegramDeps.sessionRepo.updateStatus(user.telegram_id, 'revoked');
     const s = t(lang).settings;
     await ctx.answer();
     await ctx.editText(s.telegramDisconnected, {
