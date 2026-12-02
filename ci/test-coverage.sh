@@ -14,6 +14,7 @@ COVERAGE_STATUS=0
 # (test/worker/playwright-pool.test.ts), so one full-suite process is enough.
 "$BUN_BIN" --no-env-file test ./test/ \
   --coverage --coverage-reporter=text --coverage-reporter=lcov --coverage-dir="$REPORT_DIR" || TEST_STATUS=$?
+rm -rf "$REPORT_DIR/tmp"
 printf '{"testExitCode":%s}\n' "$TEST_STATUS" > "$REPORT_DIR/tests.json"
 if [[ ! -s "$REPORT_DIR/lcov.info" ]]; then echo 'Missing fresh full-suite report' >&2; exit 1; fi
 "$BUN_BIN" ci/coverage-check.ts "$REPORT_DIR/lcov.info" "$REPORT_DIR/summary.json" || COVERAGE_STATUS=$?

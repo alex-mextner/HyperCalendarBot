@@ -1,13 +1,18 @@
 // Exercises the real Google client request serialization with an offline OAuth transport.
 import { expect, test } from 'bun:test';
 import { OAuth2Client } from 'google-auth-library';
+import { z } from 'zod';
 import { GoogleCalendarApi } from '../../../src/services/google/calendar-api.ts';
+import { jsonCodec } from '../../../src/utils/json-codec.ts';
+
+const requestBodyCodec = jsonCodec(z.unknown());
+type ResponseBody = { [key: string]: unknown };
 
 function fixture() {
   const auth = new OAuth2Client();
   auth.setCredentials({ access_token: 'offline-test-token', expiry_date: Date.now() + 3600000 });
   const requests: { url: URL; method: string; body: unknown; authorization: string | null }[] = [];
-  let response: object = {};
+  let response: ResponseBody = {};
   let status = 200;
   auth.transporter.defaults.retry = false;
   auth.transporter.defaults.fetchImplementation = Object.assign(
@@ -15,7 +20,7 @@ function fixture() {
       requests.push({
         url: new URL(String(input)),
         method: init?.method ?? 'GET',
-        body: init?.body ? JSON.parse(String(init.body)) : undefined,
+        body: init?.body ? requestBodyCodec.parse(String(init.body)) : undefined,
         authorization: new Headers(init?.headers).get('authorization'),
       });
       return new Response(JSON.stringify(response), { status, headers: { 'content-type': 'application/json' } });
@@ -25,7 +30,7 @@ function fixture() {
   return {
     api: new GoogleCalendarApi(auth),
     requests,
-    respond(body: object, code = 200) {
+    respond(body: ResponseBody, code = 200) {
       response = body;
       status = code;
     },
