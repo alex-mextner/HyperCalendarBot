@@ -387,6 +387,21 @@
       "expectedBucket": "covered"
     },
     {
+      "caseId": "syn-d25",
+      "origin": "synthetic",
+      "request": "покажи мои настройки",
+      "language": "ru",
+      "calendar": "standard",
+      "label": {
+        "class": "direct",
+        "family": "settings",
+        "expectedTools": ["manage_settings:get"],
+        "idealResponse": null
+      },
+      "historicalAnswer": null,
+      "expectedBucket": "covered"
+    },
+    {
       "caseId": "syn-c01",
       "origin": "synthetic",
       "request": "перенеси это на пятницу",

@@ -1,7 +1,7 @@
 // The coverage harness: rule-set comparison, the private output guard, the committed synthetic
 // fixtures and the private corpus reader. Simulation runs in the real child process.
 import { afterEach, beforeAll, describe, expect, test } from 'bun:test';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { seedIntents } from '../../../../src/services/intent/seed-catalog.ts';
@@ -99,9 +99,37 @@ describe('private output guard', () => {
 
   test('accepts the ignored logs directory and paths outside the repository', () => {
     expect(assertPrivateOutputDir(join(REPO, 'logs/coverage-run'), REPO)).toBe(join(REPO, 'logs/coverage-run'));
-    const outside = tempDir();
+    const outside = realpathSync(tempDir());
     expect(assertPrivateOutputDir(outside, REPO)).toBe(outside);
   });
+
+  test('refuses symlinks under logs/ or outside the repository that lead into tracked directories', () => {
+    const repo = realpathSync(tempDir());
+    mkdirSync(join(repo, 'docs'));
+    mkdirSync(join(repo, 'logs'));
+    symlinkSync(join(repo, 'docs'), join(repo, 'logs/run'));
+    expect(() => assertPrivateOutputDir(join(repo, 'logs/run'), repo)).toThrow(/refus/i);
+    expect(() => assertPrivateOutputDir(join(repo, 'logs/run/new-dir'), repo)).toThrow(/refus/i);
+    const outside = tempDir();
+    symlinkSync(join(repo, 'docs'), join(outside, 'out'));
+    expect(() => assertPrivateOutputDir(join(outside, 'out'), repo)).toThrow(/refus/i);
+    expect(assertPrivateOutputDir(join(repo, 'logs/real-run'), repo)).toBe(join(repo, 'logs/real-run'));
+    symlinkSync(join(repo, 'docs/not-yet'), join(repo, 'logs/dangling'));
+    expect(() => assertPrivateOutputDir(join(repo, 'logs/dangling'), repo)).toThrow(/refus/i);
+    expect(() => assertPrivateOutputDir(join(repo, 'logs/dangling/deeper'), repo)).toThrow(/refus/i);
+  });
+});
+
+test('a label naming a tool the bot does not have is refused on load', () => {
+  const original = readFileSync(FIXTURES, 'utf8');
+  const mislabelled = original.replace(
+    '"expectedTools": ["get_holidays"]',
+    '"expectedTools": ["manage_settings:update"]',
+  );
+  expect(mislabelled).not.toBe(original);
+  const path = join(tempDir(), 'fixtures.json');
+  writeFileSync(path, mislabelled);
+  expect(() => loadFixtureCases(path)).toThrow(/Unknown tool in label: manage_settings:update/);
 });
 
 describe('private corpus reader', () => {

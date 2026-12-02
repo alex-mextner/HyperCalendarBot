@@ -22,6 +22,9 @@ Each case runs in a child `bun` process (`scripts/intent-simulate.ts`), never in
 - a real GramIO `Bot` and `MessageContext` whose Bot API calls are answered locally, so every text
   the bot would send to the requester is captured and nothing leaves the process;
 - network (`fetch`) and process spawning (MTProto bridge, voice calls) are sealed before the first case;
+- the child starts with `--no-env-file` and only `PATH`, `HOME`, `TMPDIR`, `TZ` and `LANG` from the
+  parent, so the bot configuration never loads: an AI fallback inside a tool (an unknown city in
+  `get_timezone_info`) fails instead of reserving provider quota or opening a file beside a database;
 - the clock: a preload (`case-clock.ts`) replaces the global `Date` so every "now" read returns the
   case's own recorded time. Handlers and executor code are unchanged; the bot process clock is
   never touched.
@@ -68,7 +71,9 @@ Read labels compare the set of successful tool families. `get_events`, `get_upco
 family (`image`); every other tool is its own family. `ask_user`, `pick_users`,
 `end_conversation` and `set_reaction` talk to the requester and are ignored. Write labels compare
 the families of the successful writes (`isMutationTool`, the same classification the executor uses
-for write evidence); reads around the write do not matter.
+for write evidence); reads around the write do not matter. Labels name tools without input, so a
+settings read is labelled `manage_settings:get`; a bare `manage_settings` label means a settings
+change.
 
 ### Grounding
 
