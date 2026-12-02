@@ -61,12 +61,13 @@ describe('InvitationService', () => {
     expect(result.error).toContain('yourself');
   });
 
-  test('sendInvitation fails for duplicate active invitation', () => {
+  test('sendInvitation fails for duplicate active invitation and returns the active one', () => {
     const { service, event } = setup();
-    service.sendInvitation(event.id, INVITER, INVITEE);
+    const first = service.sendInvitation(event.id, INVITER, INVITEE);
     const result = service.sendInvitation(event.id, INVITER, INVITEE);
     expect(result.success).toBe(false);
     expect(result.error).toContain('already');
+    expect(result.activeInvitation?.id).toBe(first.invitation!.id);
   });
 
   test('sendInvitation fails when invitations disabled', () => {

@@ -18,6 +18,8 @@ export interface InvitationResult {
    * cancelled, that expired, or whose event is gone (reported as cancelled).
    */
   reason?: 'invite_proposal_closed' | 'invitation_already_answered' | 'invitation_cancelled' | 'invitation_expired';
+  /** The invitee's active invitation that blocked a new one, so a caller can report it instead of an error. */
+  activeInvitation?: Invitation;
   proposedTime?: string;
 }
 
@@ -58,7 +60,7 @@ export class InvitationService {
 
     const existing = this.invRepo.findActiveByEventAndInvitee(eventId, inviteeId);
     if (existing) {
-      return { success: false, error: 'Invitation already sent' };
+      return { success: false, error: 'Invitation already sent', activeInvitation: existing };
     }
 
     const declineCount = this.invRepo.countDeclined(eventId, inviteeId);

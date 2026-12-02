@@ -42,6 +42,20 @@ test('a delivered invitation does not replace a normal successful final response
   expect(ledger.finalNotice('en')).toBeNull();
 });
 
+// 2026-10-11: send_invitation for an already-invited person changed nothing, yet was counted as a
+// failed write, and the guard replaced the model's correct answer with an execution log.
+test('an invitation that already existed is neither a failed nor a completed write', () => {
+  const ledger = new WriteOutcomes(WRITE_TOOLS);
+  ledger.record(
+    'send_invitation',
+    { event_id: 1, invitee_id: 2 },
+    { success: true, disposition: 'executed', mutationState: 'not_applied', output: 'Invitation #3 already exists' },
+  );
+  expect(ledger.finalNotice('ru')).toBeNull();
+  expect(ledger.summary('ru', false)).toBeNull();
+  expect(ledger.mayHaveMutated).toBe(false);
+});
+
 test('an interrupted successful run reports facts without the attempt-debug preamble', () => {
   const ledger = new WriteOutcomes(WRITE_TOOLS);
   ledger.record(
