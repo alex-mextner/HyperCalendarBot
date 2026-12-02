@@ -1,6 +1,12 @@
 // Validates LCOV and inventories bot sources without executing uninstrumented modules.
 import { relative, resolve } from 'node:path';
 import ts from 'typescript';
+import { z } from 'zod';
+import { jsonCodec } from '../src/utils/json-codec.ts';
+
+const sourceMapCodec = jsonCodec(z.object({ mappings: z.string() }));
+/** A source line made only of closing brackets and separators. */
+const CLOSING_ONLY = /^\s*[})\];,]*\s*$/;
 
 export function runtimeSourceLines(source: string, fileName: string): Set<number> {
   // Declaration files cannot emit JavaScript. Parsing them also catches malformed syntax.
@@ -33,7 +39,7 @@ export function runtimeSourceLines(source: string, fileName: string): Set<number
   );
   if (!runtime) return new Set();
   if (!result.sourceMapText) throw new Error(`Missing compiler source map: ${fileName}`);
-  const map: { mappings: string } = JSON.parse(result.sourceMapText);
+  const map = sourceMapCodec.parse(result.sourceMapText);
   const lines = mappedSourceLines(map.mappings);
   if (!lines.size) throw new Error(`No runtime source mappings: ${fileName}`);
   return lines;
@@ -153,9 +159,8 @@ export function evaluateCoverage(lcov: string, sources: ReadonlyMap<string, stri
   for (const path of sourceFiles) {
     const source = sources.get(path);
     if (source === undefined) throw new Error(`Missing inventoried source: ${path}`);
-    const physicalLines = source
-      ? source.split(/\r\n|[\n\r\u2028\u2029]/).length - Number(/[\n\r\u2028\u2029]$/.test(source))
-      : 0;
+    const physical = source ? source.split(/\r\n|[\n\r\u2028\u2029]/) : [];
+    const physicalLines = physical.length - Number(/[\n\r\u2028\u2029]$/.test(source));
     const reported = files.get(path);
     for (const line of reported?.keys() ?? [])
       if (line > physicalLines) throw new Error(`DA:${line} outside source line bounds (1..${physicalLines}): ${path}`);
@@ -166,7 +171,12 @@ export function evaluateCoverage(lcov: string, sources: ReadonlyMap<string, stri
       if (runtimeLines.size) uninstrumented.push({ path, physicalLines });
       else noRuntime.push({ path, physicalLines, executableLines: 0 });
     } else {
-      const lines = [...runtimeLines].filter((line) => !reported.has(line)).sort((a, b) => a - b);
+      // Bun never reports DA for lines holding only closing punctuation (`}`, `});`, `]`),
+      // so counting them would be a permanent penalty no test can clear. Every other
+      // mapped line missing from a loaded file's record still counts as uncovered.
+      const lines = [...runtimeLines]
+        .filter((line) => !reported.has(line) && !CLOSING_ONLY.test(physical[line - 1] ?? ''))
+        .sort((a, b) => a - b);
       if (lines.length) missingRuntime.push({ path, lines });
     }
   }
@@ -179,7 +189,7 @@ export function evaluateCoverage(lcov: string, sources: ReadonlyMap<string, stri
     scope:
       'Bot runtime src/**/*.{ts,tsx,js,jsx,mts,cts,mjs,cjs}, including hidden paths and declarations. Separate packages, scripts, tests and CI tooling are outside this scope.',
     denominator:
-      'Union of LCOV DA and compiler-mapped runtime source lines for loaded files, plus every physical line of uninstrumented runtime files; missing lines are uncovered. Report validation, not proof of execution or whole-repository coverage.',
+      'Union of LCOV DA and compiler-mapped runtime source lines (except closing-punctuation-only lines) for loaded files, plus every physical line of uninstrumented runtime files; missing lines are uncovered. Report validation, not proof of execution or whole-repository coverage.',
     sourceFiles,
     loaded,
     missingRuntime,

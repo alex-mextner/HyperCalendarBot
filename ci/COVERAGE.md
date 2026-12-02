@@ -23,8 +23,10 @@ Bun only emits LCOV for loaded sources. The JSON therefore reports:
 - `missingRuntime`: compiler-mapped runtime source lines absent from LCOV in loaded
   files. These lines are added to the denominator as uncovered. TypeScript emits
   source maps with comments removed; a signed VLQ decoder collects original line
-  positions across all mapping segments. Mapping boundaries (including closing
-  braces) are retained conservatively; this is not an exact executable-line count.
+  positions across all mapping segments. Lines holding only closing punctuation
+  (`}`, `});`, `]`) are skipped because Bun never reports them; other mapping
+  boundaries (class headers, continuation lines of multi-line statements) are
+  retained conservatively, so this is not an exact executable-line count.
 - `uninstrumented`: every wholly missing runtime source, with its physical line count.
 - `noRuntime`: omitted sources whose TypeScript compiler output has no runtime
   statements, with physical line counts and `executableLines: 0`. The compiler

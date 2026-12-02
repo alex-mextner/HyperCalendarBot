@@ -29,6 +29,14 @@ test('conservative threshold includes missing mapped runtime and uninstrumented 
   const near = `SF:src/large.ts\n${Array.from({ length: 8000 }, (_, i) => `DA:${i + 1},1`).join('\n')}\nend_of_record`;
   expect(evaluateCoverage(near, new Map([['src/large.ts', largeSource]])).passed).toBe(false);
 });
+test('closing-punctuation lines Bun never reports stay out of the denominator; real statements stay in', () => {
+  const source = 'export function f(x: number) {\n  if (x) {\n    return 1;\n  }\n  return 2;\n}\n';
+  const report = 'SF:src/f.ts\nDA:1,1\nDA:2,1\nDA:3,1\nend_of_record';
+  const result = evaluateCoverage(report, new Map([['src/f.ts', source]]));
+  // Line 5 (`return 2;`) is a mapped statement absent from the record: uncovered. Lines 4 and 6 are `}`.
+  expect(result.missingRuntime).toEqual([{ path: 'src/f.ts', lines: [5] }]);
+  expect(result.conservative).toEqual({ covered: 3, total: 4, ratio: 0.75 });
+});
 test('malformed counters are rejected', () => {
   for (const value of ['DA:1,-1', 'DA:0,1', 'DA:1,NaN', 'DA:1.5,1', 'DA:1,', 'DA:1, '])
     expect(() => productionLineCoverage(`SF:src/example.ts\n${value}\nend_of_record`)).toThrow(
