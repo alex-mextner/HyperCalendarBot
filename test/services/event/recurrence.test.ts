@@ -254,3 +254,135 @@ for (const [timezone, start_at, next] of [
     expect(result.map((occurrence) => occurrence.occurrence_start)).toEqual([start_at!, next!]);
   });
 }
+
+// GH-671: all-day dates are stored as the local midnight in UTC. Repeating that raw
+// instant across the 2026-10-25 Europe shift put every later occurrence on the
+// previous local evening (Sunday 23:00 instead of Monday 00:00 in Belgrade).
+describe('all-day series keep their local date across DST shifts', () => {
+  const weeklyMonday = (start_at: string) =>
+    makeTemplate({
+      all_day: 1,
+      timezone: 'Europe/Belgrade',
+      start_at,
+      end_at: new Date(Date.parse(start_at) + 86_400_000).toISOString(),
+      recurrence_rule: 'FREQ=WEEKLY',
+    });
+
+  test('autumn shift: Monday 2026-10-26 starts at Belgrade midnight', () => {
+    const template = weeklyMonday('2026-10-18T22:00:00.000Z'); // Mon 2026-10-19 00:00 CEST
+    const result = expandRecurrence(template, [], '2026-10-18T00:00:00Z', '2026-11-03T00:00:00Z');
+    expect(result.map((occurrence) => occurrence.occurrence_start)).toEqual([
+      '2026-10-18T22:00:00.000Z',
+      '2026-10-25T23:00:00.000Z',
+      '2026-11-01T23:00:00.000Z',
+    ]);
+  });
+
+  test('a single local Monday after the shift contains that Monday only', () => {
+    const template = weeklyMonday('2026-10-18T22:00:00.000Z');
+    // Belgrade Monday 2026-10-26 = [25T23:00Z, 26T23:00Z)
+    const monday = expandRecurrence(template, [], '2026-10-25T23:00:00.000Z', '2026-10-26T22:59:59.999Z');
+    expect(monday.map((occurrence) => occurrence.occurrence_start)).toEqual(['2026-10-25T23:00:00.000Z']);
+    // Belgrade Sunday 2026-10-25 = [24T22:00Z, 25T23:00Z)
+    const sunday = expandRecurrence(template, [], '2026-10-24T22:00:00.000Z', '2026-10-25T22:59:59.999Z');
+    expect(sunday).toEqual([]);
+  });
+
+  test('spring shift: Monday 2026-03-30 starts at Belgrade midnight', () => {
+    const template = weeklyMonday('2026-03-22T23:00:00.000Z'); // Mon 2026-03-23 00:00 CET
+    const result = expandRecurrence(template, [], '2026-03-22T00:00:00Z', '2026-04-01T00:00:00Z');
+    expect(result.map((occurrence) => occurrence.occurrence_start)).toEqual([
+      '2026-03-22T23:00:00.000Z',
+      '2026-03-29T22:00:00.000Z',
+    ]);
+  });
+
+  test('an exception saved at the old drifted instant still replaces its Monday', () => {
+    const template = weeklyMonday('2026-10-18T22:00:00.000Z');
+    const cancelled = {
+      ...makeTemplate({ id: 2, all_day: 1, timezone: 'Europe/Belgrade', is_cancelled: 1 }),
+      parent_event_id: 1,
+      original_start_at: '2026-10-25T22:00:00.000Z', // Sunday 23:00 CET, what the old expansion produced
+    };
+    const result = expandRecurrence(template, [cancelled], '2026-10-18T00:00:00Z', '2026-11-03T00:00:00Z');
+    expect(result.map((occurrence) => occurrence.occurrence_start)).toEqual([
+      '2026-10-18T22:00:00.000Z',
+      '2026-11-01T23:00:00.000Z',
+    ]);
+  });
+
+  test('UTC all-day series are unchanged', () => {
+    const template = makeTemplate({
+      all_day: 1,
+      timezone: 'UTC',
+      start_at: '2026-10-19T00:00:00.000Z',
+      end_at: '2026-10-20T00:00:00.000Z',
+      recurrence_rule: 'FREQ=WEEKLY',
+    });
+    const result = expandRecurrence(template, [], '2026-10-18T00:00:00Z', '2026-11-03T00:00:00Z');
+    expect(result.map((occurrence) => occurrence.occurrence_start)).toEqual([
+      '2026-10-19T00:00:00.000Z',
+      '2026-10-26T00:00:00.000Z',
+      '2026-11-02T00:00:00.000Z',
+    ]);
+  });
+});
+
+test('a timed series just after local midnight keeps its local day across the autumn shift', () => {
+  // Mon 00:30 CEST = Sun 22:30Z; after the shift the raw 22:30Z is Sunday 23:30 CET.
+  const template = makeTemplate({
+    timezone: 'Europe/Belgrade',
+    start_at: '2026-10-18T22:30:00.000Z',
+    end_at: null,
+    recurrence_rule: 'FREQ=WEEKLY;COUNT=2',
+  });
+  const result = expandRecurrence(template, [], '2026-10-18T00:00:00Z', '2026-10-30T00:00:00Z');
+  expect(result.map((occurrence) => occurrence.occurrence_start)).toEqual([
+    '2026-10-18T22:30:00.000Z',
+    '2026-10-25T23:30:00.000Z',
+  ]);
+});
+
+// Before 2026-10-07, timed series in negative-offset zones were shown one local day
+// early, and edits/cancellations saved that shifted day as original_start_at.
+describe('exceptions saved by the old one-day-early expansion', () => {
+  const losAngeles = (recurrence_rule: string) =>
+    makeTemplate({
+      timezone: 'America/Los_Angeles',
+      start_at: '2026-09-01T16:00:00.000Z', // Tue 09:00 PDT
+      end_at: '2026-09-01T17:00:00.000Z',
+      recurrence_rule,
+    });
+  const legacyCancel = {
+    ...makeTemplate({ id: 2, timezone: 'America/Los_Angeles', is_cancelled: 1 }),
+    parent_event_id: 1,
+    original_start_at: '2026-09-07T16:00:00.000Z', // Mon 09:00 PDT, shown for Tue 2026-09-08
+  };
+
+  test('weekly: still cancels the real Tuesday it was shown for', () => {
+    const result = expandRecurrence(
+      losAngeles('FREQ=WEEKLY'),
+      [legacyCancel],
+      '2026-09-01T00:00:00Z',
+      '2026-09-16T00:00:00Z',
+    );
+    expect(result.map((occurrence) => occurrence.occurrence_start)).toEqual([
+      '2026-09-01T16:00:00.000Z',
+      '2026-09-15T16:00:00.000Z',
+    ]);
+  });
+
+  test('daily: stays on the Monday occurrence instead of cancelling two days', () => {
+    const result = expandRecurrence(
+      losAngeles('FREQ=DAILY'),
+      [legacyCancel],
+      '2026-09-06T00:00:00Z',
+      '2026-09-09T23:00:00Z',
+    );
+    expect(result.map((occurrence) => occurrence.occurrence_start)).toEqual([
+      '2026-09-06T16:00:00.000Z',
+      '2026-09-08T16:00:00.000Z',
+      '2026-09-09T16:00:00.000Z',
+    ]);
+  });
+});

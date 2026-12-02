@@ -1483,4 +1483,36 @@ describe('event tool handlers', () => {
       expect(result.error).toContain('not found');
     });
   });
+
+  // GH-671: a weekly all-day series stored as Belgrade local midnight before the
+  // 2026-10-25 shift must answer the Monday after the shift, not the Sunday before it.
+  describe('weekly all-day series across the autumn DST shift', () => {
+    beforeEach(() => {
+      ctx.user.timezone = 'Europe/Belgrade';
+      ctx.eventService.createEvent({
+        user_id: USER_ID,
+        title: 'Duty day',
+        start_at: '2026-10-18T22:00:00.000Z', // Mon 2026-10-19 00:00 CEST
+        end_at: '2026-10-19T22:00:00.000Z',
+        all_day: true,
+        timezone: 'Europe/Belgrade',
+        recurrence_rule: 'FREQ=WEEKLY',
+      });
+    });
+
+    test('get_events for Monday 2026-10-26 returns that Monday', async () => {
+      const result = await handleGetEvents(ctx, { start_date: '2026-10-26', end_date: '2026-10-26' });
+      expect(result.success).toBe(true);
+      expect(result.output).toContain('Duty day');
+      expect(
+        ctx.eventService.getEventsInRange(USER_ID, '2026-10-25T23:00:00.000Z', '2026-10-26T22:59:59.999Z'),
+      ).toEqual([expect.objectContaining({ occurrence_start: '2026-10-25T23:00:00.000Z' })]);
+    });
+
+    test('get_events for Sunday 2026-10-25 does not list Monday', async () => {
+      const result = await handleGetEvents(ctx, { start_date: '2026-10-25', end_date: '2026-10-25' });
+      expect(result.success).toBe(true);
+      expect(result.output).not.toContain('Duty day');
+    });
+  });
 });
