@@ -115,4 +115,18 @@ describe('localMidnightInstant — GH-652 all-day storage boundary', () => {
     expect(fold.kind).toBe('fold');
     expect(localMidnightInstant({ y: 2006, m: 10, d: 27 }, 'Asia/Amman')).toBe('2006-10-27T00:00:00.000+03:00');
   });
+
+  for (const [timezone, day, expected, dayBefore] of [
+    ['Africa/Cairo', { y: 2027, m: 4, d: 30 }, '2027-04-30T01:00:00.000+03:00', '2027-04-29T00:00:00.000+02:00'],
+    ['Asia/Beirut', { y: 2027, m: 3, d: 28 }, '2027-03-28T01:00:00.000+03:00', '2027-03-27T00:00:00.000+02:00'],
+    ['America/Santiago', { y: 2027, m: 9, d: 5 }, '2027-09-05T01:00:00.000-03:00', '2027-09-04T00:00:00.000-04:00'],
+    ['America/Havana', { y: 2027, m: 3, d: 14 }, '2027-03-14T01:00:00.000-04:00', '2027-03-13T00:00:00.000-05:00'],
+  ] as const) {
+    test(`a midnight skipped by spring-forward starts the day at the transition instant (${timezone})`, () => {
+      // The clock jumps 00:00 -> 01:00: the day still exists and begins at the jump.
+      expect(resolveWallInstant(day, 0, 0, timezone).kind).toBe('gap');
+      expect(localMidnightInstant(day, timezone)).toBe(expected);
+      expect(localMidnightInstant({ ...day, d: day.d - 1 }, timezone)).toBe(dayBefore);
+    });
+  }
 });
