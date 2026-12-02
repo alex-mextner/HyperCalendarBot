@@ -10,6 +10,7 @@ import { IntentExecutor } from '../../../src/services/intent/intent-executor.ts'
 import { IntentMatcher } from '../../../src/services/intent/intent-matcher.ts';
 import { seedIntents } from '../../../src/services/intent/seed-catalog.ts';
 import type { UserContext } from '../../../src/services/intent/variable-resolver.ts';
+import type { Workflow } from '../../../src/services/intent/workflow-schema.ts';
 
 function rowsFor(seeds: typeof seedIntents): Intent[] {
   return seeds.map(
@@ -58,7 +59,7 @@ describe('deterministic "show today\'s meeting" intent', () => {
     expect(decision.kind).toBe('matched');
     if (decision.kind !== 'matched') return;
     const row = rowsFor(seedIntents)[decision.result.intentId - 1]!;
-    const workflow = JSON.parse(row.workflow) as import('../../../src/services/intent/workflow-schema.ts').Workflow;
+    const workflow = JSON.parse(row.workflow) as Workflow;
 
     const calls: { tool: string; input: unknown }[] = [];
     const executor = new IntentExecutor();
@@ -83,7 +84,7 @@ describe('deterministic "show today\'s meeting" intent', () => {
     expect(decision.kind).toBe('matched');
     if (decision.kind !== 'matched') return;
     const row = rowsFor(seedIntents)[decision.result.intentId - 1]!;
-    const workflow = JSON.parse(row.workflow) as import('../../../src/services/intent/workflow-schema.ts').Workflow;
+    const workflow = JSON.parse(row.workflow) as Workflow;
     const calls: { tool: string; input: unknown }[] = [];
     const executor = new IntentExecutor();
     await executor.run(workflow, decision.result.captures, USER_CTX, (tool, input) => {
@@ -113,5 +114,28 @@ describe('deterministic "show today\'s meeting" intent', () => {
     if (decision.kind !== 'matched') return;
     const rows = rowsFor(seedIntents);
     expect(rows[decision.result.intentId - 1]!.canonical_name).toBe('basis.calendar.day');
+  });
+
+  test('"покажи событие #12" resolves the event, then sends its canonical card with no AI supplement', async () => {
+    const decision = matcher.explain('покажи событие #12');
+    expect(decision.kind).toBe('matched');
+    if (decision.kind !== 'matched') return;
+    const row = rowsFor(seedIntents)[decision.result.intentId - 1]!;
+    const workflow = JSON.parse(row.workflow) as Workflow;
+    const calls: { tool: string; input: unknown }[] = [];
+    const result = await new IntentExecutor().run(workflow, decision.result.captures, USER_CTX, (tool, input) => {
+      calls.push({ tool, input });
+      return tool === 'get_event'
+        ? {
+            success: true,
+            output: 'Standup',
+            data: { id: 12, title: 'Standup', date: '2026-09-28', time: '10:00', all_day: false },
+          }
+        : { success: true, agentHint: 'delivered' };
+    });
+    expect(calls.map((call) => call.tool)).toEqual(['get_event', 'show_event']);
+    expect(calls[1]!.input).toMatchObject({ event_id: 12 });
+    expect(result.success).toBe(true);
+    expect(result.response).toBeUndefined();
   });
 });

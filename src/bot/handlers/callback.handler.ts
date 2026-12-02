@@ -371,8 +371,9 @@ export function createCallbackHandler(
   });
 
   // Event view — payload: "42" (master) or "42:2026-03-15T10:00:00Z" (a specific occurrence,
-  // e.g. tapped from a show_event picker). Group chats resolve via getEventForGroup first: a
-  // personal-only lookup here previously 404'd on tap for every group search result (#653).
+  // e.g. tapped from a show_event picker). Group chats resolve via getEventForGroupView: a
+  // personal-only lookup here previously 404'd on tap for every group search result, and a moved
+  // occurrence of a group series is a stored exception row reached through its parent (#653).
   // The occurrenceDate is never trusted as-is: resolveOccurrenceView validates it against the
   // event's real, current occurrence set (RRULE slot or stored exception), rejecting a
   // fabricated/stale timestamp instead of rendering an invented instance (#653).
@@ -388,22 +389,23 @@ export function createCallbackHandler(
     const groupId = isGroup(ctx) ? getGroupId(ctx) : null;
     const event =
       groupId !== null
-        ? eventService.getEventForGroup(eventId, groupId)
+        ? eventService.getEventForGroupView(eventId, groupId)
         : eventService.getEvent(eventId, user.telegram_id);
     if (!event) return ctx.answer({ text: t(lang).callbackErrors.notFound });
     const resolved = eventService.resolveOccurrenceView(event, occurrenceDate);
     if (!resolved) return ctx.answer({ text: t(lang).callbackErrors.notFound });
+    const viewLang = toLang(user.language);
     const displayEvent = enrichAgendaEvents(
       [resolved],
       {
         userId: user.telegram_id,
-        language: user.language as 'en' | 'ru',
+        language: viewLang,
         groupId: groupId ?? undefined,
       },
       eventService.agendaRepository,
     )[0]!;
     const timezone = groupId !== null ? (groupRepo?.getTimezone(groupId) ?? user.timezone) : user.timezone;
-    const card = buildCanonicalEventCard(displayEvent, timezone, user.language as 'en' | 'ru', occurrenceDate);
+    const card = buildCanonicalEventCard(displayEvent, timezone, viewLang, occurrenceDate);
     await ctx.answer();
     return editAgendaText(ctx, card.text, { parse_mode: 'HTML', reply_markup: card.keyboard });
   });

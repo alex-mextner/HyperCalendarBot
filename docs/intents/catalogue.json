@@ -1,6 +1,6 @@
 {
   "schemaVersion": 2,
-  "fingerprint": "cb56a1d686ec3d8c68d55bd3e32d45992474a92962a7d2a16acdfff6b8569f49",
+  "fingerprint": "04f3b63f661493a48f7dde32689396e771b07d8740280ac5128a4cbcac98f1ed",
   "runtimeVerification": null,
   "engine": {
     "document": "engine.md",
@@ -1845,6 +1845,13 @@
               "scope": "{{env.scope}}"
             },
             "as": "target"
+          },
+          {
+            "call": "show_event",
+            "input": {
+              "event_id": "{{tool_outputs.target.id}}",
+              "scope": "{{env.scope}}"
+            }
           }
         ],
         "i18n": {
@@ -1860,7 +1867,8 @@
       },
       "tools": [
         "get_event",
-        "search_events"
+        "search_events",
+        "show_event"
       ],
       "bindingTypes": [
         "eventref"
@@ -1873,7 +1881,8 @@
         "contractErrors": 0,
         "tools": [
           "get_event",
-          "search_events"
+          "search_events",
+          "show_event"
         ],
         "requiredCaptures": [
           "$1"

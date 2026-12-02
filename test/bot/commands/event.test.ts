@@ -68,12 +68,12 @@ describe('handleEvent', () => {
       expect((args[0] as string).toLowerCase()).not.toContain('no events');
     });
 
-    test('in a group resolves via getEventForGroup, not the personal getEvent', async () => {
+    test('in a group resolves via getEventForGroupView, not the personal getEvent', async () => {
       const event = makeEvent({ id: 7, title: 'Group sync' });
-      const svc = makeSvc({ getEvent: mock(() => null), getEventForGroup: mock(() => event) });
+      const svc = makeSvc({ getEvent: mock(() => null), getEventForGroupView: mock(() => event) });
       const ctx = makeCtx({ args: '7', chat: { type: 'supergroup', id: -500 } });
       await handleEvent(ctx, svc);
-      expect(svc.getEventForGroup).toHaveBeenCalledWith(7, -500);
+      expect(svc.getEventForGroupView).toHaveBeenCalledWith(7, -500);
       expect(svc.getEvent).not.toHaveBeenCalled();
     });
 

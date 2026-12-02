@@ -5,8 +5,11 @@ import {
   buildCanonicalEventCard,
   buildEventPicker,
   decideEventDisplay,
+  EVENT_PICKER_LIMIT,
   eventAtOccurrenceStart,
   eventForOccurrence,
+  eventPickerPrompt,
+  formatEventMatchList,
 } from '../../../src/services/event/event-display.ts';
 import { formatEventDetail } from '../../../src/services/event/formatters.ts';
 
@@ -151,6 +154,35 @@ describe('buildCanonicalEventCard', () => {
   test('an unconfirmed place gets no Map button', () => {
     const event = makeEvent({ id: 42, location: 'Cafe', latitude: 44.8, longitude: 20.4, location_verified: 0 });
     expect(JSON.stringify(buildCanonicalEventCard(event, 'UTC', 'en').keyboard)).not.toContain('"ev_map:42"');
+  });
+});
+
+describe('formatEventMatchList', () => {
+  test('numbers the matches, escapes titles and names an all-day event as such', () => {
+    const occs = [
+      makeOccurrence({ id: 1, title: 'Holiday', all_day: 1 }, '2026-03-18T00:00:00Z'),
+      makeOccurrence({ id: 2, title: 'A & B' }, '2026-03-18T15:00:00Z'),
+    ];
+    expect(formatEventMatchList(occs, 'UTC', 'en')).toBe(
+      '2 events match:\n\n1. all day — Holiday\n2. 15:00 — A &amp; B',
+    );
+  });
+
+  test('lists only the first ten and says how many matched', () => {
+    const occs = Array.from({ length: 12 }, (_, i) =>
+      makeOccurrence({ id: i + 1, title: `E${i + 1}` }, `2026-03-18T${String(i + 8).padStart(2, '0')}:00:00Z`),
+    );
+    const text = formatEventMatchList(occs, 'UTC', 'ru');
+    expect(text.startsWith('Подходящих событий: 12, вот первые 10:')).toBe(true);
+    expect(text).toContain('10. 17:00 — E10');
+    expect(text).not.toContain('E11');
+  });
+});
+
+describe('eventPickerPrompt', () => {
+  test('plain question up to the limit, the total beyond it', () => {
+    expect(eventPickerPrompt(EVENT_PICKER_LIMIT, 'en')).toBe('Which event? Tap one:');
+    expect(eventPickerPrompt(EVENT_PICKER_LIMIT + 3, 'en')).toContain('13 events match; here are the first 10');
   });
 });
 

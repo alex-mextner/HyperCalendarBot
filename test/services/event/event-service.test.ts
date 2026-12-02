@@ -335,6 +335,34 @@ describe('EventService', () => {
       });
       expect(service.resolveOccurrenceView(event, undefined)).toBe(event);
     });
+
+    test('a claim in the stored format (no milliseconds) is the same instant as the expanded slot', () => {
+      // /event <query> builds picker rows from the stored start_at ("…T10:00:00Z") while the
+      // expansion emits "…T10:00:00.000Z"; both name the series' first occurrence.
+      const template = service.createEvent({
+        user_id: USER_ID,
+        title: 'Weekly Standup',
+        start_at: '2026-03-02T10:00:00Z',
+        end_at: '2026-03-02T10:30:00Z',
+        timezone: TZ,
+        recurrence_rule: 'FREQ=WEEKLY',
+      });
+      const first = service.resolveOccurrenceView(template, template.start_at);
+      expect(first).not.toBeNull();
+      expect(new Date(first!.start_at).getTime()).toBe(Date.parse('2026-03-02T10:00:00Z'));
+      expect(service.resolveOccurrenceView(template, '2026-03-09T10:00:00Z')).not.toBeNull();
+    });
+
+    test('a one-off event accepts its own start in another ISO spelling', () => {
+      const event = service.createEvent({
+        user_id: USER_ID,
+        title: 'One-off',
+        start_at: '2026-03-02T10:00:00Z',
+        timezone: TZ,
+      });
+      expect(service.resolveOccurrenceView(event, '2026-03-02T10:00:00.000Z')).toBe(event);
+      expect(service.resolveOccurrenceView(event, 'not-a-date')).toBeNull();
+    });
   });
 
   describe('group calendar', () => {
@@ -416,6 +444,39 @@ describe('EventService', () => {
       const found = service.getEventForGroup(event.id, GROUP_ID);
       expect(found).not.toBeNull();
       expect(found!.title).toBe('Group Event');
+    });
+
+    test('getEventForGroupView() also opens a moved occurrence of a group series by its own row', () => {
+      const template = service.createEvent({
+        user_id: USER_ID,
+        title: 'Group sync',
+        start_at: '2026-04-01T09:00:00Z',
+        end_at: '2026-04-01T09:30:00Z',
+        timezone: 'UTC',
+        recurrence_rule: 'FREQ=WEEKLY',
+        owner_type: 'group',
+        group_id: GROUP_ID,
+        created_by: USER_ID,
+      });
+      // A stored exception row (e.g. a moved instance written by sync) is a plain user-owned row
+      // whose only link to the group is its parent.
+      const exception = new EventRepository(db).createException(template.id, {
+        user_id: USER_ID,
+        title: 'Group sync (moved)',
+        start_at: '2026-04-08T11:00:00Z',
+        end_at: '2026-04-08T11:30:00Z',
+        timezone: 'UTC',
+        original_start_at: '2026-04-08T09:00:00Z',
+      });
+      // The moved instance is part of the group's range read, by its own row.
+      const read = service.getEventsInRangeForGroup(GROUP_ID, '2026-04-08T00:00:00Z', '2026-04-08T23:59:59Z');
+      expect(read.map((occ) => occ.event.id)).toEqual([exception.id]);
+      // The exception row carries no group ownership of its own, so the write lookup misses it…
+      expect(service.getEventForGroup(exception.id, GROUP_ID)).toBeNull();
+      // …while the display lookup reaches it through its group-owned parent, and only for that group.
+      expect(service.getEventForGroupView(exception.id, GROUP_ID)?.title).toBe('Group sync (moved)');
+      expect(service.getEventForGroupView(exception.id, -42)).toBeNull();
+      expect(service.getEventForGroupView(template.id, GROUP_ID)?.id).toBe(template.id);
     });
 
     test('getEventForGroup() returns null for wrong group', () => {

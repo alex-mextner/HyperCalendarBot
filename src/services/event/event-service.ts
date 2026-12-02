@@ -347,20 +347,22 @@ export class EventService {
    *  - `null` for a fabricated timestamp, a cancelled occurrence, or a claim a stored exception
    *    has actually moved away from. The caller must treat this as "not found" — never render a
    *    card reconstructed from an unvalidated instant.
+   * Instants are compared, not strings: a stored `…T12:00:00Z` and an expanded `…T12:00:00.000Z`
+   * are the same occurrence.
    */
   resolveOccurrenceView(event: CalendarEvent, occurrenceDate?: string): CalendarEvent | null {
     if (occurrenceDate === undefined) return event;
+    const claimedMs = new Date(occurrenceDate).getTime();
+    if (Number.isNaN(claimedMs)) return null;
     if (!event.recurrence_rule) {
-      return event.start_at === occurrenceDate ? event : null;
+      return new Date(event.start_at).getTime() === claimedMs ? event : null;
     }
-    const claimed = new Date(occurrenceDate);
-    if (Number.isNaN(claimed.getTime())) return null;
     const dayMs = 24 * 60 * 60_000;
-    const windowStart = new Date(claimed.getTime() - dayMs).toISOString();
-    const windowEnd = new Date(claimed.getTime() + dayMs).toISOString();
+    const windowStart = new Date(claimedMs - dayMs).toISOString();
+    const windowEnd = new Date(claimedMs + dayMs).toISOString();
     const exceptions = this.eventRepo.getExceptions(event.id);
     const match = expandRecurrence(event, exceptions, windowStart, windowEnd).find(
-      (occ) => occ.occurrence_start === occurrenceDate,
+      (occ) => new Date(occ.occurrence_start).getTime() === claimedMs,
     );
     if (!match) return null;
     return { ...match.event, start_at: match.occurrence_start, end_at: match.occurrence_end };
@@ -439,6 +441,17 @@ export class EventService {
 
   getEventForGroup(eventId: number, groupId: number): CalendarEvent | null {
     return this.eventRepo.findByIdInGroup(eventId, groupId);
+  }
+
+  /**
+   * A group event to SHOW by id: the group's own event, or a stored exception (a moved/edited
+   * occurrence) of one of the group's recurring series. Exception rows carry no
+   * owner_type/group_id of their own, yet group range reads return them, so a picker row for a
+   * moved group occurrence names the exception's id. Authorization is the parent's group
+   * membership. Display only — group writes keep using `getEventForGroup`.
+   */
+  getEventForGroupView(eventId: number, groupId: number): CalendarEvent | null {
+    return this.eventRepo.findByIdInGroup(eventId, groupId) ?? this.eventRepo.findExceptionInGroup(eventId, groupId);
   }
 
   updateEventForGroup(eventId: number, groupId: number, data: UpdateEventData): CalendarEvent | null {

@@ -792,6 +792,17 @@ export class EventRepository {
       .get(id, groupId) as CalendarEvent | null;
   }
 
+  /** A live stored exception (moved/edited occurrence) whose parent series belongs to the group. */
+  findExceptionInGroup(id: number, groupId: number): CalendarEvent | null {
+    return this.db
+      .prepare(
+        `SELECT e.* FROM events e JOIN events p ON p.id = e.parent_event_id
+         WHERE e.id = ? AND p.owner_type = 'group' AND p.group_id = ? AND p.is_deleted = 0
+           AND e.is_cancelled = 0 AND e.is_deleted = 0`,
+      )
+      .get(id, groupId) as CalendarEvent | null;
+  }
+
   getByDateRangeForGroup(groupId: number, startUtc: string, endUtc: string): CalendarEvent[] {
     return this.db
       .prepare(

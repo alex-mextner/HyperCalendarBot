@@ -99,7 +99,9 @@ const eventShow: FamilyDefinition = {
   pattern: String.raw`^(?:покажи|открой|show|open)\s+${EVENT_NOUN_RX}\s+${QUOTED_OR_ID_RX}$`,
   triggers: ['покажи', 'открой', 'show', 'open'],
   bindings: { ref: eventRef('{{$1}}') },
-  steps: resolveEvent(),
+  // Resolve first (get_event keeps the event as the conversation's last mentioned one), then send
+  // the canonical card with buttons — the same card /event and a picker tap show (#653).
+  steps: [...resolveEvent(), { call: 'show_event', input: { event_id: TARGET_ID, scope: SCOPE } }],
   strings: { ru: {}, en: {} },
   examples: ['покажи событие #12', 'открой встречу «Стендап»', 'show event #7', 'open meeting "Retro"'],
   negatives: ['покажи событие про стендап', 'покажи событие', 'покажи события #12'],

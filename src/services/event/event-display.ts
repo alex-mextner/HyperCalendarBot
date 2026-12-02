@@ -17,8 +17,10 @@ import { TZDate } from '@date-fns/tz';
 import { format } from 'date-fns';
 import { InlineKeyboard } from 'gramio';
 import { eventActionsKeyboard, eventActionsKeyboardOcc } from '../../bot/keyboards.ts';
+import { t } from '../../config/constants.ts';
 import type { CalendarEvent, EventOccurrence } from '../../database/types.ts';
 import { formatDateShort, formatTime } from '../../utils/date.ts';
+import { escapeHtml } from '../../utils/telegram.ts';
 import { withMapButton } from '../location/event-venue.ts';
 import { formatEventDetail } from './formatters.ts';
 
@@ -80,12 +82,37 @@ export function buildCanonicalEventCard(
   };
 }
 
+/** Most matches a picker or match list shows; the prompt names the total when there are more. */
+export const EVENT_PICKER_LIMIT = 10;
+
+/**
+ * The "when" of each occurrence for a picker row or list line: the local time (or the all-day
+ * word), prefixed with the local day when the occurrences fall on different days, so "10:00"
+ * alone never stands for two dates.
+ */
+export function occurrenceWhenLabels(occurrences: EventOccurrence[], timezone: string, lang: DisplayLang): string[] {
+  const multiDay =
+    new Set(occurrences.map((occ) => format(new TZDate(new Date(occ.occurrence_start), timezone), 'yyyy-MM-dd'))).size >
+    1;
+  return occurrences.map((occ) => {
+    const time = occ.event.all_day === 1 ? t(lang).eventCard.allDayInline : formatTime(occ.occurrence_start, timezone);
+    return multiDay ? `${formatDateShort(occ.occurrence_start, timezone, lang)} ${time}` : time;
+  });
+}
+
+/** The question above a picker: names the total when only the first EVENT_PICKER_LIMIT are offered. */
+export function eventPickerPrompt(total: number, lang: DisplayLang): string {
+  const messages = t(lang).aiTools.meta;
+  return total > EVENT_PICKER_LIMIT
+    ? messages.showEventPickPromptFirst(EVENT_PICKER_LIMIT, total)
+    : messages.showEventPickPrompt;
+}
+
 /**
  * A picker over occurrences, one row per match, each carrying `id:occurrenceStart` — the same
  * `CB.EVENT_EDIT`/`CB.EVENT_DELETE` payload convention `CB.EVENT_VIEW` already understands — so
  * a tap re-opens exactly the tapped occurrence's card, not the series' template date, even when
- * two instances of one recurring series both match the same query. When the matches fall on
- * different local days each label also names its day, so "10:00" alone never stands for two dates.
+ * two instances of one recurring series both match the same query.
  */
 export function buildEventPicker(
   occurrences: EventOccurrence[],
@@ -93,19 +120,28 @@ export function buildEventPicker(
   prefix: string,
   lang: DisplayLang,
 ): InlineKeyboard {
-  const shown = occurrences.slice(0, 10);
-  const multiDay =
-    new Set(shown.map((occ) => format(new TZDate(new Date(occ.occurrence_start), timezone), 'yyyy-MM-dd'))).size > 1;
+  const shown = occurrences.slice(0, EVENT_PICKER_LIMIT);
+  const whens = occurrenceWhenLabels(shown, timezone, lang);
   const kb = new InlineKeyboard();
-  for (let i = 0; i < shown.length; i++) {
-    const occ = shown[i]!;
-    const time = formatTime(occ.occurrence_start, timezone);
-    const when = multiDay ? `${formatDateShort(occ.occurrence_start, timezone, lang)} ${time}` : time;
-    const label = `${i + 1}. ${when} ${occ.event.title.slice(0, 20)}`;
-    kb.text(label, `${prefix}:${occ.event.id}:${occ.occurrence_start}`).row();
+  for (const [i, occ] of shown.entries()) {
+    kb.text(
+      `${i + 1}. ${whens[i]} ${occ.event.title.slice(0, 20)}`,
+      `${prefix}:${occ.event.id}:${occ.occurrence_start}`,
+    ).row();
   }
   kb.text(lang === 'ru' ? 'Отмена' : 'Cancel', `${prefix}:cancel`);
   return kb;
+}
+
+/**
+ * The matches as a numbered HTML list without buttons, for a calendar the viewer reads but whose
+ * events the event-view tap cannot open (a delegated read): a picker there would be dead buttons.
+ */
+export function formatEventMatchList(occurrences: EventOccurrence[], timezone: string, lang: DisplayLang): string {
+  const shown = occurrences.slice(0, EVENT_PICKER_LIMIT);
+  const whens = occurrenceWhenLabels(shown, timezone, lang);
+  const lines = shown.map((occ, i) => `${i + 1}. ${whens[i]} — ${escapeHtml(occ.event.title)}`);
+  return `${t(lang).aiTools.meta.showEventList(shown.length, occurrences.length)}\n\n${lines.join('\n')}`;
 }
 
 export type EventDisplayDecision =

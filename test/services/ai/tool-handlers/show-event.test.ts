@@ -296,6 +296,88 @@ describe('handleShowEvent', () => {
     });
   });
 
+  test('more than ten matches: the picker offers the first ten and the prompt names the total', async () => {
+    for (let hour = 8; hour < 20; hour++) {
+      ctx.eventService.createEvent({
+        user_id: USER_ID,
+        title: `Slot ${hour}`,
+        start_at: `2026-03-15T${String(hour).padStart(2, '0')}:00:00Z`,
+        timezone: 'UTC',
+      });
+    }
+    const result = await handleShowEvent(ctx, { start_date: '2026-03-15', end_date: '2026-03-15' });
+    expect(result.success).toBe(true);
+    const [, prompt, keyboard] = sendMessageWithKeyboard.mock.calls[0] as unknown[];
+    expect(prompt).toBe('Which event? 12 events match; here are the first 10. Tap one, or name a shorter period:');
+    const rows = JSON.stringify(keyboard).match(/"ev:\d+:/g) ?? [];
+    expect(rows).toHaveLength(10);
+    expect(result.agentHint).toContain('first 10 of 12');
+  });
+
+  describe('delegated read (secretary access)', () => {
+    const OWNER_ID = 456;
+    let delegatedCtx: AgentContext;
+
+    beforeEach(() => {
+      new UserRepository(db).create({ telegram_id: OWNER_ID, timezone: 'UTC', language: 'en' });
+      const secretaryRepo = new SecretaryRepository(db);
+      const grant = secretaryRepo.upsert({ owner_id: OWNER_ID, secretary_id: USER_ID, permission: 'read' });
+      secretaryRepo.updateStatus(grant.id, 'active');
+      delegatedCtx = makeAgentContext({
+        ...ctx,
+        secretary: { secretaryRepo, secretaryForLine: undefined, calendarProposalRepo: null },
+      });
+    });
+
+    test("one match sends the owner's card text without buttons the secretary could not use", async () => {
+      ctx.eventService.createEvent({
+        user_id: OWNER_ID,
+        title: 'Owner review',
+        start_at: '2026-03-15T10:00:00Z',
+        timezone: 'UTC',
+      });
+      const result = await handleShowEvent(delegatedCtx, {
+        start_date: '2026-03-15',
+        end_date: '2026-03-15',
+        owner_id: OWNER_ID,
+      });
+      expect(result.success).toBe(true);
+      expect(sendMessageWithKeyboard).not.toHaveBeenCalled();
+      const [, text, parseMode] = sendMessage.mock.calls[0] as unknown[];
+      expect(text as string).toContain('Owner review');
+      expect(parseMode).toBe('HTML');
+    });
+
+    test('several matches send a numbered list, not a picker of dead buttons', async () => {
+      for (const [hour, title] of [
+        ['09', 'Owner standup'],
+        ['15', 'Owner <retro>'],
+      ] as const) {
+        ctx.eventService.createEvent({
+          user_id: OWNER_ID,
+          title,
+          start_at: `2026-03-15T${hour}:00:00Z`,
+          timezone: 'UTC',
+        });
+      }
+      const result = await handleShowEvent(delegatedCtx, {
+        start_date: '2026-03-15',
+        end_date: '2026-03-15',
+        owner_id: OWNER_ID,
+      });
+      expect(result.success).toBe(true);
+      expect(sendMessageWithKeyboard).not.toHaveBeenCalled();
+      const [, text] = sendMessage.mock.calls[0] as unknown[];
+      expect(text).toBe('2 events match:\n\n1. 09:00 — Owner standup\n2. 15:00 — Owner &lt;retro&gt;');
+    });
+
+    test("an empty read names the selected calendar, not the caller's", async () => {
+      await handleShowEvent(delegatedCtx, { start_date: '2026-03-15', end_date: '2026-03-15', owner_id: OWNER_ID });
+      const [, text] = sendMessage.mock.calls[0] as unknown[];
+      expect(text as string).toContain('in the selected calendar');
+    });
+  });
+
   test('sender without button support fails clearly instead of sending plain text', async () => {
     ctx.sender = senderWithoutButtons(sendMessage);
     const result = await handleShowEvent(ctx, { event_id: 1 });

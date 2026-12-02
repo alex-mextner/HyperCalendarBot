@@ -4,12 +4,17 @@
 // intent layer involved — it calls the same `event-display.ts` helpers `show_event`
 // (src/services/ai/tool-handlers/events.ts) and the `CB.EVENT_VIEW` callback
 // (src/bot/handlers/callback.handler.ts) use, so all three surfaces render byte-identical cards.
-import { CB, t } from '../../config/constants.ts';
+import { CB, t, toLang } from '../../config/constants.ts';
 import type { GroupChatRepository } from '../../database/repositories/group-chat.repository.ts';
 import type { EventOccurrence } from '../../database/types.ts';
 import { formatEmptyAgenda } from '../../services/ai/empty-agenda.ts';
 import { enrichAgenda, enrichAgendaEvents } from '../../services/event/agenda-enrichment.ts';
-import { buildCanonicalEventCard, buildEventPicker, decideEventDisplay } from '../../services/event/event-display.ts';
+import {
+  buildCanonicalEventCard,
+  buildEventPicker,
+  decideEventDisplay,
+  eventPickerPrompt,
+} from '../../services/event/event-display.ts';
 import type { EventService } from '../../services/event/event-service.ts';
 import { getDayRangeUtc } from '../../utils/date.ts';
 import { getGroupId, isGroup } from '../group-context.ts';
@@ -35,7 +40,7 @@ async function sendOccurrenceResult(
   }
   if (decision.kind === 'multiple') {
     const keyboard = buildEventPicker(decision.occurrences, timezone, CB.EVENT_VIEW, lang);
-    await ctx.send(t(lang).aiTools.meta.showEventPickPrompt, { reply_markup: keyboard });
+    await ctx.send(eventPickerPrompt(decision.occurrences.length, lang), { reply_markup: keyboard });
     return;
   }
   const card = buildCanonicalEventCard(decision.event, timezone, lang, decision.occurrenceDate);
@@ -49,7 +54,7 @@ export async function handleEvent(
 ): Promise<void> {
   const user = ctx.dbUser;
   if (!user) return;
-  const lang = user.language as 'en' | 'ru';
+  const lang = toLang(user.language);
   const arg = (ctx.args ?? '').trim();
 
   const group = isGroup(ctx);
@@ -62,7 +67,7 @@ export async function handleEvent(
     const eventId = Number(arg);
     const event =
       groupId !== null
-        ? eventService.getEventForGroup(eventId, groupId)
+        ? eventService.getEventForGroupView(eventId, groupId)
         : eventService.getEvent(eventId, user.telegram_id);
     if (!event) {
       await ctx.send(t(lang).callbackErrors.notFound);

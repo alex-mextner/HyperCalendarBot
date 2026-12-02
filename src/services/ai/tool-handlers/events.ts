@@ -1,5 +1,6 @@
 import { TZDate } from '@date-fns/tz';
 import { format } from 'date-fns';
+import type { InlineKeyboard } from 'gramio';
 import type { Lang } from '../../../config/constants.ts';
 import { CB, t, toLang } from '../../../config/constants.ts';
 import { CLEARED_LOCATION, RESOLVED_PLACE_COLUMNS } from '../../../database/repositories/event.repository.ts';
@@ -12,8 +13,10 @@ import { enrichAgenda, enrichAgendaEvents } from '../../event/agenda-enrichment.
 import {
   buildCanonicalEventCard,
   buildEventPicker,
-  type CanonicalEventCard,
   decideEventDisplay,
+  EVENT_PICKER_LIMIT,
+  eventPickerPrompt,
+  formatEventMatchList,
 } from '../../event/event-display.ts';
 import { formatEventDetail } from '../../event/formatters.ts';
 import type { EventSummary } from '../../intent/variable-resolver.ts';
@@ -1183,19 +1186,20 @@ handleGetEvent.meta = { readonly: true, skipActionLog: true } satisfies ToolHand
 const EVENT_CARD_CHUNK_LEN = 4000;
 
 /**
- * Send a canonical event card, splitting a long description across messages the same way
- * `sendAgendaText`/`editAgendaText` do for the agenda transport — the keyboard lands on the
- * final chunk only, never repeated.
+ * Send an event card or match list, splitting long text across messages the same way
+ * `sendAgendaText`/`editAgendaText` do for the agenda transport — the keyboard, when there is
+ * one, lands on the final chunk only, never repeated.
  */
-async function sendCanonicalCard(
+async function sendChunkedHtml(
   sender: NonNullable<AgentContext['sender']>,
   chatId: number,
-  card: CanonicalEventCard,
+  text: string,
+  keyboard: InlineKeyboard | null,
 ): Promise<void> {
-  const chunks = splitMessage(card.text, EVENT_CARD_CHUNK_LEN, 'HTML');
+  const chunks = splitMessage(text, EVENT_CARD_CHUNK_LEN, 'HTML');
   for (let i = 0; i < chunks.length; i++) {
     const chunk = chunks[i]!;
-    if (i === chunks.length - 1) await sender.sendMessageWithKeyboard!(chatId, chunk, card.keyboard, 'HTML');
+    if (keyboard && i === chunks.length - 1) await sender.sendMessageWithKeyboard!(chatId, chunk, keyboard, 'HTML');
     else await sender.sendMessage(chatId, chunk, 'HTML');
   }
 }
@@ -1209,6 +1213,10 @@ async function sendCanonicalCard(
  * family (`basis.event.show_relative_day` in seed-events.ts — 0 LLM calls, same `executeTool` dispatch),
  * and indirectly by `/event` (which uses the same `event-display.ts` helpers without this tool
  * layer at all, since a slash command needs no AI/intent context).
+ *
+ * A delegated read (`owner_id`, secretary access) sends the card text without buttons and several
+ * matches as a plain numbered list: Edit/Delete/Map and the event-view tap resolve events in the
+ * tapper's own calendar, so buttons for the owner's events would only answer "not found".
  *
  * A read failure is reported to the user as a distinct, delivered error card (`success: true`,
  * not `success: false`) — never as "no events". This is deliberate: `success: false` here would
@@ -1231,6 +1239,7 @@ export async function handleShowEvent(ctx: AgentContext, input: ShowEventInput):
   );
   if (!access.ok) return { success: false, mutationState: 'not_applied', error: access.error };
   const userId = access.effectiveUserId;
+  const delegated = userId !== ctx.user.telegram_id;
   const scope = resolveScope(input, ctx);
   if (scope === 'group' && ctx.groupChatId === undefined) {
     return { success: false, mutationState: 'not_applied', error: 'Group context required for group scope' };
@@ -1244,13 +1253,14 @@ export async function handleShowEvent(ctx: AgentContext, input: ShowEventInput):
   }
   const viewer = {
     userId,
-    language: ctx.user.language as 'en' | 'ru',
+    language: lang,
     groupId: scope === 'group' ? ctx.groupChatId : undefined,
   };
   type PendingSend =
-    | { kind: 'card'; card: CanonicalEventCard }
+    | { kind: 'card'; text: string; keyboard: InlineKeyboard | null }
     | { kind: 'empty'; text: string }
-    | { kind: 'picker'; occurrences: EventOccurrence[] };
+    | { kind: 'picker'; occurrences: EventOccurrence[] }
+    | { kind: 'list'; text: string };
 
   // Read phase only — no Telegram I/O below. A DB failure here is reported as a distinct read
   // error (see the docstring above); a failure sending the already-decided result is a different
@@ -1266,13 +1276,14 @@ export async function handleShowEvent(ctx: AgentContext, input: ShowEventInput):
     if (input.event_id !== undefined) {
       const event =
         scope === 'group'
-          ? ctx.eventService.getEventForGroup(input.event_id, ctx.groupChatId!)
+          ? ctx.eventService.getEventForGroupView(input.event_id, ctx.groupChatId!)
           : ctx.eventService.getEvent(input.event_id, userId);
       if (!event) {
         return { success: false, error: `Event ${input.event_id} not found or not owned by you.` };
       }
       const displayEvent = enrichAgendaEvents([event], viewer, ctx.eventService.agendaRepository)[0]!;
-      pending = { kind: 'card', card: buildCanonicalEventCard(displayEvent, displayTimezone, lang) };
+      const card = buildCanonicalEventCard(displayEvent, displayTimezone, lang);
+      pending = { kind: 'card', text: card.text, keyboard: delegated ? null : card.keyboard };
     } else {
       if (input.start_date === undefined || input.end_date === undefined) {
         return {
@@ -1303,19 +1314,18 @@ export async function handleShowEvent(ctx: AgentContext, input: ShowEventInput):
       const decision = decideEventDisplay(enriched);
 
       if (decision.kind === 'empty') {
-        const calendar: AgendaScope =
-          scope === 'group' ? 'group' : userId === ctx.user.telegram_id ? 'personal' : 'delegated';
+        const calendar: AgendaScope = scope === 'group' ? 'group' : delegated ? 'delegated' : 'personal';
         pending = {
           kind: 'empty',
           text: formatEmptyAgenda({ interval, timezone: ctx.user.timezone, language: lang, scope: calendar }),
         };
       } else if (decision.kind === 'multiple') {
-        pending = { kind: 'picker', occurrences: decision.occurrences };
+        pending = delegated
+          ? { kind: 'list', text: formatEventMatchList(decision.occurrences, displayTimezone, lang) }
+          : { kind: 'picker', occurrences: decision.occurrences };
       } else {
-        pending = {
-          kind: 'card',
-          card: buildCanonicalEventCard(decision.event, displayTimezone, lang, decision.occurrenceDate),
-        };
+        const card = buildCanonicalEventCard(decision.event, displayTimezone, lang, decision.occurrenceDate);
+        pending = { kind: 'card', text: card.text, keyboard: delegated ? null : card.keyboard };
       }
     }
   } catch (err) {
@@ -1343,18 +1353,29 @@ export async function handleShowEvent(ctx: AgentContext, input: ShowEventInput):
   }
   if (pending.kind === 'picker') {
     const keyboard = buildEventPicker(pending.occurrences, displayTimezone, CB.EVENT_VIEW, lang);
-    await sender.sendMessageWithKeyboard!(ctx.chatId, t(lang).aiTools.meta.showEventPickPrompt, keyboard);
+    const prompt = eventPickerPrompt(pending.occurrences.length, lang);
+    await sender.sendMessageWithKeyboard!(ctx.chatId, prompt, keyboard);
     return {
       success: true,
       agentHint:
-        'A picker listing every matching event has already been sent to the chat; the user will tap one. Do not list or describe the events yourself.',
+        pending.occurrences.length > EVENT_PICKER_LIMIT
+          ? `A picker with the first ${EVENT_PICKER_LIMIT} of ${pending.occurrences.length} matching events has already been sent to the chat, and it says there are more; the user will tap one or narrow the period. Do not list or describe the events yourself.`
+          : 'A picker listing every matching event has already been sent to the chat; the user will tap one. Do not list or describe the events yourself.',
     };
   }
-  await sendCanonicalCard(sender, ctx.chatId, pending.card);
+  if (pending.kind === 'list') {
+    await sendChunkedHtml(sender, ctx.chatId, pending.text, null);
+    return {
+      success: true,
+      agentHint:
+        'The numbered list of matching events (with the total when only the first ones are shown) has already been sent to the chat. Do not repeat it; to show one of them, call show_event again with a narrower period or its event_id and the same owner_id.',
+    };
+  }
+  await sendChunkedHtml(sender, ctx.chatId, pending.text, pending.keyboard);
   return {
     success: true,
     agentHint:
-      'The event card has already been sent to the chat with full details and buttons. Do not restate the event details in your reply; reply [SKIP] if you have nothing else to add.',
+      'The event card has already been sent to the chat with full details. Do not restate the event details in your reply; reply [SKIP] if you have nothing else to add.',
   };
 }
 handleShowEvent.meta = { skipActionLog: true, delivers: true } satisfies ToolHandlerMeta;

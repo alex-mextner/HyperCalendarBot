@@ -26,6 +26,7 @@ function makeEventService(overrides: { [key: string]: unknown } = {}) {
   return {
     getEvent: mock(() => null),
     getEventForGroup: mock(() => null),
+    getEventForGroupView: mock(() => null),
     getEventsForDay: mock(() => []),
     getEventsInRange: mock(() => []),
     editOccurrence: mock(() => null),
@@ -119,10 +120,10 @@ describe('EVENT_VIEW callback', () => {
     expect(opts.reply_markup).toBeDefined();
   });
 
-  test('group chat resolves via getEventForGroup, not the personal getEvent', async () => {
+  test('group chat resolves via getEventForGroupView, not the personal getEvent', async () => {
     const eventService = makeEventService({
       getEvent: mock(() => null),
-      getEventForGroup: mock(() => ({
+      getEventForGroupView: mock(() => ({
         id: 42,
         title: 'Team sync',
         start_at: '2026-03-15T10:00:00Z',
@@ -138,7 +139,7 @@ describe('EVENT_VIEW callback', () => {
     const ctx = makeCtx('ev:42', 'en', { chat: { type: 'supergroup', id: -500 } });
     const handler = makeHandler({ eventService });
     await handler(toCallbackCtx(ctx));
-    expect(eventService.getEventForGroup).toHaveBeenCalledWith(42, -500);
+    expect(eventService.getEventForGroupView).toHaveBeenCalledWith(42, -500);
     expect(eventService.getEvent).not.toHaveBeenCalled();
     const callArgs = ctx.editText.mock.calls[0] as unknown[];
     expect(callArgs[0]).toContain('Team sync');
@@ -208,7 +209,7 @@ describe('EVENT_VIEW callback', () => {
   test('group chat card uses the group timezone, not the actor timezone', async () => {
     const eventService = makeEventService({
       getEvent: mock(() => null),
-      getEventForGroup: mock(() => ({
+      getEventForGroupView: mock(() => ({
         id: 42,
         title: 'Team sync',
         start_at: '2026-03-15T12:00:00Z',

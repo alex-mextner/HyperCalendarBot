@@ -638,6 +638,10 @@ export const MSG = {
         deleteCancelled: '❌ Cancelled, nothing was deleted.',
         dayImageSent: (date: string) => `Day calendar image for ${date} has been sent to the chat.`,
         showEventPickPrompt: 'Which event? Tap one:',
+        showEventPickPromptFirst: (shown: number, total: number) =>
+          `Which event? ${total} events match; here are the first ${shown}. Tap one, or name a shorter period:`,
+        showEventList: (shown: number, total: number) =>
+          shown < total ? `${total} events match; the first ${shown}:` : `${total} events match:`,
         showEventReadFailed: '⚠️ Could not read your calendar right now. Please try again in a moment.',
         weekImageSent: (week: string) => `Calendar for ${week} — the picture is in the chat.`,
         monthImageSent: (month: string) => `Monthly calendar image for ${month} has been sent to the chat.`,
@@ -1667,6 +1671,10 @@ export const MSG = {
         deleteCancelled: '❌ Отменено, ничего не удалено.',
         dayImageSent: (date: string) => `Картинка календаря за ${date} отправлена в чат.`,
         showEventPickPrompt: 'Какое событие? Выбери:',
+        showEventPickPromptFirst: (shown: number, total: number) =>
+          `Какое событие? Подходящих событий: ${total}, вот первые ${shown}. Выбери или назови период короче:`,
+        showEventList: (shown: number, total: number) =>
+          shown < total ? `Подходящих событий: ${total}, вот первые ${shown}:` : `Подходящих событий: ${total}:`,
         showEventReadFailed: '⚠️ Не удалось прочитать календарь. Попробуй ещё раз через момент.',
         weekImageSent: (week: string) => `Календарь на ${week} — картинка в чате.`,
         monthImageSent: (month: string) => `Картинка месячного календаря за ${month} отправлена в чат.`,
