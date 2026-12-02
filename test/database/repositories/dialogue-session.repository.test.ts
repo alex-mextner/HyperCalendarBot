@@ -31,6 +31,7 @@ function makeSession(overrides: Partial<DialogueV3Session> = {}): DialogueV3Sess
     draft: emptyDraft('personal'),
     pendingField: 'schedule',
     pendingFuzzyPeople: [],
+    pendingTimeChoice: null,
     status: 'collecting',
     revision: 0,
     executionReceipt: null,
@@ -125,11 +126,44 @@ describe('DialogueSessionRepository', () => {
     expect(repo.get({ chatId: 2, userId: 1, topicId: 0 })).not.toBeNull();
   });
 
-  test('a row with unreadable JSON is treated as absent, never thrown', () => {
+  test('cleanup keeps an executed row with pending effects and sweeps stale malformed rows', () => {
+    const started = Date.now();
+    setSystemTime(started);
+    repo.set(
+      { chatId: 3, userId: 1, topicId: 0 },
+      makeSession({
+        chatId: 3,
+        status: 'executed',
+        executionReceipt: {
+          status: 'applied',
+          eventId: 7,
+          appliedAtRevision: 1,
+          effects: { invitations: 'pending', postCreateHooks: 'pending', receipt: 'pending' },
+          inviteOutcome: null,
+        },
+        createdAt: started,
+        updatedAt: started,
+      }),
+      null,
+    );
+    db.prepare(
+      'INSERT INTO dialogue_v3_sessions (chat_id, user_id, topic_id, data, revision, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+    ).run(4, 1, 0, 'not json', 1, started, started);
+
+    setSystemTime(started + DIALOGUE_V3_SESSION_TTL_MS + 1);
+    repo.cleanup();
+
+    expect(repo.get({ chatId: 3, userId: 1, topicId: 0 })?.status).toBe('executed');
+    expect(db.prepare('SELECT chat_id FROM dialogue_v3_sessions WHERE chat_id = 4').get()).toBeNull();
+  });
+
+  test('a row with unreadable JSON is treated as absent and removed so it cannot block the key', () => {
+    const key = { chatId: 100, userId: 1, topicId: 0 };
     db.prepare(
       'INSERT INTO dialogue_v3_sessions (chat_id, user_id, topic_id, data, revision, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
     ).run(100, 1, 0, 'not json', 1, Date.now(), Date.now());
-    expect(repo.get({ chatId: 100, userId: 1, topicId: 0 })).toBeNull();
+    expect(repo.get(key)).toBeNull();
+    expect(repo.set(key, makeSession(), null)).toEqual({ ok: true, revision: 1 });
   });
 
   describe('compare-and-swap writes (blocker: durable revision identity, late writes never clobber newer state)', () => {

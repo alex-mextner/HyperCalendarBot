@@ -1,25 +1,12 @@
 // src/services/dialogue/session-machine.ts
 //
-// Adaptive question ordering, readiness/confirmation policy, and the exact keyboard-button
-// contracts for GH-652's dialogue runtime — pure functions over a DialogueV3Session/draft, no
-// I/O. `src/bot/commands/add.ts` and the natural-text pipeline layer both drive a session
-// through these functions rather than each inventing its own "what do I ask next" logic.
+// Adaptive question ordering and readiness/confirmation policy for GH-652's dialogue runtime —
+// pure functions over a draft, no I/O. `/add` (add-v3.ts) and the natural-text pipeline layer
+// both drive a session through these functions rather than each inventing its own "what do I
+// ask next" logic.
 
-import type { WallTimeResolution } from '../calendar/wall-time-adapters.ts';
-import type { OperationFieldKind } from '../operations/registry.ts';
 import type { FuzzyPersonMention } from './full-field-parser.ts';
 import type { EventCreateDraft, Question } from './v3-types.ts';
-
-/**
- * A time-only prompt's exact button set (brief: "NEVER Today/Tomorrow on a time-only
- * prompt" — those are DATE answers, not time-of-day ones, and offering them here would let a
- * reply resolve a field this question never asked about).
- */
-export const TIME_QUESTION_BUTTONS = ['all_day', 'change_date', 'back', 'cancel'] as const;
-
-function questionForField(field: string, kind: OperationFieldKind): Question {
-  return { field, kind, buttons: kind === 'schedule' ? TIME_QUESTION_BUTTONS : [] };
-}
 
 /**
  * Adaptive order: only ask a still-missing HARD-required field (title, then schedule).
@@ -28,8 +15,8 @@ function questionForField(field: string, kind: OperationFieldKind): Question {
  * place" action instead of a forced question.
  */
 export function nextQuestion(draft: EventCreateDraft): Question | null {
-  if (!draft.title) return questionForField('title', 'title');
-  if (!draft.schedule) return questionForField('schedule', 'schedule');
+  if (!draft.title) return { field: 'title', kind: 'title' };
+  if (!draft.schedule) return { field: 'schedule', kind: 'schedule' };
   return null;
 }
 
@@ -72,37 +59,4 @@ export function checkReadiness(draft: EventCreateDraft, input: ReadinessInput): 
   for (const fuzzy of input.fuzzyPeople) blockedBy.push({ kind: 'unconfirmed_person', rawName: fuzzy.rawName });
   for (const rawName of input.unresolvedPeopleNames) blockedBy.push({ kind: 'unresolved_person', rawName });
   return { ready: blockedBy.length === 0, blockedBy };
-}
-
-export interface TimeChoiceButton {
-  readonly value: string;
-  readonly label: string;
-}
-
-/**
- * The exact "02:00 (night) / 14:00 (day)" button pair for a bare-hour reply like "2" — built
- * from the shared parser's own candidates (wall-time-parser.ts's `bareHourCandidates`: low
- * hour first, +12h second), never re-derived independently so the two can never disagree.
- */
-export function bareHourButtons(candidates: readonly [string, string]): readonly [TimeChoiceButton, TimeChoiceButton] {
-  const [low, high] = candidates;
-  return [
-    { value: low, label: `${low} (night)` },
-    { value: high, label: `${high} (day)` },
-  ];
-}
-
-/**
- * A user's tap on a bare-hour/DST-fold candidate button is re-validated through the same
- * shared parser as any typed input — never trusted as a pre-resolved instant — so a session
- * whose timezone changed between question and answer (or a candidate landing in a DST gap,
- * per wall-time-parser.test.ts's own documented scope boundary) is caught, not silently
- * accepted.
- */
-export function revalidateChosenTime(
-  candidateValue: string,
-  ctx: { selectedDate: string; timezone: string },
-  resolveWallTime: (raw: string, ctx: { selectedDate: string; timezone: string }) => WallTimeResolution,
-): WallTimeResolution {
-  return resolveWallTime(candidateValue, ctx);
 }

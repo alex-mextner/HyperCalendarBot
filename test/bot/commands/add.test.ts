@@ -141,7 +141,7 @@ test('a fully specified command creates the event immediately, zero scene.enter 
   expect(r.send.mock.calls[0]?.[1]?.reply_markup).toBeDefined();
 });
 
-test('an incomplete command (no time, no people/place at stake) still falls through to the legacy wizard, seeded from the better parser', async () => {
+test('an incomplete command (no time, no people/place at stake) falls through to the unchanged legacy wizard', async () => {
   const r = makeInput('Meeting tomorrow');
   const deps = makeDialogueV3Deps(r.db, new Date('2026-09-29T08:00:00Z'));
   await handleAdd(r.context, r.scene, undefined, { dialogueV3: deps });
@@ -151,6 +151,48 @@ test('an incomplete command (no time, no people/place at stake) still falls thro
   expect(params?.title).toBe('Meeting');
   const events = r.db.events.getVisibleInRange(42, '2020-01-01T00:00:00Z', '2030-01-01T00:00:00Z');
   expect(events).toHaveLength(0);
+});
+
+test('a command with a time but no title enters the wizard without inventing a title from the time words', async () => {
+  const r = makeInput('tomorrow at 14:00');
+  const deps = makeDialogueV3Deps(r.db, new Date('2026-09-29T08:00:00Z'));
+  await handleAdd(r.context, r.scene, undefined, { dialogueV3: deps });
+
+  expect(r.enter).toHaveBeenCalledTimes(1);
+  const params = r.enter.mock.calls[0]?.[1];
+  expect(params?.title).toBeUndefined();
+  expect(params?.startAt).toBe('2026-09-30T12:00:00.000Z');
+});
+
+test('an explicit /add replaces an abandoned handed-off draft instead of claiming one is still in progress', async () => {
+  const r = makeInput('Meeting tomorrow at 14:00 with Kristin');
+  r.db.contacts.add(42, 'Kristina', undefined, 501);
+  const key = { chatId: 42, userId: 42, topicId: 0 };
+  const deps = makeDialogueV3Deps(r.db, new Date('2026-09-29T08:00:00Z'));
+  await handleAdd(r.context, r.scene, undefined, { dialogueV3: deps });
+  const parked = r.db.dialogueSessions.get(key)!;
+  r.db.dialogueSessions.set(key, { ...parked, status: 'handed_off' }, parked.revision);
+
+  const again = makeInput('Lunch tomorrow at 13:00 with Kristin');
+  const ctx = { ...again.context, dbUser: r.context.dbUser } as unknown as BotCommandContext;
+  await handleAdd(ctx, r.scene, undefined, { dialogueV3: deps });
+
+  const session = r.db.dialogueSessions.get(key);
+  expect(session?.status).toBe('collecting');
+  expect(session?.draft.title).toBe('Lunch');
+  expect(again.send.mock.calls[0]?.[0]).toContain('Kristina');
+});
+
+test('a group /add in a forum topic keys its draft by that topic, like the natural-text layer', async () => {
+  const r = makeInput('Meeting tomorrow at 14:00 with Kristin', 'Europe/Belgrade');
+  r.db.contacts.add(42, 'Kristina', undefined, 501);
+  const ctx = { ...r.context, chatId: -100, threadId: 7 } as unknown as BotCommandContext;
+  await handleAdd(ctx, r.scene, r.db.groupChats, {
+    dialogueV3: makeDialogueV3Deps(r.db, new Date('2026-09-29T08:00:00Z')),
+  });
+
+  expect(r.db.dialogueSessions.get({ chatId: -100, userId: 42, topicId: 7 })?.status).toBe('collecting');
+  expect(r.db.dialogueSessions.get({ chatId: -100, userId: 42, topicId: 0 })).toBeNull();
 });
 
 test('all-day is created with all_day set and a date-only exclusive end, never a fake 00:00-24:00 timed event', async () => {

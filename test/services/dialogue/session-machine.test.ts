@@ -1,14 +1,6 @@
 // test/services/dialogue/session-machine.test.ts
 import { describe, expect, test } from 'bun:test';
-import { resolveWizardWallTime } from '../../../src/services/calendar/wall-time-adapters.ts';
-import { parseWallTimeInput } from '../../../src/services/calendar/wall-time-parser.ts';
-import {
-  bareHourButtons,
-  checkReadiness,
-  nextQuestion,
-  revalidateChosenTime,
-  TIME_QUESTION_BUTTONS,
-} from '../../../src/services/dialogue/session-machine.ts';
+import { checkReadiness, nextQuestion } from '../../../src/services/dialogue/session-machine.ts';
 import { emptyDraft } from '../../../src/services/dialogue/v3-types.ts';
 
 describe('nextQuestion — adaptive order, never a fixed sequence', () => {
@@ -28,22 +20,6 @@ describe('nextQuestion — adaptive order, never a fixed sequence', () => {
       schedule: { kind: 'timed' as const, startAt: '2026-09-30T12:00:00.000Z' },
     };
     expect(nextQuestion(draft)).toBeNull();
-  });
-});
-
-describe('the time-only prompt button contract — never Today/Tomorrow', () => {
-  test('the schedule question offers exactly all_day/change_date/back/cancel', () => {
-    const question = nextQuestion({ ...emptyDraft('personal'), title: 'Meeting' });
-    expect(question?.buttons).toEqual(TIME_QUESTION_BUTTONS);
-  });
-
-  test('the button set never contains a date-answer label', () => {
-    expect(TIME_QUESTION_BUTTONS).not.toContain('today');
-    expect(TIME_QUESTION_BUTTONS).not.toContain('tomorrow');
-  });
-
-  test('the title question offers no buttons at all', () => {
-    expect(nextQuestion(emptyDraft('personal'))?.buttons).toEqual([]);
   });
 });
 
@@ -105,39 +81,5 @@ describe('checkReadiness — no redundant confirmation once every required/block
     const check = checkReadiness(draft, { fuzzyPeople: [], negated: false, unresolvedPeopleNames: ['Zorblax'] });
     expect(check.ready).toBe(false);
     expect(check.blockedBy).toContainEqual({ kind: 'unresolved_person', rawName: 'Zorblax' });
-  });
-});
-
-describe('bareHourButtons — the "2" -> 02:00(night)/14:00(day) contract, no LLM involved', () => {
-  test('bare "2" surfaces exactly the two candidates the shared parser itself produced', () => {
-    const outcome = parseWallTimeInput('2', {
-      selectedDate: '2026-09-29',
-      timezone: 'Europe/Belgrade',
-      pendingField: 'time',
-    });
-    expect(outcome.decision).toBe('ambiguous');
-    if (outcome.decision !== 'ambiguous') throw new Error('unreachable');
-    const buttons = bareHourButtons(outcome.candidates);
-    expect(buttons).toEqual([
-      { value: '02:00', label: '02:00 (night)' },
-      { value: '14:00', label: '14:00 (day)' },
-    ]);
-  });
-});
-
-describe('revalidateChosenTime — a tapped candidate is re-parsed, never trusted as pre-resolved', () => {
-  test('choosing "02:00" re-resolves through the shared parser and returns a complete schedule', () => {
-    const ctx = { selectedDate: '2026-09-29', timezone: 'Europe/Belgrade' };
-    const resolution = revalidateChosenTime('02:00', ctx, resolveWizardWallTime);
-    expect(resolution).toEqual({
-      kind: 'complete',
-      schedule: { kind: 'timed', startAt: '2026-09-29T00:00:00.000Z' },
-    });
-  });
-
-  test('a candidate landing in a DST gap is caught on revalidation, never silently accepted', () => {
-    const ctx = { selectedDate: '2026-03-29', timezone: 'Europe/Belgrade' };
-    const resolution = revalidateChosenTime('02:00', ctx, resolveWizardWallTime);
-    expect(resolution.kind).toBe('invalid');
   });
 });

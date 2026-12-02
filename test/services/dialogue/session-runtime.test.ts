@@ -50,6 +50,7 @@ function makeShell(user: User, timezone: string): DialogueV3Session {
     status: 'collecting',
     revision: 0,
     executionReceipt: null,
+    pendingTimeChoice: null,
     createdAt: now,
     updatedAt: now,
     sourceText: 'test',
@@ -324,7 +325,13 @@ describe(
       return { ...shell, draft, status: 'collecting', revision: 0, executionReceipt: null };
     }
 
-    test('a crash immediately after event creation — invitation delivery throwing before it completes — leaves the ledger honestly "unknown", never blind-retried, and the event is created exactly once', async () => {
+    function unconfirmedEffectRows(db: DatabaseService, eventId: number) {
+      return db.actionLog
+        .getByEvent(eventId)
+        .filter((row) => row.action_name === 'create_event_v3_unconfirmed_effects');
+    }
+
+    test('invitation delivery throwing after the event exists marks it "unknown", never retries it, records it in the action log and frees the key', async () => {
       const { db, user, eventService, ctx } = harness();
       const draft = timedDraft('Meeting', [{ contactId: 1, telegramId: 501, displayName: 'Lena', confirmed: true }]);
       const session = collectingSession(user, draft);
@@ -332,6 +339,7 @@ describe(
       const deps: SessionRuntimeDeps = {
         eventService,
         dialogueSessions: db.dialogueSessions,
+        actionLogRepo: db.actionLog,
         invitationService: {
           sendInvitation: () => {
             sendInvitationCalls++;
@@ -346,28 +354,104 @@ describe(
       expect(eventsOf(db, user.telegram_id)).toHaveLength(1);
       expect(sendInvitationCalls).toBe(1);
 
-      const persisted = db.dialogueSessions.get(keyFor(user));
-      expect(persisted).not.toBeNull();
-      expect(persisted?.status).toBe('executed');
-      if (persisted?.executionReceipt?.status !== 'applied') throw new Error('expected an applied receipt');
-      expect(persisted.executionReceipt.eventId).toBe(outcome.event.id);
-      expect(persisted.executionReceipt.effects.invitations).toBe('unknown');
-      // Neither post-create hooks nor the receipt were configured to fail here, so both settled —
-      // only the genuinely ambiguous invitation-delivery throw keeps this ledger unreconciled.
-      expect(persisted.executionReceipt.effects.postCreateHooks).toBe('applied');
-      expect(persisted.executionReceipt.effects.receipt).toBe('applied');
+      const [row] = unconfirmedEffectRows(db, outcome.event.id);
+      expect(row?.result_summary).toBe('invitations');
+      expect(row?.success).toBe(0);
+      // Nothing is pending any more, so the key is free: a stuck ledger must not block the chat.
+      expect(db.dialogueSessions.get(keyFor(user))).toBeNull();
 
-      // "Process resumes by re-reading session": a later turn/restart must never call
-      // EventService.createEvent again, and must never blind-retry the now-`unknown` invitation
-      // effect just because a fresh attempt might happen to succeed.
-      const resumed = await resumeExecutedSession(ctx, user, persisted, keyFor(user), deps);
-      expect(resumed.reconciled).toBe(false);
+      // A later request in the same chat creates a new event; the unknown invitation is never re-sent.
+      const next = timedDraft('Second meeting');
+      const second = await executeDraft(
+        ctx,
+        user,
+        next,
+        'UTC',
+        collectingSession(user, next),
+        null,
+        keyFor(user),
+        deps,
+      );
+      expect(second.kind).toBe('executed');
       expect(sendInvitationCalls).toBe(1);
-      expect(eventsOf(db, user.telegram_id)).toHaveLength(1);
-      expect(db.dialogueSessions.get(keyFor(user))).not.toBeNull();
+      expect(eventsOf(db, user.telegram_id)).toHaveLength(2);
     });
 
-    test('a rejecting Google-push post-create hook is caught, marks only that effect "unknown", and the receipt still reaches the user (blocker: onEventCreated rejecting must not crash the whole execution)', async () => {
+    test('a session left "executed" with an unknown effect by an older run is recorded and removed on resume, never retried', async () => {
+      const { db, user, eventService, ctx } = harness();
+      const event = eventService.createEvent({
+        user_id: user.telegram_id,
+        title: 'Half done',
+        start_at: '2026-10-01T10:00:00.000Z',
+        end_at: '2026-10-01T10:30:00.000Z',
+        timezone: 'UTC',
+      });
+      let sendInvitationCalls = 0;
+      const deps: SessionRuntimeDeps = {
+        eventService,
+        dialogueSessions: db.dialogueSessions,
+        actionLogRepo: db.actionLog,
+        invitationService: {
+          sendInvitation: () => {
+            sendInvitationCalls++;
+            return { success: false, error: 'must not be called' };
+          },
+        } as unknown as InvitationService,
+      };
+      const crashed: DialogueV3Session = {
+        ...makeShell(user, 'UTC'),
+        draft: timedDraft('Half done', [{ contactId: 1, telegramId: 501, displayName: 'Lena', confirmed: true }]),
+        status: 'executed',
+        executionReceipt: {
+          status: 'applied',
+          eventId: event.id,
+          appliedAtRevision: 0,
+          effects: { invitations: 'unknown', postCreateHooks: 'applied', receipt: 'applied' },
+          inviteOutcome: null,
+        },
+      };
+      db.dialogueSessions.set(keyFor(user), crashed, null);
+
+      const result = await resumeExecutedSession(ctx, user, db.dialogueSessions.get(keyFor(user))!, keyFor(user), deps);
+      expect(result.settled).toBe(true);
+      expect(sendInvitationCalls).toBe(0);
+      expect(unconfirmedEffectRows(db, event.id)).toHaveLength(1);
+      expect(db.dialogueSessions.get(keyFor(user))).toBeNull();
+    });
+
+    test('createEvent throwing after the reservation tells the user it is unknown, keeps the "executing" row and never retries', async () => {
+      const { db, user, ctx, sentTexts } = harness();
+      const draft = timedDraft('Dentist');
+      let createCalls = 0;
+      const deps: SessionRuntimeDeps = {
+        eventService: {
+          createEvent: () => {
+            createCalls++;
+            throw new Error('disk I/O error');
+          },
+        } as unknown as EventService,
+        dialogueSessions: db.dialogueSessions,
+      };
+
+      const outcome = await executeDraft(
+        ctx,
+        user,
+        draft,
+        'UTC',
+        collectingSession(user, draft),
+        null,
+        keyFor(user),
+        deps,
+      );
+      expect(outcome.kind).toBe('unknown');
+      expect(createCalls).toBe(1);
+      expect(sentTexts.at(-1)).toContain("can't confirm");
+      const row = db.dialogueSessions.get(keyFor(user));
+      expect(row?.status).toBe('executing');
+      expect(row?.executionReceipt?.status).toBe('unknown');
+    });
+
+    test('a rejecting Google-push post-create hook is caught, recorded as the only unconfirmed effect, and the receipt still reaches the user', async () => {
       const { db, user, eventService, ctx, sentTexts } = harness();
       const draft = timedDraft('Standup');
       const session = collectingSession(user, draft);
@@ -375,6 +459,7 @@ describe(
       const deps: SessionRuntimeDeps = {
         eventService,
         dialogueSessions: db.dialogueSessions,
+        actionLogRepo: db.actionLog,
         onEventCreated: async () => {
           hookCalls++;
           throw new Error('Google Calendar API is down');
@@ -387,17 +472,12 @@ describe(
       expect(eventsOf(db, user.telegram_id)).toHaveLength(1);
       expect(hookCalls).toBe(1);
       expect(sentTexts.length).toBeGreaterThan(0);
-
-      const persisted = db.dialogueSessions.get(keyFor(user));
-      if (persisted?.executionReceipt?.status !== 'applied') throw new Error('expected an applied receipt');
-      expect(persisted.executionReceipt.eventId).toBe(outcome.event.id);
-      expect(persisted.executionReceipt.effects.postCreateHooks).toBe('unknown');
-      // Nobody to invite, and the receipt itself succeeded — only the hook stays unresolved.
-      expect(persisted.executionReceipt.effects.invitations).toBe('applied');
-      expect(persisted.executionReceipt.effects.receipt).toBe('applied');
+      // Nobody to invite, and the receipt itself succeeded — only the hook stays unconfirmed.
+      expect(unconfirmedEffectRows(db, outcome.event.id).map((row) => row.result_summary)).toEqual(['postCreateHooks']);
+      expect(db.dialogueSessions.get(keyFor(user))).toBeNull();
     });
 
-    test('sendReceipt failing (e.g. Telegram unreachable) is caught, marks that effect "unknown", and never loses the already-created event (blocker: sendReceipt failing must not lose the durable event/session record)', async () => {
+    test('sendReceipt failing (e.g. Telegram unreachable) is recorded as unconfirmed and never loses the already-created event', async () => {
       const db = new DatabaseService(':memory:');
       const user = db.users.create({ telegram_id: 1, language: 'en', timezone: 'UTC' });
       const eventService = new EventService({ eventRepo: db.events });
@@ -407,20 +487,18 @@ describe(
       const ctx = { chatId: user.telegram_id, dbUser: user, lang: 'en', send } as unknown as BotCommandContext;
       const draft = timedDraft('Dentist');
       const session = collectingSession(user, draft);
-      const deps: SessionRuntimeDeps = { eventService, dialogueSessions: db.dialogueSessions };
+      const deps: SessionRuntimeDeps = {
+        eventService,
+        dialogueSessions: db.dialogueSessions,
+        actionLogRepo: db.actionLog,
+      };
 
       const outcome = await executeDraft(ctx, user, draft, 'UTC', session, null, keyFor(user), deps);
       expect(outcome.kind).toBe('executed');
       if (outcome.kind !== 'executed') throw new Error('unreachable');
       expect(eventsOf(db, user.telegram_id)).toHaveLength(1);
-
-      const persisted = db.dialogueSessions.get(keyFor(user));
-      expect(persisted).not.toBeNull();
-      if (persisted?.executionReceipt?.status !== 'applied') throw new Error('expected an applied receipt');
-      expect(persisted.executionReceipt.eventId).toBe(outcome.event.id);
-      expect(persisted.executionReceipt.effects.receipt).toBe('unknown');
-      expect(persisted.executionReceipt.effects.invitations).toBe('applied');
-      expect(persisted.executionReceipt.effects.postCreateHooks).toBe('applied');
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(unconfirmedEffectRows(db, outcome.event.id).map((row) => row.result_summary)).toEqual(['receipt']);
       // The event itself remains fully discoverable by its durable id despite the send failure.
       expect(eventService.getEvent(outcome.event.id, user.telegram_id)?.id).toBe(outcome.event.id);
     });
@@ -466,7 +544,7 @@ describe(
       expect(persisted).not.toBeNull();
       const result = await resumeExecutedSession(ctx, user, persisted!, keyFor(user), deps);
 
-      expect(result.reconciled).toBe(true);
+      expect(result.settled).toBe(true);
       expect(hookCalls).toBe(1);
       expect(sentTexts).toHaveLength(1);
       // EventService.createEvent was never called again — exactly the one event from before the
@@ -544,8 +622,8 @@ describe(
       ]);
 
       expect(sendInvitationCalls).toBe(1);
-      const reconciledFlags = [first.reconciled, second.reconciled].sort();
-      expect(reconciledFlags).toEqual([false, true]);
+      const settledFlags = [first.settled, second.settled].sort();
+      expect(settledFlags).toEqual([false, true]);
       // The winner deleted the row; the loser never got far enough to call delete at all.
       expect(db.dialogueSessions.get(keyFor(user))).toBeNull();
     });

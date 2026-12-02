@@ -27,19 +27,23 @@ import type {
   DialogueSessionKey,
   DialogueSessionRepository,
 } from '../../database/repositories/dialogue-session.repository.ts';
+import type { GroupChatRepository } from '../../database/repositories/group-chat.repository.ts';
 import type { User } from '../../database/types.ts';
 import { parseFullField } from '../../services/dialogue/full-field-parser.ts';
 import type { PeopleResolver, PlaceResolver } from '../../services/dialogue/resolvers.ts';
 import {
+  type AdvanceTurn,
   advance,
+  ambiguousTimeOf,
   applyParseResultToDraft,
-  emptyDraft,
+  chooseRepeatedTime,
   reconcileBeforeNewTurn,
   type SessionRuntimeDeps,
   type SessionShell,
+  sendFuzzyQuestion,
   toPendingConfirmations,
 } from '../../services/dialogue/session-runtime.ts';
-import type { DialogueV3Session, EventCreateDraft, PendingFuzzyPerson } from '../../services/dialogue/v3-types.ts';
+import { type DialogueV3Session, type EventCreateDraft, emptyDraft } from '../../services/dialogue/v3-types.ts';
 import type { BotCommandContext } from '../types.ts';
 import type { GroupContext, PipelineResult, WorkflowSessionStore } from './types.ts';
 
@@ -48,6 +52,8 @@ export interface DialogueV3LayerDeps extends SessionRuntimeDeps {
   readonly dialogueSessions: DialogueSessionRepository;
   readonly peopleResolver: PeopleResolver;
   readonly placeResolver: PlaceResolver;
+  /** A group draft runs in the group's timezone, exactly like `/add` in a group. */
+  readonly groupChats: Pick<GroupChatRepository, 'getTimezone'>;
   readonly now?: () => Date;
   /** See this file's header comment — a defensive second check, not the primary guarantee. */
   readonly workflowSessions?: WorkflowSessionStore;
@@ -71,19 +77,7 @@ const YES_WORDS: Readonly<Record<string, true>> = { yes: true, y: true, да: tr
 const NO_WORDS: Readonly<Record<string, true>> = { no: true, n: true, нет: true };
 const SKIP_WORDS: Readonly<Record<string, true>> = { skip: true, пропустить: true };
 
-function firstWord(text: string): string {
-  return text.trim().toLowerCase().split(/\s+/)[0] ?? '';
-}
-
-/** Group-scoped when the pipeline reports a group chat; personal otherwise — never hardcoded. */
-function draftScope(extra: { groupContext?: GroupContext } | undefined): {
-  scope: 'personal' | 'group';
-  groupId?: number;
-} {
-  return extra?.groupContext?.isGroup && extra.groupContext.groupChatId !== undefined
-    ? { scope: 'group', groupId: extra.groupContext.groupChatId }
-    : { scope: 'personal' };
-}
+const NO_TURN: AdvanceTurn = { pendingConfirmations: [], negated: false, ambiguousTime: null };
 
 function shellFor(
   user: User,
@@ -132,24 +126,12 @@ async function continueFuzzyConfirmation(
   existing: DialogueV3Session,
   messageText: string,
   key: DialogueSessionKey,
-  timezone: string,
   deps: DialogueV3LayerDeps,
 ): Promise<PipelineResult> {
   const [pending, ...rest] = existing.pendingFuzzyPeople;
+  const shell = shellFromExisting(existing);
   if (!pending) {
-    await advance(
-      ctx,
-      user,
-      timezone,
-      key,
-      shellFromExisting(existing),
-      existing.draft,
-      existing.selectedDate,
-      [],
-      false,
-      existing.revision,
-      deps,
-    );
+    await advance(ctx, user, key, shell, existing.draft, existing.selectedDate, NO_TURN, existing.revision, deps);
     return { handled: true };
   }
 
@@ -172,41 +154,123 @@ async function continueFuzzyConfirmation(
     };
   } else if (!(NO_WORDS[answer] || SKIP_WORDS[answer] || (!hasCandidate && YES_WORDS[answer]))) {
     // Local ambiguity on a KNOWN field stays local — never a reason to hand off to the AI path.
-    await sendPendingQuestion(ctx, pending);
+    await sendFuzzyQuestion(ctx, pending);
     return { handled: true };
   }
   await advance(
     ctx,
     user,
-    timezone,
     key,
-    shellFromExisting(existing),
+    shell,
     draft,
     existing.selectedDate,
-    rest,
-    false,
+    { ...NO_TURN, pendingConfirmations: rest },
     existing.revision,
     deps,
   );
   return { handled: true };
 }
 
-async function sendPendingQuestion(ctx: BotCommandContext, pending: PendingFuzzyPerson): Promise<void> {
-  if (pending.candidates.length === 0) {
-    await ctx.send(
-      ctx.lang === 'ru'
-        ? `Не нашёл контакт «${pending.rawName}» — пришли точное имя, которое я знаю, или ответь "skip", чтобы продолжить без него.`
-        : `I don't have a contact named "${pending.rawName}" — send a name I know, or reply "skip" to continue without them.`,
-    );
-    return;
+/** A reply to an active `collecting` draft. */
+async function continueDraft(
+  ctx: BotCommandContext,
+  user: User,
+  existing: DialogueV3Session,
+  messageText: string,
+  key: DialogueSessionKey,
+  now: Date,
+  deps: DialogueV3LayerDeps,
+): Promise<PipelineResult> {
+  const reply = messageText.trim();
+  if (CANCEL_WORDS[reply.toLowerCase()]) {
+    deps.dialogueSessions.deleteIfRevision(key, existing.revision);
+    await ctx.send(t(ctx.lang).cancelled);
+    return { handled: true };
   }
-  const candidate = pending.candidates[0];
-  const name = candidate?.displayName ?? pending.rawName;
-  await ctx.send(
-    ctx.lang === 'ru'
-      ? `Ты имел в виду ${name} (для "${pending.rawName}")? Ответь да/нет.`
-      : `Did you mean ${name} for "${pending.rawName}"? Reply yes/no.`,
+
+  if (existing.pendingField === 'people' && existing.pendingFuzzyPeople.length > 0) {
+    return continueFuzzyConfirmation(ctx, user, existing, messageText, key, deps);
+  }
+
+  const shell = shellFromExisting(existing);
+  const durationMinutes = user.default_event_duration_minutes ?? 60;
+  const chosenStart = existing.pendingTimeChoice ? chooseRepeatedTime(existing.pendingTimeChoice, reply) : null;
+  if (chosenStart !== null) {
+    const draft = applyParseResultToDraft(
+      existing.draft,
+      { schedule: { kind: 'timed', startAt: chosenStart } },
+      durationMinutes,
+    );
+    await advance(ctx, user, key, shell, draft, existing.selectedDate, NO_TURN, existing.revision, deps);
+    return { handled: true };
+  }
+
+  // The draft keeps the timezone it was started in, whatever the user setting says now.
+  const parseResult = parseFullField(messageText, {
+    timezone: existing.timezone,
+    now,
+    actorId: user.telegram_id,
+    peopleResolver: deps.peopleResolver,
+    placeResolver: deps.placeResolver,
+    anchorDate: existing.selectedDate,
+  });
+  if (parseResult.negated) {
+    await advance(
+      ctx,
+      user,
+      key,
+      shell,
+      existing.draft,
+      existing.selectedDate,
+      { ...NO_TURN, negated: true },
+      existing.revision,
+      deps,
+    );
+    return { handled: true };
+  }
+  // A turn only counts as progress when it actually addresses the field we're waiting on
+  // (or resolves people/place, which are never pending but still welcome) — a bare leftover
+  // title-shaped string (parseFullField always fills `patch.title` from whatever it didn't
+  // recognize) must NOT count as "answered the time question" just because text exists.
+  const addressedPendingField =
+    existing.pendingField === 'schedule'
+      ? parseResult.timeResolution !== null
+      : existing.pendingField === 'title'
+        ? Boolean(parseResult.patch.title)
+        : true;
+  const resolvedSomething =
+    addressedPendingField ||
+    Boolean(parseResult.patch.people?.length) ||
+    Boolean(parseResult.patch.place) ||
+    parseResult.fuzzyPeople.length > 0 ||
+    parseResult.unresolvedPeopleNames.length > 0;
+  if (!resolvedSomething) {
+    // This turn's answer doesn't fit the closed grammar for what we're waiting on — hand off
+    // to the existing AI path exactly once (return handled:false, AiAgentLayer is the next
+    // layer). The AI turn gets the message itself; carrying the draft into its context is
+    // GH-656's scope.
+    deps.dialogueSessions.set(key, { ...existing, status: 'handed_off', updatedAt: Date.now() }, existing.revision);
+    return { handled: false };
+  }
+  // Leftover words in a reply ("14:00 please") never rename a draft that already has a title.
+  const patch = existing.draft.title ? { ...parseResult.patch, title: existing.draft.title } : parseResult.patch;
+  const draft = applyParseResultToDraft(existing.draft, patch, durationMinutes);
+  await advance(
+    ctx,
+    user,
+    key,
+    shell,
+    draft,
+    parseResult.selectedDate,
+    {
+      pendingConfirmations: toPendingConfirmations(parseResult.fuzzyPeople, parseResult.unresolvedPeopleNames),
+      negated: false,
+      ambiguousTime: ambiguousTimeOf(parseResult.timeResolution),
+    },
+    existing.revision,
+    deps,
   );
+  return { handled: true };
 }
 
 export function createDialogueV3Layer(deps: DialogueV3LayerDeps) {
@@ -227,137 +291,67 @@ export function createDialogueV3Layer(deps: DialogueV3LayerDeps) {
     // reaching here in the real composed pipeline whenever this is non-null.
     if (deps.workflowSessions?.get(key.chatId, user.telegram_id)) return { handled: false };
 
-    const timezone = user.timezone;
     const now = deps.now ? deps.now() : new Date();
 
-    // Opportunistic crash recovery: an `executed` session with unresolved durable effects
+    // Opportunistic crash recovery: an `executed` session with `pending` durable effects
     // (session-runtime.ts's `EffectLedger`) is the only record of what happened after the event
-    // already exists — reconciled here (or found to already be fully reconciled) before this
-    // turn is allowed to touch the key at all, so a fresh draft below can never CAS-overwrite it.
+    // already exists — its remaining effects run here before this turn is allowed to touch the
+    // key at all, so a fresh draft below can never CAS-overwrite it.
     const reconciliation = await reconcileBeforeNewTurn(ctx, user, key, deps);
     const existing = reconciliation.existing;
     if (existing && existing.status === 'collecting') {
-      if (CANCEL_WORDS[messageText.trim().toLowerCase()]) {
-        deps.dialogueSessions.delete(key);
-        await ctx.send(t(ctx.lang).cancelled);
-        return { handled: true };
-      }
-
-      if (existing.pendingField === 'people' && existing.pendingFuzzyPeople.length > 0) {
-        return continueFuzzyConfirmation(ctx, user, existing, messageText, key, timezone, deps);
-      }
-
-      const parseResult = parseFullField(messageText, {
-        timezone,
-        now,
-        actorId: user.telegram_id,
-        peopleResolver: deps.peopleResolver,
-        placeResolver: deps.placeResolver,
-        anchorDate: existing.selectedDate,
-      });
-      if (parseResult.negated) {
-        await advance(
-          ctx,
-          user,
-          timezone,
-          key,
-          shellFromExisting(existing),
-          existing.draft,
-          existing.selectedDate,
-          [],
-          true,
-          existing.revision,
-          deps,
-        );
-        return { handled: true };
-      }
-      // A turn only counts as progress when it actually addresses the field we're waiting on
-      // (or resolves people/place, which are never pending but still welcome) — a bare leftover
-      // title-shaped string (parseFullField always fills `patch.title` from whatever it didn't
-      // recognize) must NOT count as "answered the time question" just because text exists.
-      const addressedPendingField =
-        existing.pendingField === 'schedule'
-          ? parseResult.timeResolution !== null
-          : existing.pendingField === 'title'
-            ? Boolean(parseResult.patch.title)
-            : true;
-      const resolvedSomething =
-        addressedPendingField ||
-        Boolean(parseResult.patch.people?.length) ||
-        Boolean(parseResult.patch.place) ||
-        parseResult.fuzzyPeople.length > 0 ||
-        parseResult.unresolvedPeopleNames.length > 0;
-      if (!resolvedSomething) {
-        // This turn's answer doesn't fit the closed grammar for what we're waiting on — hand off
-        // to the existing AI path exactly once (return handled:false, AiAgentLayer is the next
-        // layer). The typed payload for that handoff (buildAiHandoffPayload, ai-handoff.ts) is
-        // built and passed to AgentContextBuilder by GH-656's own wiring, not duplicated here.
-        deps.dialogueSessions.set(key, { ...existing, status: 'handed_off', updatedAt: Date.now() }, existing.revision);
-        return { handled: false };
-      }
-      const draft = applyParseResultToDraft(
-        existing.draft,
-        parseResult.patch,
-        user.default_event_duration_minutes ?? 60,
-      );
-      await advance(
-        ctx,
-        user,
-        timezone,
-        key,
-        shellFromExisting(existing),
-        draft,
-        parseResult.selectedDate,
-        toPendingConfirmations(parseResult.fuzzyPeople, parseResult.unresolvedPeopleNames),
-        false,
-        existing.revision,
-        deps,
-      );
-      return { handled: true };
+      return continueDraft(ctx, user, existing, messageText, key, now, deps);
     }
 
-    if (firstWord(messageText) === '' || !STARTER_VERBS[firstWord(messageText)]) return { handled: false };
+    const [starter = '', ...requestWords] = messageText.trim().split(/\s+/);
+    if (!STARTER_VERBS[starter.toLowerCase()]) return { handled: false };
+
+    const groupChatId = extra?.groupContext?.isGroup ? extra.groupContext.groupChatId : undefined;
+    // A group without a configured timezone has no local time to resolve against — leave the
+    // message to the existing path rather than guessing with the author's personal zone.
+    const timezone = groupChatId !== undefined ? deps.groupChats.getTimezone(groupChatId) : user.timezone;
+    if (!timezone) return { handled: false };
 
     if (reconciliation.blocked) {
-      // Unresolved durable effects remain from a prior crash (invitations/Google push/receipt
-      // not yet all confirmed) — never silently discard that evidence by CAS-overwriting with a
-      // brand-new draft; the previous event was already created and stays exactly as it is.
+      // Another turn is still running the previous event's follow-up effects right now — never
+      // CAS-overwrite that record with a brand-new draft.
       await ctx.send(
         ctx.lang === 'ru'
-          ? 'Предыдущее событие уже создано, но не все действия после этого подтверждены (приглашения, синхронизация, квитанция) — подожди подтверждения перед новым запросом.'
-          : 'The previous event was already created, but some follow-up actions (invitations, calendar sync, receipt) are not yet confirmed — please wait before starting a new request.',
+          ? 'Предыдущее событие ещё сохраняется (приглашения, синхронизация, подтверждение). Повтори запрос через несколько секунд.'
+          : 'The previous event is still being finished (invitations, calendar sync, confirmation). Send this again in a few seconds.',
       );
       return { handled: true };
     }
 
-    const parseResult = parseFullField(messageText, {
+    // The starter verb itself is never part of the event: "создай встречу завтра в 14" → "встречу …".
+    const parseResult = parseFullField(requestWords.join(' '), {
       timezone,
       now,
       actorId: user.telegram_id,
       peopleResolver: deps.peopleResolver,
       placeResolver: deps.placeResolver,
     });
-    const { scope, groupId } = draftScope(extra);
     const draft = applyParseResultToDraft(
-      emptyDraft(scope, groupId),
+      groupChatId !== undefined ? emptyDraft('group', groupChatId) : emptyDraft('personal'),
       parseResult.patch,
       user.default_event_duration_minutes ?? 60,
     );
-    const shell = shellFor(user, key, timezone, messageText, now.getTime());
-    // A brand-new starter turn CAS-overwrites whatever row (if any) is currently there — a
-    // legitimately abandoned/handed-off/stuck-executing draft must not permanently block a new
-    // request, but the overwrite itself is still race-checked against the row's CURRENT
-    // revision, never a blind unconditional upsert.
+    // A brand-new starter turn replaces whatever row (if any) is currently there — an
+    // abandoned/handed-off/dead-end `executing` draft must not permanently block a new request,
+    // but the replacement is still race-checked against the row's CURRENT revision, never a
+    // blind unconditional upsert.
     await advance(
       ctx,
       user,
-      timezone,
       key,
-      shell,
+      shellFor(user, key, timezone, messageText, now.getTime()),
       draft,
       parseResult.selectedDate,
-      toPendingConfirmations(parseResult.fuzzyPeople, parseResult.unresolvedPeopleNames),
-      parseResult.negated,
+      {
+        pendingConfirmations: toPendingConfirmations(parseResult.fuzzyPeople, parseResult.unresolvedPeopleNames),
+        negated: parseResult.negated,
+        ambiguousTime: ambiguousTimeOf(parseResult.timeResolution),
+      },
       existing ? existing.revision : null,
       deps,
     );
