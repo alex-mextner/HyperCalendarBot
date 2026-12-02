@@ -59,16 +59,34 @@ const OutcomeSchema = z.object({
 });
 const OutcomesCodec = jsonCodec(z.array(OutcomeSchema));
 
+/** Process basics only: provider keys, quotas and DATABASE_PATH never reach the child. */
+const CHILD_ENV_PASSTHROUGH = ['PATH', 'HOME', 'TMPDIR', 'TZ', 'LANG'] as const;
+
+/**
+ * The child's whole environment. Spawned with `--no-env-file`, it cannot load `.env` either, so the
+ * bot config never loads there: an AI fallback inside a tool (e.g. an unknown city in
+ * get_timezone_info) fails before it can reserve provider quota or open a file next to a database.
+ */
+export function simulationChildEnv(
+  parent: { readonly [key: string]: string | undefined },
+  hostNow: string | undefined,
+): { [key: string]: string } {
+  const env: { [key: string]: string } = { INTENT_SIMULATION_CHILD: '1' };
+  for (const name of CHILD_ENV_PASSTHROUGH) {
+    const value = parent[name];
+    if (value !== undefined) env[name] = value;
+  }
+  if (hostNow) env.INTENT_SIM_HOST_NOW = hostNow;
+  return env;
+}
+
 export async function runSimulationChild(
   input: { rules: readonly CanonicalSeed[]; cases: readonly SimulationCase[] },
   options: { hostNow?: string; timeoutMs: number },
 ): Promise<SimulationOutcome[]> {
-  const env: { [key: string]: string | undefined } = { ...process.env, INTENT_SIMULATION_CHILD: '1' };
-  if (options.hostNow) env.INTENT_SIM_HOST_NOW = options.hostNow;
-  else delete env.INTENT_SIM_HOST_NOW;
-  const child = Bun.spawn([process.execPath, '--preload', PRELOAD, ENTRY], {
+  const child = Bun.spawn([process.execPath, '--no-env-file', '--preload', PRELOAD, ENTRY], {
     cwd: ROOT,
-    env,
+    env: simulationChildEnv(process.env, options.hostNow),
     stdin: new TextEncoder().encode(JSON.stringify(input)),
     stdout: 'pipe',
     stderr: 'pipe',

@@ -10,12 +10,23 @@ import { jsonCodec } from '../../../utils/json-codec.ts';
 import { RevisionBodyCodec } from '../revision-body.ts';
 import { seedIntents } from '../seed-catalog.ts';
 import type { CanonicalSeed } from '../seed-replacement.ts';
-import { BUCKETS, type Bucket, type CaseLabel, type CoverageCase, LABEL_CLASSES } from './coverage.ts';
+import {
+  BUCKETS,
+  type Bucket,
+  type CaseLabel,
+  type CoverageCase,
+  isKnownLabelTool,
+  LABEL_CLASSES,
+} from './coverage.ts';
 
+/** A label naming a tool the bot does not have would silently never match: refuse it on load. */
+const ExpectedToolsSchema = z.array(
+  z.string().refine(isKnownLabelTool, { error: (issue) => `Unknown tool in label: ${String(issue.input)}` }),
+);
 const LabelSchema = z.object({
   class: z.enum(LABEL_CLASSES),
   family: z.string(),
-  expectedTools: z.array(z.string()),
+  expectedTools: ExpectedToolsSchema,
   idealResponse: z.string().nullable(),
 });
 const EventSchema = z.object({ title: z.string(), start: z.string(), end: z.string().optional() });
@@ -63,7 +74,7 @@ const LabelBatchCodec = jsonCodec(
         caseId: z.string(),
         class: z.enum(LABEL_CLASSES),
         family: z.string(),
-        expectedTools: z.array(z.string()),
+        expectedTools: ExpectedToolsSchema,
         idealResponse: z.string().nullable().optional(),
       }),
     ),

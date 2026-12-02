@@ -2,6 +2,7 @@
 // external effects are answered by the simulator instead of their handlers.
 import { expect, test } from 'bun:test';
 import { resolve } from 'node:path';
+import { simulationChildEnv } from '../../../../src/services/intent/simulation/child.ts';
 import { sandboxDecision } from '../../../../src/services/intent/simulation/sandbox.ts';
 
 const SANDBOX = resolve(import.meta.dir, '../../../../src/services/intent/simulation/sandbox.ts');
@@ -43,4 +44,22 @@ test('tools that reach other people or services are blocked, image rendering is 
     expect(sandboxDecision(tool)).toBe('run');
   for (const tool of ['connect_telegram_status', 'get_google_calendar_status', 'list_google_calendars'])
     expect(sandboxDecision(tool)).toBe('run');
+});
+
+test('the simulator child gets no provider keys, quota limits or database path from the parent', () => {
+  const parent = {
+    PATH: '/usr/bin',
+    HOME: '/home/sim',
+    DATABASE_PATH: '/srv/bot/calendar.db',
+    GEMINI_API_KEY: 'synthetic-key',
+    GEMINI_RATE_LIMITS: 'synthetic-limits',
+    BOT_TOKEN: 'synthetic-token',
+    INTENT_SIM_HOST_NOW: '2020-01-01T00:00:00Z',
+  };
+  expect(simulationChildEnv(parent, undefined)).toEqual({
+    INTENT_SIMULATION_CHILD: '1',
+    PATH: '/usr/bin',
+    HOME: '/home/sim',
+  });
+  expect(simulationChildEnv(parent, '2026-09-01T10:00:00Z').INTENT_SIM_HOST_NOW).toBe('2026-09-01T10:00:00Z');
 });
