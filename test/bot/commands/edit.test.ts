@@ -1,6 +1,6 @@
 import { describe, expect, mock, test } from 'bun:test';
 import { handleEdit } from '../../../src/bot/commands/edit.ts';
-import { EVENT_PICKER_PAGE_SIZE } from '../../../src/bot/keyboards.ts';
+import { EVENT_PICKER_MAX_ITEMS, EVENT_PICKER_PAGE_SIZE } from '../../../src/bot/keyboards.ts';
 import type { CalendarEvent } from '../../../src/database/types.ts';
 
 const user = { telegram_id: 100, language: 'en' as const, timezone: 'UTC' };
@@ -170,7 +170,7 @@ describe('handleEdit group context', () => {
       }),
     };
     await handleEdit(ctx as never, eventService as never, groupRepo as never);
-    expect(eventService.getUpcomingForGroup).toHaveBeenCalledWith(-100, EVENT_PICKER_PAGE_SIZE + 1);
+    expect(eventService.getUpcomingForGroup).toHaveBeenCalledWith(-100, EVENT_PICKER_MAX_ITEMS + 1);
     expect(eventService.getUpcoming).not.toHaveBeenCalled();
     const kb = JSON.stringify(sentOpts.reply_markup ?? '');
     expect(kb).toContain('5');

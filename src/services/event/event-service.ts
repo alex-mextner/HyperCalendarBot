@@ -302,8 +302,8 @@ export class EventService {
     return this.computeFreeSlots(candidates, dayStart, dayEnd, timezone);
   }
 
-  searchEvents(userId: number, query: string): CalendarEvent[] {
-    return this.eventRepo.search(userId, query);
+  searchEvents(userId: number, query: string, limit?: number): CalendarEvent[] {
+    return this.eventRepo.search(userId, query, limit);
   }
 
   getUpcoming(userId: number, limit = 10): CalendarEvent[] {
@@ -437,8 +437,8 @@ export class EventService {
     return this.eventRepo.removeFromGroup(eventId, groupId);
   }
 
-  searchEventsForGroup(groupId: number, query: string): CalendarEvent[] {
-    return this.eventRepo.searchForGroup(groupId, query);
+  searchEventsForGroup(groupId: number, query: string, limit?: number): CalendarEvent[] {
+    return this.eventRepo.searchForGroup(groupId, query, limit);
   }
 
   getUpcomingForGroup(groupId: number, limit = 10): EventOccurrence[] {

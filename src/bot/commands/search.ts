@@ -8,7 +8,7 @@ import { enrichAgendaEvents } from '../../services/event/agenda-enrichment.ts';
 import type { EventService } from '../../services/event/event-service.ts';
 import { formatEventListItem } from '../../services/event/formatters.ts';
 import { getGroupId, isGroup } from '../group-context.ts';
-import { EVENT_PICKER_PAGE_SIZE, eventPickerKeyboard } from '../keyboards.ts';
+import { EVENT_PICKER_MAX_ITEMS, EVENT_PICKER_PAGE_SIZE, eventPickerKeyboard } from '../keyboards.ts';
 import type { BotCommandContext } from '../types.ts';
 import { sendAgendaText } from './agenda-text.ts';
 
@@ -17,7 +17,8 @@ const CALLBACK_DATA_MAX_BYTES = 64;
 
 /**
  * Search the group's events (in a group chat) or the user's own, enriched for display.
- * Shared by /search and its page callbacks so every page shows the same list.
+ * Shared by /search and its page callbacks so every page slices the same list: every reachable
+ * page plus one sentinel row, which tells the count text that there are more than it can show.
  */
 export function findSearchResults(
   eventService: EventService,
@@ -26,14 +27,15 @@ export function findSearchResults(
   query: string,
 ): CalendarEvent[] {
   const language = user.language as 'en' | 'ru';
+  const limit = EVENT_PICKER_MAX_ITEMS + 1;
   return groupId !== null
     ? enrichAgendaEvents(
-        eventService.searchEventsForGroup(groupId, query),
+        eventService.searchEventsForGroup(groupId, query, limit),
         { userId: user.telegram_id, language, groupId },
         eventService.agendaRepository,
       )
     : enrichAgendaEvents(
-        eventService.searchEvents(user.telegram_id, query),
+        eventService.searchEvents(user.telegram_id, query, limit),
         { userId: user.telegram_id, language },
         eventService.agendaRepository,
       );
@@ -56,7 +58,8 @@ export function buildSearchResultsView(
   const start = page * EVENT_PICKER_PAGE_SIZE;
   const pageItems = results.slice(start, start + EVENT_PICKER_PAGE_SIZE);
   const lines = pageItems.map((e, i) => formatEventListItem(e, timezone, start + i, lang));
-  const text = `🔍 ${lang === 'ru' ? `Найдено ${results.length}:` : `Found ${results.length}:`}\n\n${lines.join('\n')}`;
+  const found = results.length > EVENT_PICKER_MAX_ITEMS ? `${EVENT_PICKER_MAX_ITEMS}+` : String(results.length);
+  const text = `🔍 ${lang === 'ru' ? `Найдено ${found}:` : `Found ${found}:`}\n\n${lines.join('\n')}`;
 
   const onPage = (p: number) => `${CB.EVENT_VIEW}:page:${p}:${query}`;
   const withinCallbackBudget = new TextEncoder().encode(onPage(page + 1)).length <= CALLBACK_DATA_MAX_BYTES;

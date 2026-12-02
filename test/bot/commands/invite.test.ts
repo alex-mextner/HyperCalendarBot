@@ -1,7 +1,7 @@
 // test/bot/commands/invite.test.ts
 import { describe, expect, mock, test } from 'bun:test';
 import { handleInvite } from '../../../src/bot/commands/invite.ts';
-import { EVENT_PICKER_PAGE_SIZE } from '../../../src/bot/keyboards.ts';
+import { EVENT_PICKER_MAX_ITEMS, EVENT_PICKER_PAGE_SIZE } from '../../../src/bot/keyboards.ts';
 
 const makeEvent = (id: number) => ({
   id,
@@ -141,7 +141,7 @@ describe('handleInvite', () => {
       sendMessage: mock(() => Promise.resolve({ message_id: 1 })),
     };
     await handleInvite(ctx as never, deps as never);
-    expect(getUpcomingForGroup).toHaveBeenCalledWith(-100, EVENT_PICKER_PAGE_SIZE + 1);
+    expect(getUpcomingForGroup).toHaveBeenCalledWith(-100, EVENT_PICKER_MAX_ITEMS + 1);
     expect(getUpcoming).not.toHaveBeenCalled();
     expect(ctx.send).toHaveBeenCalledWith(
       expect.stringContaining('Выберите событие'),

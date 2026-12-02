@@ -1,6 +1,7 @@
 import { Database } from 'bun:sqlite';
 import { describe, expect, mock, test } from 'bun:test';
 import { Scene } from '@gramio/scenes';
+import { handleDelete } from '../../../src/bot/commands/delete.ts';
 import {
   type CallbackHandlerOpts,
   createCallbackHandler,
@@ -12,6 +13,7 @@ import {
   parseAiBtnPayload,
   type SecretaryDeps,
 } from '../../../src/bot/handlers/callback.handler.ts';
+import { EVENT_PICKER_MAX_ITEMS } from '../../../src/bot/keyboards.ts';
 import type { BotCallbackContext } from '../../../src/bot/types.ts';
 import { migrations } from '../../../src/database/migrations.ts';
 import { EventRepository } from '../../../src/database/repositories/event.repository.ts';
@@ -25,6 +27,7 @@ import { NotificationPreferencesService } from '../../../src/services/notificati
 interface MockCallbackCtxOverrides {
   from?: { id: number };
   data?: undefined;
+  chat?: { id: number; type: string };
 }
 
 function makeCtx(data: string, overrides: MockCallbackCtxOverrides = {}) {
@@ -335,7 +338,7 @@ describe('event picker pagination callbacks', () => {
 
     await handler(ctx as never);
 
-    expect(searchEvents).toHaveBeenCalledWith(100, 'meeting');
+    expect(searchEvents).toHaveBeenCalledWith(100, 'meeting', EVENT_PICKER_MAX_ITEMS + 1);
     const args = ctx.editText.mock.calls[0] as unknown[];
     const text = args[0] as string;
     const options = args[1] as { reply_markup?: unknown; parse_mode?: string };
@@ -362,6 +365,68 @@ describe('event picker pagination callbacks', () => {
       expect(ctx.editText).not.toHaveBeenCalled();
     });
   }
+
+  // Review of #207: the group SQL limit counts rows before recurring templates expand, so a page
+  // fetched with a page-dependent limit dropped a one-off event that sorts after many old templates.
+  test('group delete picker: a one-off after 11 older weekly templates is on page 0, pages do not overlap', async () => {
+    const db = new Database(':memory:');
+    runMigrations(db, migrations);
+    const eventRepo = new EventRepository(db);
+    const eventService = new EventService({ eventRepo });
+    const groupId = -500;
+    const day = 86_400_000;
+    const now = Date.now();
+    for (let i = 0; i < 11; i++) {
+      eventRepo.create({
+        user_id: 100,
+        title: `Weekly ${i}`,
+        // first occurrence 4 weeks ago; the next one is 2 days (+i minutes) from now
+        start_at: new Date(now - 28 * day + 2 * day + i * 60_000).toISOString(),
+        timezone: 'UTC',
+        recurrence_rule: 'RRULE:FREQ=WEEKLY',
+        owner_type: 'group',
+        group_id: groupId,
+        created_by: 100,
+      });
+    }
+    const oneOff = eventRepo.create({
+      user_id: 100,
+      title: 'Tomorrow',
+      start_at: new Date(now + day).toISOString(),
+      timezone: 'UTC',
+      owner_type: 'group',
+      group_id: groupId,
+      created_by: 100,
+    });
+    const groupChat = { id: groupId, type: 'supergroup' };
+    const groupRepo = { getTimezone: () => 'UTC' };
+    // Event titles of a serialized keyboard's event buttons ("<n>. <HH:MM> <title>")
+    const titles = (markup: unknown) =>
+      [...JSON.stringify(markup).matchAll(/"text":"\d+\. \S+ ([^"]*)","callback_data":"ed:\d+"/g)].map(
+        ([, title]) => title,
+      );
+
+    const send = mock((_text: string, _options: { reply_markup: unknown }) => Promise.resolve());
+    await handleDelete(
+      { dbUser: { telegram_id: 100, language: 'en', timezone: 'UTC' }, chat: groupChat, send } as never,
+      eventService,
+      groupRepo as never,
+    );
+    const page0 = titles(send.mock.calls[0]?.[1].reply_markup);
+
+    const handler = createCallbackHandler(eventService, {} as never, {} as never, {} as never, {
+      groupRepo: groupRepo as never,
+    });
+    const ctx = makeCtx('ed:page:1', { chat: groupChat });
+    await handler(ctx as never);
+    const editArgs = ctx.editText.mock.calls[0] as unknown[];
+    const page1 = titles(editArgs[1]);
+
+    // Page 0: the one-off, then the first nine templates' next occurrences
+    expect(page0).toEqual([oneOff.title, ...Array.from({ length: 9 }, (_, i) => `Weekly ${i}`)]);
+    // Page 1 continues where page 0 stopped: the last two templates, then the next week's round
+    expect(page1).toEqual(['Weekly 9', 'Weekly 10', ...Array.from({ length: 8 }, (_, i) => `Weekly ${i}`)]);
+  });
 });
 
 // ── editProposal:accept|reject end-to-end callback wiring ─────────

@@ -1,6 +1,6 @@
 import { describe, expect, mock, test } from 'bun:test';
 import { buildSearchResultsView } from '../../../src/bot/commands/search.ts';
-import { EVENT_PICKER_PAGE_SIZE } from '../../../src/bot/keyboards.ts';
+import { EVENT_PICKER_MAX_ITEMS, EVENT_PICKER_PAGE_SIZE } from '../../../src/bot/keyboards.ts';
 import type { CalendarEvent } from '../../../src/database/types.ts';
 
 const user = { telegram_id: 100, language: 'en' as const, timezone: 'UTC' };
@@ -65,7 +65,7 @@ describe('handleSearch', () => {
 
     await handleSearch(ctx as never, svc as never);
 
-    expect(svc.searchEvents).toHaveBeenCalledWith(100, 'nonexistent');
+    expect(svc.searchEvents).toHaveBeenCalledWith(100, 'nonexistent', EVENT_PICKER_MAX_ITEMS + 1);
     const msg = (ctx.send.mock.calls[0] as unknown[])[0] as string;
     expect(msg).toContain('No events found');
   });
@@ -117,7 +117,7 @@ describe('handleSearch', () => {
 
     await handleSearch(ctx as never, svc as never);
 
-    expect(svc.searchEvents).toHaveBeenCalledWith(100, 'meeting');
+    expect(svc.searchEvents).toHaveBeenCalledWith(100, 'meeting', EVENT_PICKER_MAX_ITEMS + 1);
   });
 
   test('in group calls searchEventsForGroup and not searchEvents', async () => {
@@ -133,7 +133,7 @@ describe('handleSearch', () => {
 
     await handleSearch(ctx as never, svc as never);
 
-    expect(svc.searchEventsForGroup).toHaveBeenCalledWith(-100, 'встреча');
+    expect(svc.searchEventsForGroup).toHaveBeenCalledWith(-100, 'встреча', EVENT_PICKER_MAX_ITEMS + 1);
     expect(svc.searchEvents).not.toHaveBeenCalled();
   });
 
@@ -216,6 +216,12 @@ describe('buildSearchResultsView', () => {
     expect(numbers).toEqual(['11', '12', '13', '14', '15']);
     const eventButtons = kbButtons(keyboard).filter((b) => /^\d+\. /.test(b.text));
     expect(eventButtons.map((b) => b.text.split('.')[0])).toEqual(['11', '12', '13', '14', '15']);
+  });
+
+  test('counts every reachable result, and says "500+" when the sentinel row shows there are more', () => {
+    expect(buildSearchResultsView(events(35) as never, 2, 'UTC', 'en', 'm').text).toStartWith('🔍 Found 35:');
+    const capped = buildSearchResultsView(events(EVENT_PICKER_MAX_ITEMS + 1) as never, 0, 'UTC', 'en', 'm');
+    expect(capped.text).toStartWith(`🔍 Found ${EVENT_PICKER_MAX_ITEMS}+:`);
   });
 
   test('no pagination row when results fit on one page', () => {

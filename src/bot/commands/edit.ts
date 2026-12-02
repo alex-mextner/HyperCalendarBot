@@ -8,7 +8,13 @@ import type { EventService } from '../../services/event/event-service.ts';
 import { formatEventDetail } from '../../services/event/formatters.ts';
 import { cmdLogger } from '../../utils/logger.ts';
 import { getGroupId, isGroup } from '../group-context.ts';
-import { EVENT_PICKER_PAGE_SIZE, editFieldKeyboard, eventPickerKeyboard, recurringEditKeyboard } from '../keyboards.ts';
+import {
+  EVENT_PICKER_MAX_ITEMS,
+  EVENT_PICKER_PAGE_SIZE,
+  editFieldKeyboard,
+  eventPickerKeyboard,
+  recurringEditKeyboard,
+} from '../keyboards.ts';
 import type { BotCallbackContext, BotCommandContext } from '../types.ts';
 
 export async function handleEdit(
@@ -30,7 +36,7 @@ export async function handleEdit(
       );
       return;
     }
-    const occurrences = eventService.getUpcomingForGroup(groupId, EVENT_PICKER_PAGE_SIZE + 1);
+    const occurrences = eventService.getUpcomingForGroup(groupId, EVENT_PICKER_MAX_ITEMS + 1);
     if (occurrences.length === 0) {
       await ctx.send(t(lang).no_events);
       return;

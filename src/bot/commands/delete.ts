@@ -7,6 +7,7 @@ import type { EventService } from '../../services/event/event-service.ts';
 import { getGroupId, isGroup } from '../group-context.ts';
 import {
   deleteConfirmKeyboard,
+  EVENT_PICKER_MAX_ITEMS,
   EVENT_PICKER_PAGE_SIZE,
   eventPickerKeyboard,
   recurrenceScopeKeyboard,
@@ -32,7 +33,7 @@ export async function handleDelete(
       );
       return;
     }
-    const occurrences = eventService.getUpcomingForGroup(groupId, EVENT_PICKER_PAGE_SIZE + 1);
+    const occurrences = eventService.getUpcomingForGroup(groupId, EVENT_PICKER_MAX_ITEMS + 1);
     if (occurrences.length === 0) {
       await ctx.send(t(lang).no_events);
       return;

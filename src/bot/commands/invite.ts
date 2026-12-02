@@ -8,7 +8,7 @@ import type { EventService } from '../../services/event/event-service.ts';
 import type { DeepLinkService } from '../../services/sharing/deep-link-service.ts';
 import type { InvitationService } from '../../services/sharing/invitation-service.ts';
 import { getGroupId, isGroup } from '../group-context.ts';
-import { EVENT_PICKER_PAGE_SIZE, eventPickerKeyboard } from '../keyboards.ts';
+import { EVENT_PICKER_MAX_ITEMS, EVENT_PICKER_PAGE_SIZE, eventPickerKeyboard } from '../keyboards.ts';
 import type { BotCommandContext } from '../types.ts';
 
 type SendMessageFn = (
@@ -40,7 +40,7 @@ export async function handleInvite(ctx: BotCommandContext, deps: InviteDeps): Pr
     const groupId = getGroupId(ctx);
     if (groupId === null) return;
     const timezone = groupRepo?.getTimezone(groupId) ?? 'UTC';
-    const occurrences = eventService.getUpcomingForGroup(groupId, EVENT_PICKER_PAGE_SIZE + 1);
+    const occurrences = eventService.getUpcomingForGroup(groupId, EVENT_PICKER_MAX_ITEMS + 1);
     if (occurrences.length === 0) {
       await ctx.send(lang === 'ru' ? '📭 Нет событий в группе' : '📭 No group events');
       return;

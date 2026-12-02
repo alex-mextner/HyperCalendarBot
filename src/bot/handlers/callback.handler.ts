@@ -89,6 +89,7 @@ import { buildSearchResultsView, findSearchResults } from '../commands/search.ts
 import { handleSettingsCallback, pendingGroupTzInput } from '../commands/settings.ts';
 import { getGroupId, isGroup } from '../group-context.ts';
 import {
+  EVENT_PICKER_MAX_ITEMS,
   EVENT_PICKER_PAGE_SIZE,
   editFieldKeyboard,
   eventActionsKeyboard,
@@ -212,12 +213,14 @@ export interface CallbackHandlerOpts {
 }
 
 /**
- * Answer a `page:N` callback of an event picker (delete/edit/invite): fetch
- * one page, over-fetching by one item beyond the page size to detect whether
- * a further page exists, and re-render the picker keyboard for that page.
- * Personal and group event sources are paginated identically: fetch enough
- * items to cover every page up to and including this one, then slice off the
- * pages before it. A malformed or out-of-range page is ignored.
+ * Answer a `page:N` callback of an event picker (delete/edit/invite) and
+ * re-render the picker keyboard for that page, one item beyond the page
+ * telling whether a further page exists. Personal events come from a SQL
+ * query ordered by start, so fetching through this page is a stable prefix.
+ * Group occurrences are not: their SQL limit applies to rows before recurring
+ * templates expand, so every group page (and the command's first page) slices
+ * the same EVENT_PICKER_MAX_ITEMS + 1 list. A malformed or out-of-range page
+ * is ignored.
  */
 async function renderEventPickerPage(
   ctx: BotCallbackContext,
@@ -233,16 +236,15 @@ async function renderEventPickerPage(
   if (page === null) return;
   const lang = (user.language ?? 'en') as 'en' | 'ru';
   const groupId = getGroupId(ctx);
-  const fetchLimit = (page + 1) * EVENT_PICKER_PAGE_SIZE + 1;
   const pageOffset = page * EVENT_PICKER_PAGE_SIZE;
 
   const overfetched =
     groupId !== null
       ? eventService
-          .getUpcomingForGroup(groupId, fetchLimit)
+          .getUpcomingForGroup(groupId, EVENT_PICKER_MAX_ITEMS + 1)
           .slice(pageOffset)
           .map((o) => ({ ...o.event, start_at: o.occurrence_start }))
-      : eventService.getUpcoming(user.telegram_id, fetchLimit).slice(pageOffset);
+      : eventService.getUpcoming(user.telegram_id, pageOffset + EVENT_PICKER_PAGE_SIZE + 1).slice(pageOffset);
   const timezone = groupId !== null ? (groupRepo?.getTimezone(groupId) ?? 'UTC') : user.timezone;
 
   const hasMore = overfetched.length > EVENT_PICKER_PAGE_SIZE;

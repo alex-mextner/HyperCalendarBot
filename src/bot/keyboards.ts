@@ -119,6 +119,12 @@ export function deleteConfirmKeyboard(eventId: number, lang: 'en' | 'ru'): Inlin
 export const EVENT_PICKER_PAGE_SIZE = 10;
 /** Last reachable picker page: bounds the over-fetch a forged page callback can trigger. */
 export const EVENT_PICKER_MAX_PAGE = 49;
+/**
+ * Events reachable across all picker pages. Lists that cannot be fetched page by page as a stable
+ * prefix (group occurrences, whose SQL limit applies before recurring expansion, and search) are
+ * fetched with this bound + 1 for every page, so all pages slice the same list.
+ */
+export const EVENT_PICKER_MAX_ITEMS = (EVENT_PICKER_MAX_PAGE + 1) * EVENT_PICKER_PAGE_SIZE;
 
 /** Parse the `N` of a `page:N` picker callback; null for anything but an in-range integer. */
 export function parseEventPickerPage(raw: string): number | null {
