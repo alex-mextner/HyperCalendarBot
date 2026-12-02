@@ -882,7 +882,16 @@ async function runSlot(
   try {
     return await streamRetryingBodilessRejection(slot, model, opts, cbs, onAttempt);
   } catch (error) {
-    if (!isModelNotFoundError(error) || !REDISCOVERS_DEAD_MODEL[slot.provider]) throw error;
+    if (!isModelNotFoundError(error)) throw error;
+    if (!REDISCOVERS_DEAD_MODEL[slot.provider]) {
+      logOnce(`dead-model-no-rediscovery:${slot.provider}:${model}`, () =>
+        aiLogger.warn(
+          { provider: slot.provider, configuredModel: model },
+          'Configured model is gone — skipping this provider; set a probed model in its *_MODEL env var',
+        ),
+      );
+      throw error;
+    }
 
     const replacement = await resolveModelOverride({
       provider: slot.provider,
