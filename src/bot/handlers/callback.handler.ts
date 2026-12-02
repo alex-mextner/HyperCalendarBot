@@ -23,7 +23,11 @@ import type { CallSettingsRepository } from '../../database/repositories/call-se
 import type { ChatHistoryRepository } from '../../database/repositories/chat-history.repository.ts';
 import type { ContactRepository } from '../../database/repositories/contact.repository.ts';
 import type { EditProposalRepository } from '../../database/repositories/edit-proposal.repository.ts';
-import type { EventRepository } from '../../database/repositories/event.repository.ts';
+import {
+  CLEARED_LOCATION,
+  type EventRepository,
+  UNRESOLVED_PLACE,
+} from '../../database/repositories/event.repository.ts';
 import type { EventReminderRepository } from '../../database/repositories/event-reminder.repository.ts';
 import type { FeedbackRepository } from '../../database/repositories/feedback.repository.ts';
 import type { GoogleCalendarRepository } from '../../database/repositories/google-calendar.repository.ts';
@@ -92,6 +96,9 @@ import type { BotCallbackContext } from '../types.ts';
 import { type AgentContinuationDeps, continueWithAgent } from './agent-continuation.ts';
 import { handleNotifyCallback } from './notify-callback.ts';
 import { handleSnoozeCallback } from './snooze-callback.ts';
+
+/** The changes map handleProposeEdit stores on a manual edit proposal. */
+const proposedChangesCodec = jsonCodec(z.record(z.string(), z.string().nullable()));
 
 type HandlerFn = (
   ctx: BotCallbackContext,
@@ -1122,7 +1129,19 @@ export function createCallbackHandler(
           }
         }
       } else {
-        updateData = JSON.parse(proposal.changes) as UpdateEventData;
+        const stored = proposedChangesCodec.safeParse(proposal.changes);
+        if (!stored.success) {
+          cmdLogger.error({ err: stored.error, proposalId }, 'Edit proposal changes are unreadable; not applied');
+          await ctx.answer({ text: t(lang).something_wrong });
+          return;
+        }
+        // A confirmed place comes only from the creator's tap or pin, never from the proposer's word,
+        // whenever the row was written (#733); a changed text is asked about below
+        const changes = Object.fromEntries(
+          Object.entries(stored.data).filter(([field]) => !Object.hasOwn(UNRESOLVED_PLACE, field)),
+        );
+        // Removing the location also drops a place a pin set on an event without typed text
+        updateData = changes.location === null ? { ...changes, ...CLEARED_LOCATION } : changes;
       }
 
       editProposalDeps.editProposalRepo.updateStatus(proposalId, 'accepted');
@@ -1131,6 +1150,15 @@ export function createCallbackHandler(
         skipProposalExpiry: true,
         excludeUserIds: [proposal.proposer_id],
       });
+      if (updated && eventForTitle && locationVerification) {
+        // Before the question: a place the owner confirms from it re-renders the cards again
+        await locationVerification.refreshInvitationCards(eventForTitle, updated);
+        if (updated.location && updated.location !== eventForTitle.location) {
+          locationVerification
+            .verifyEventLocation(updated, user)
+            .catch((err) => cmdLogger.error({ err, eventId: updated.id }, 'Background location verification failed'));
+        }
+      }
       await ctx.answer();
       await ctx.editText(
         updated
