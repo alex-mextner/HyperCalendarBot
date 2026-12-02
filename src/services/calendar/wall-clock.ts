@@ -128,15 +128,22 @@ export function resolveWallInstant(
  * minimal storage shape an all-day event needs to survive julianday() range queries AND naive
  * date-prefix extraction (Google's `start.date`/`end.date`, `free-slots.ts`'s `allDaySpan`)
  * without a second schema or a UTC-midnight approximation that silently shifts in negative zones.
- * `null` when that midnight was skipped entirely by a clock change (e.g. Pacific/Apia's
- * 2011-12-30, erased outright when the International Date Line moved) — reject rather than
- * silently normalize onto a neighboring day. A repeated (fall-back) midnight resolves to its
- * earliest instant: the day boundary itself, not a chosen wall-clock time, has no ambiguity to ask
- * the user about.
+ * A midnight skipped by a spring-forward clock change (Cairo, Beirut, Santiago, Havana move
+ * their clocks at 00:00) resolves to the day's first existing instant — the transition itself,
+ * e.g. "2027-04-30T01:00:00.000+03:00" — whose date prefix is still that day. `null` only when the
+ * whole day was erased (e.g. Pacific/Apia's 2011-12-30, removed when the International Date Line
+ * moved): reject rather than silently normalize onto a neighboring day. A repeated (fall-back)
+ * midnight resolves to its earliest instant: the day boundary itself, not a chosen wall-clock
+ * time, has no ambiguity to ask the user about.
  */
 export function localMidnightInstant(day: CalendarDay, timezone: string): string | null {
   const resolution = resolveWallInstant(day, 0, 0, timezone);
-  if (resolution.kind === 'gap') return null;
-  const ms = resolution.kind === 'unique' ? resolution.ms : resolution.instants[0].ms;
-  return new TZDate(ms, timezone).toISOString();
+  if (resolution.kind !== 'gap') {
+    const ms = resolution.kind === 'unique' ? resolution.ms : resolution.instants[0].ms;
+    return new TZDate(ms, timezone).toISOString();
+  }
+  // Wall midnight read with the offset in force before the jump is the instant the clock jumped.
+  const wall = Date.UTC(day.y, day.m - 1, day.d);
+  const transition = new TZDate(wall - offsetMinutesAt(wall - 86_400_000, timezone) * 60_000, timezone).toISOString();
+  return transition.startsWith(isoDay(day)) ? transition : null;
 }

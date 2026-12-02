@@ -302,5 +302,67 @@ describe('expandRecurrence', () => {
         '2027-03-30T00:00:00.000+02:00',
       ]);
     });
+
+    test('a monthly all-day series on the 1st in a positive-offset zone recurs every month on the 1st', () => {
+      // Stored instant is 2027-01-31T23:00Z; the rule must be seeded with the LOCAL day.
+      const template = makeTemplate({
+        start_at: '2027-02-01T00:00:00.000+01:00',
+        end_at: '2027-02-02T00:00:00.000+01:00',
+        all_day: 1,
+        timezone: 'Europe/Belgrade',
+        recurrence_rule: 'FREQ=MONTHLY',
+      });
+      const occs = expandRecurrence(template, [], '2027-01-15T00:00:00Z', '2027-07-15T00:00:00Z');
+      expect(occs.map((o) => o.occurrence_start)).toEqual([
+        '2027-02-01T00:00:00.000+01:00',
+        '2027-03-01T00:00:00.000+01:00',
+        '2027-04-01T00:00:00.000+02:00',
+        '2027-05-01T00:00:00.000+02:00',
+        '2027-06-01T00:00:00.000+02:00',
+        '2027-07-01T00:00:00.000+02:00',
+      ]);
+    });
+
+    test('a daily all-day series keeps the day whose midnight is skipped by spring-forward (Cairo)', () => {
+      const template = makeTemplate({
+        start_at: '2027-04-28T00:00:00.000+02:00',
+        end_at: '2027-04-29T00:00:00.000+02:00',
+        all_day: 1,
+        timezone: 'Africa/Cairo',
+        recurrence_rule: 'FREQ=DAILY',
+      });
+      const occs = expandRecurrence(template, [], '2027-04-28T12:00:00Z', '2027-04-30T12:00:00Z');
+      expect(occs.map((o) => [o.occurrence_start, o.occurrence_end])).toEqual([
+        ['2027-04-29T00:00:00.000+02:00', '2027-04-30T01:00:00.000+03:00'],
+        ['2027-04-30T01:00:00.000+03:00', '2027-05-01T00:00:00.000+03:00'],
+      ]);
+    });
+
+    test('a cancellation made by the previous pure-UTC expansion still matches after a DST change', () => {
+      // AI-created Belgrade Mon 2026-09-28 all-day series; the old expansion produced the Nov 2
+      // occurrence as 2026-11-01T22:00Z (23:00 local Nov 1) and the cancel stored that instant.
+      const template = makeTemplate({
+        id: 1,
+        start_at: '2026-09-27T22:00:00.000Z',
+        all_day: 1,
+        timezone: 'Europe/Belgrade',
+        recurrence_rule: 'FREQ=WEEKLY',
+      });
+      const exceptions = [
+        makeTemplate({
+          id: 2,
+          parent_event_id: 1,
+          original_start_at: '2026-11-01T22:00:00.000Z',
+          start_at: '2026-11-01T22:00:00.000Z',
+          is_cancelled: 1,
+          recurrence_rule: null,
+        }),
+      ];
+      const occs = expandRecurrence(template, exceptions, '2026-10-20T00:00:00Z', '2026-11-12T00:00:00Z');
+      expect(occs.map((o) => o.occurrence_start)).toEqual([
+        '2026-10-26T00:00:00.000+01:00',
+        '2026-11-09T00:00:00.000+01:00',
+      ]);
+    });
   });
 });

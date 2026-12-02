@@ -30,15 +30,32 @@ export function expandRecurrence(
   const rruleLine =
     template.recurrence_rule.split('\n').find((line) => line.startsWith('RRULE:')) ?? template.recurrence_rule;
 
+  const durationMs = template.end_at ? new Date(template.end_at).getTime() - dtstart.getTime() : 0;
+
+  // An all-day template stored as a zone's local midnight (/add's offset-preserving rows, or a
+  // local midnight converted to UTC) rather than a floating UTC midnight recurs on calendar days
+  // in that zone: the rule is seeded with that local calendar day (as a UTC midnight, so the
+  // implied BYMONTHDAY/BYMONTH are the local ones) and every occurrence starts at its own day's
+  // local midnight, so DST never moves it onto a neighbouring day for date-prefix readers
+  // (reminders, free slots, Google sync).
+  const anchoredAllDay = !!template.all_day && !!template.timezone && dtstart.getTime() % DAY_MS !== 0;
+  const anchorOffsetMs = anchoredAllDay ? -new TZDate(dtstart, template.timezone).getTimezoneOffset() * 60_000 : 0;
+  // Seed date: UTC midnight of the template's local calendar day.
+  const ruleStart = anchoredAllDay
+    ? new Date(Math.floor((dtstart.getTime() + anchorOffsetMs) / DAY_MS) * DAY_MS)
+    : dtstart;
+  const spanDays = Math.max(1, Math.round(durationMs / DAY_MS));
+  const adjustDst = !template.all_day && !!template.timezone;
+  const byLocalDate = adjustDst || anchoredAllDay;
+
   // Always expand in pure UTC — rrule's TZID output is system-timezone-dependent
   // (local time leaked into getUTC* accessors). We expand in UTC and adjust each
   // occurrence for DST ourselves using TZDate.
-  const rruleString = `DTSTART:${formatRRuleDate(dtstart)}\n${rruleLine}`;
+  const rruleString = `DTSTART:${formatRRuleDate(ruleStart)}\n${rruleLine}`;
   const rule = rrulestr(rruleString);
 
   // For timed events with a timezone, extract the template's local time
   // so we can reconstruct the correct UTC for each occurrence's DST offset.
-  const adjustDst = !template.all_day && !!template.timezone;
   let localH = 0;
   let localM = 0;
   let localS = 0;
@@ -49,25 +66,16 @@ export function expandRecurrence(
     localS = tz.getSeconds();
   }
 
-  const durationMs = template.end_at ? new Date(template.end_at).getTime() - dtstart.getTime() : 0;
-
-  // An all-day template stored as a zone's local midnight (/add's offset-preserving rows, or a
-  // local midnight converted to UTC) rather than a floating UTC midnight recurs on calendar days
-  // in that zone: every occurrence starts at that day's own local midnight, so DST never moves it
-  // onto a neighbouring day for date-prefix readers (reminders, free slots, Google sync).
-  const anchoredAllDay = !!template.all_day && !!template.timezone && dtstart.getTime() % DAY_MS !== 0;
-  const anchorOffsetMs = anchoredAllDay ? -new TZDate(dtstart, template.timezone).getTimezoneOffset() * 60_000 : 0;
-  const spanDays = Math.max(1, Math.round(durationMs / DAY_MS));
-  const byLocalDate = adjustDst || anchoredAllDay;
-
   // Match exceptions by local calendar date when adjusting for DST — handles both
   // old exceptions (stored with pre-DST UTC) and new ones (stored with post-DST UTC).
   const exceptionMap = new Map<string, CalendarEvent>();
   for (const exc of exceptions) {
     if (exc.original_start_at) {
-      const key = byLocalDate
-        ? toLocalDateKey(exc.original_start_at, template.timezone)
-        : new Date(exc.original_start_at).toISOString();
+      const key = anchoredAllDay
+        ? anchoredAllDayExceptionKey(exc.original_start_at, template.timezone, anchorOffsetMs)
+        : byLocalDate
+          ? toLocalDateKey(exc.original_start_at, template.timezone)
+          : new Date(exc.original_start_at).toISOString();
       exceptionMap.set(key, exc);
     }
   }
@@ -89,10 +97,8 @@ export function expandRecurrence(
     let occStart: string;
     let anchoredEnd: string | null = null;
     if (anchoredAllDay) {
-      // rrule steps the stored instant in UTC; shifting by the template's own offset lands on
-      // UTC midnight of the intended calendar day, whatever offset that day has locally.
-      const local = new Date(date.getTime() + anchorOffsetMs);
-      const day = { y: local.getUTCFullYear(), m: local.getUTCMonth() + 1, d: local.getUTCDate() };
+      // rrule yields UTC midnights of the intended local calendar days.
+      const day = { y: date.getUTCFullYear(), m: date.getUTCMonth() + 1, d: date.getUTCDate() };
       const start = localMidnightInstant(day, template.timezone);
       if (!start) continue; // the zone skipped this whole day (date-line move)
       occStart = start;
@@ -148,6 +154,21 @@ function formatRRuleDate(date: Date): string {
     .toISOString()
     .replace(/[-:]/g, '')
     .replace(/\.\d{3}/, '');
+}
+
+/**
+ * Calendar-day key (YYYY-MM-DD) of an exception of a zone-anchored all-day series. Exceptions
+ * made from local-midnight occurrences key by their local date. Older ones were made from the
+ * previous pure-UTC expansion (template instant + whole days), which drifts an hour off local
+ * midnight after a DST change; shifting those by the template's own offset recovers the
+ * calendar day they stood for, so existing cancellations/edits keep matching.
+ */
+function anchoredAllDayExceptionKey(originalStartAt: string, timezone: string, anchorOffsetMs: number): string {
+  const localKey = toLocalDateKey(originalStartAt, timezone);
+  const [y, m, d] = localKey.split('-').map(Number) as [number, number, number];
+  const dayStart = localMidnightInstant({ y, m, d }, timezone);
+  if (dayStart && Date.parse(dayStart) === storedInstantMs(originalStartAt)) return localKey;
+  return new Date(storedInstantMs(originalStartAt) + anchorOffsetMs).toISOString().slice(0, 10);
 }
 
 /**

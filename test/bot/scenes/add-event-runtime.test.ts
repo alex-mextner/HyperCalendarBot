@@ -575,6 +575,26 @@ test('a spring-forward all-day event spans 23 real hours, never a fixed 86,400,0
   expect(spanMs).not.toBe(86_400_000);
 });
 
+test('all-day events on and before a day whose midnight is skipped by spring-forward are accepted (Cairo)', async () => {
+  // Cairo's clocks jump 00:00 -> 01:00 on 2027-04-30; that day starts at the jump.
+  for (const [date, start, end] of [
+    ['2027-04-29', '2027-04-29T00:00:00.000+02:00', '2027-04-30T01:00:00.000+03:00'],
+    ['2027-04-30', '2027-04-30T01:00:00.000+03:00', '2027-05-01T00:00:00.000+03:00'],
+  ] as const) {
+    const r = makeRuntime('Africa/Cairo', 'en');
+    await r.send(`/add Holiday ${date}`);
+    await r.click('add:allday');
+    await r.click('ar:none');
+    await r.click('ask:5');
+    await r.click('ask:6');
+    await r.click('add:confirm');
+    const event = r.db.events.findById(1, r.userId)!;
+    expect(event.all_day).toBe(1);
+    expect(event.start_at).toBe(start);
+    expect(event.end_at).toBe(end);
+  }
+});
+
 test('a fall-back all-day event spans 25 real hours, never a fixed 86,400,000ms day', async () => {
   // New York's clocks fall back on 2027-11-07 (02:00 -> 01:00): that calendar day is 25 real
   // hours long.
