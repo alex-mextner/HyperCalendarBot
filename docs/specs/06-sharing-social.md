@@ -639,7 +639,7 @@ This is a **BullMQ worker job** — Google Calendar API calls can be slow and sh
 
 ### 10.6 Duplicate invitations
 
-- Check `invitations` table before creating: if PENDING or MAYBE invitation exists for same (event_id, invitee_id), reject with "Invitation already sent"
+- Check `invitations` table before creating: if a PENDING, MAYBE or ACCEPTED invitation exists for same (event_id, invitee_id), create nothing and send nothing. The picker, the invite buttons and `/connect_telegram` reject with "Invitation already sent". The AI `send_invitation` tool instead reports the existing invitation (its id, status and whether the bot delivered it earlier) as a successful no-op, so the agent does not treat it as a failed write; the model may call `resend_invitation` for a pending one only when the user asks to deliver it again.
 - If previous invitation was DECLINED: allow re-invite (new record), up to 2 declines total
 - After 2 declines: "This user has declined twice. They probably don't want to come."
 

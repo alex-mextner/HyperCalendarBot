@@ -65,6 +65,9 @@ export class WriteOutcomes {
       else this.deliveryMissed = true;
     } else if (SILENT_TOOLS.has(operation) && sent) this.reacted = true;
     if (!this.writes.has(operation) || !isMutationTool(operation, input) || result.disposition === 'waiting') return;
+    // A successful call that applied nothing (an invitation that already existed) is neither a
+    // completed write to report nor a failure to guard against.
+    if (result.disposition === 'executed' && result.success && result.mutationState === 'not_applied') return;
     const fields = typeof input === 'object' && input !== null ? input : {};
     const attempt = ++this.attempts;
     const identity = isTargetOperation(operation)

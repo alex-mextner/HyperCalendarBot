@@ -443,18 +443,52 @@ describe('sharing tool handlers', () => {
       expect(sentMessages.some((m) => m.chatId === GROUP_CHAT_ID)).toBe(false);
     });
 
-    test('returns error for duplicate invitation', async () => {
+    // 2026-10-11: a model re-sent an invitation after "Do NOT re-send"; reporting the existing one as a
+    // failed write made the agent guard discard its correct answer.
+    test('reports an existing undelivered invitation as a no-op, not a failed write', async () => {
       const event = eventService.createEvent({
         user_id: USER_ID,
         title: 'Dup Test',
-        start_at: '2026-03-20T18:00:00Z',
+        start_at: futureStartAt(),
         timezone: 'UTC',
       });
       const ctx = makeCtx();
-      handleSendInvitation(ctx, { event_id: event.id, invitee_id: OTHER_USER_ID });
+      await handleSendInvitation(ctx, { event_id: event.id, invitee_id: OTHER_USER_ID });
+      const existing = invitationRepo.findActiveByEventAndInvitee(event.id, OTHER_USER_ID)!;
+
       const result = await handleSendInvitation(ctx, { event_id: event.id, invitee_id: OTHER_USER_ID });
-      expect(result.success).toBe(false);
-      expect(result.error).toBe('Invitation already sent');
+
+      expect(result).toMatchObject({ success: true, mutationState: 'not_applied' });
+      expect(result.error).toBeUndefined();
+      expect(result.effect).toBeUndefined();
+      expect(result.output).toBe(
+        `Invitation #${existing.id} already exists (status: pending); no new invitation was created and nothing was sent now. The bot did not deliver it itself.`,
+      );
+      expect(result.agentHint).toContain('Do not say it was sent or delivered again');
+      expect(result.agentHint).toContain(`resend_invitation with invitation_id ${existing.id}`);
+      expect(invitationRepo.getByEvent(event.id)).toHaveLength(1);
+    });
+
+    test('an existing answered invitation the bot delivered is reported with its status and no resend route', async () => {
+      const event = eventService.createEvent({
+        user_id: USER_ID,
+        title: 'Dup Test',
+        start_at: futureStartAt(),
+        timezone: 'UTC',
+      });
+      const ctx = makeCtx({ user: { ...userRepo.findByTelegramId(USER_ID)!, language: 'ru' } });
+      await handleSendInvitation(ctx, { event_id: event.id, invitee_id: OTHER_USER_ID });
+      const existing = invitationRepo.findActiveByEventAndInvitee(event.id, OTHER_USER_ID)!;
+      invitationRepo.setMessageInfo(existing.id, 4242, OTHER_USER_ID);
+      invitationRepo.updateStatus(existing.id, 'accepted', 'pending');
+
+      const result = await handleSendInvitation(ctx, { event_id: event.id, invitee_id: OTHER_USER_ID });
+
+      expect(result).toMatchObject({ success: true, mutationState: 'not_applied' });
+      expect(result.output).toBe(
+        `Приглашение #${existing.id} уже есть (статус: принято): новое не создано, сейчас ничего не отправлено. Бот доставил его раньше.`,
+      );
+      expect(result.agentHint).not.toContain('resend_invitation');
     });
 
     test('resolves an explicit @username through the local users table', async () => {

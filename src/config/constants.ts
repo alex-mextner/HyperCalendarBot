@@ -745,6 +745,8 @@ export const MSG = {
           `Event "${title}" shared (id: ${id}, target: ${targetType} ${targetId}).`,
         invitationCreated: (invId: number, eventId: number, inviteeId: number) =>
           `Invitation created (id: ${invId}, event: ${eventId}, invitee: ${inviteeId}). Notification is being sent in background.`,
+        invitationAlreadyActive: (invId: number, status: string, deliveredByBot: boolean) =>
+          `Invitation #${invId} already exists (status: ${status}); no new invitation was created and nothing was sent now. ${deliveredByBot ? 'The bot delivered it earlier.' : 'The bot did not deliver it itself.'}`,
         invitationCancelled: (id: number) => `Invitation ${id} cancelled.`,
         invitationReminderQueued: (userId: number) =>
           `Invitation reminder queued for user ${userId}. Notification is being sent in background.`,
@@ -1775,6 +1777,8 @@ export const MSG = {
           `Событие «${title}» опубликовано (id: ${id}, получатель: ${targetType} ${targetId}).`,
         invitationCreated: (invId: number, eventId: number, inviteeId: number) =>
           `Приглашение создано (id: ${invId}, событие: ${eventId}, приглашённый: ${inviteeId}). Уведомление отправляется в фоне.`,
+        invitationAlreadyActive: (invId: number, status: string, deliveredByBot: boolean) =>
+          `Приглашение #${invId} уже есть (статус: ${status}): новое не создано, сейчас ничего не отправлено. ${deliveredByBot ? 'Бот доставил его раньше.' : 'Бот сам его не доставлял.'}`,
         invitationCancelled: (id: number) => `Приглашение ${id} отменено.`,
         invitationReminderQueued: (userId: number) =>
           `Напоминание о приглашении поставлено в очередь (пользователь ${userId}). Уведомление отправляется в фоне.`,

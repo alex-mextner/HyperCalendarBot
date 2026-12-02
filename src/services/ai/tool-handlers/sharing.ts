@@ -192,6 +192,7 @@ export async function handleSendInvitation(ctx: AgentContext, input: SendInvitat
     inviteeUsername,
   );
 
+  if (result.activeInvitation) return existingInvitationResult(ctx, result.activeInvitation);
   if (!result.success) {
     return { success: false, mutationState: 'not_applied', error: result.error };
   }
@@ -269,6 +270,28 @@ export async function handleSendInvitation(ctx: AgentContext, input: SendInvitat
       ...(connectSuggestion ? [connectSuggestion] : []),
     ].join('\n'),
     agentHint: connectSuggestion ? `${deliveryHint} ${CONNECT_SUGGESTION_HINT}` : deliveryHint,
+  };
+}
+
+/**
+ * Nothing was created or sent, so it is a no-op, not a failed write: a failure here made the agent
+ * guard replace the model's answer with an execution log.
+ */
+function existingInvitationResult(ctx: AgentContext, invitation: Invitation): ToolResult {
+  const tr = t(ctx.user.language).aiTools.sharing;
+  const resendRoute =
+    invitation.status === 'pending'
+      ? ` Only if the user explicitly asks to deliver it again, call resend_invitation with invitation_id ${invitation.id}.`
+      : ' The invitee has already answered it, so there is nothing to resend.';
+  return {
+    success: true,
+    mutationState: 'not_applied',
+    output: tr.invitationAlreadyActive(
+      invitation.id,
+      tr.rsvpStatuses[invitation.status],
+      invitation.message_id !== null,
+    ),
+    agentHint: `No invitation was created or sent by this call. Do not say it was sent or delivered again.${resendRoute}`,
   };
 }
 
