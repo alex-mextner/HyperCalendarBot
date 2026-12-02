@@ -1199,7 +1199,14 @@ export const MSG = {
       tokensUnknown: (answers: number) => `answers without usage: ${answers}`,
       cost: (total: string) => `cost: ${total}`,
       costUnknown: (answers: number) => `answers without a known cost: ${answers}`,
-      latency: (p50: number, p95: number) => `p50 ${p50} ms · p95 ${p95} ms`,
+      latency: (rows: number, p50: number, p95: number) => `total (n=${rows}): p50 ${p50} ms · p95 ${p95} ms`,
+      firstToken: (rows: number, p50: number, p95: number) => `first token (n=${rows}): p50 ${p50} ms · p95 ${p95} ms`,
+      generationSpeed: (rows: number, p50: number, p95: number) =>
+        `generation (n=${rows}): p50 ${p50} tok/s · p95 ${p95} tok/s`,
+      promptSize: (rows: number, p50: number, p95: number, catalogShare: string) =>
+        `prompt size, estimated (n=${rows}): p50 ${p50} tok · p95 ${p95} tok · tool catalog ${catalogShare}`,
+      promptParts: (system: number, tools: number, history: number, user: number) =>
+        `median parts, estimated: system ${system} · tools ${tools} · history ${history} · user ${user}`,
       okRange: (first: string, last: string) => `first ok ${first} · last ok ${last}`,
       unknown: '—',
     },
@@ -2265,7 +2272,15 @@ export const MSG = {
       tokensUnknown: (answers: number) => `без данных о токенах, ответов: ${answers}`,
       cost: (total: string) => `стоимость: ${total}`,
       costUnknown: (answers: number) => `без известной стоимости, ответов: ${answers}`,
-      latency: (p50: number, p95: number) => `p50 ${p50} мс · p95 ${p95} мс`,
+      latency: (rows: number, p50: number, p95: number) => `время ответа (n=${rows}): p50 ${p50} мс · p95 ${p95} мс`,
+      firstToken: (rows: number, p50: number, p95: number) =>
+        `до первого токена (n=${rows}): p50 ${p50} мс · p95 ${p95} мс`,
+      generationSpeed: (rows: number, p50: number, p95: number) =>
+        `скорость генерации (n=${rows}): p50 ${p50} ток/с · p95 ${p95} ток/с`,
+      promptSize: (rows: number, p50: number, p95: number, catalogShare: string) =>
+        `размер запроса, оценка (n=${rows}): p50 ${p50} ток · p95 ${p95} ток · каталог инструментов ${catalogShare}`,
+      promptParts: (system: number, tools: number, history: number, user: number) =>
+        `медиана частей, оценка: система ${system} · инструменты ${tools} · история ${history} · пользователь ${user}`,
       okRange: (first: string, last: string) => `первый успех ${first} · последний ${last}`,
       unknown: '—',
     },

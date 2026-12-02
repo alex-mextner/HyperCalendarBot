@@ -29,6 +29,14 @@ function event(overrides: Partial<AiUsageEvent> = {}): AiUsageEvent {
     role: null,
     preset: null,
     costMicroUsd: null,
+    firstTokenMs: null,
+    generationMs: null,
+    systemPromptTokens: null,
+    toolCatalogTokens: null,
+    historyTokens: null,
+    userTokens: null,
+    toolCount: null,
+    messageCount: null,
     ...overrides,
   };
 }
