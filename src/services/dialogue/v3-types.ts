@@ -100,10 +100,10 @@ export function emptyDraft(scope: 'personal' | 'group', groupId?: number): Event
  * session is durably marked `executing` (compare-and-swap, DialogueSessionRepository.set) in
  * the same synchronous stretch as the readiness check, BEFORE `EventService.createEvent` runs,
  * so a second concurrent write for the same session (a duplicate Telegram update, a retried
- * webhook) loses the CAS race and never also executes. If the process crashes between that CAS
- * write and the session being deleted post-creation, the row is left in `executing` with an
- * `executionReceipt.status === 'unknown'` — the runtime must treat that as a dead end (never
- * silently resume or re-execute it) rather than guess whether the event was actually created.
+ * webhook) loses the CAS race and never also executes. If `createEvent` throws or the process
+ * crashes before the `executed` ledger write, the row is left in `executing` with an
+ * `executionReceipt.status === 'unknown'` — the runtime treats that as a dead end: it is never
+ * resumed or re-executed (the event may or may not exist); only a new explicit request replaces it.
  */
 export type DialogueV3Status = 'collecting' | 'ready' | 'executing' | 'executed' | 'cancelled' | 'handed_off';
 
@@ -125,8 +125,8 @@ export type EffectStatus = 'pending' | 'applied' | 'unknown' | 'failed';
 /**
  * The three durable side effects `executeDraft` still owes after the event itself exists.
  * `invitations`/`postCreateHooks` cover session-runtime.ts's `inviteResolvedPeople`/
- * `runPostCreateHooks`; `receipt` covers `sendReceipt`. A session is deleted only once every
- * field here is `applied` — see `isEffectLedgerReconciled`.
+ * `runPostCreateHooks`; `receipt` covers `sendReceipt`. A session is removed once no field
+ * here is `pending` — see `isEffectLedgerSettled`.
  */
 export interface EffectLedger {
   readonly invitations: EffectStatus;
@@ -153,8 +153,9 @@ export type ExecutionReceipt =
       readonly inviteOutcome: InviteOutcome | null;
     };
 
-export function isEffectLedgerReconciled(effects: EffectLedger): boolean {
-  return effects.invitations === 'applied' && effects.postCreateHooks === 'applied' && effects.receipt === 'applied';
+/** No effect is left to attempt: every slot is `applied`, or `unknown`/`failed` and never retried. */
+export function isEffectLedgerSettled(effects: EffectLedger): boolean {
+  return effects.invitations !== 'pending' && effects.postCreateHooks !== 'pending' && effects.receipt !== 'pending';
 }
 
 export const PENDING_EFFECT_LEDGER: EffectLedger = {
@@ -163,16 +164,21 @@ export const PENDING_EFFECT_LEDGER: EffectLedger = {
   receipt: 'pending',
 };
 
-/**
- * A field the dialogue runtime still needs an answer for. `kind` selects the parser/keyboard;
- * `buttons` is the exact set of quick-reply options a caller should render for that prompt —
- * e.g. a time-only prompt is `['all_day', 'change_date', 'back', 'cancel']`, NEVER
- * `['today', 'tomorrow']` (design brief: a time-only prompt must never offer Today/Tomorrow).
- */
+/** A field the dialogue runtime still needs an answer for. `kind` selects the parser and the prompt. */
 export interface Question {
   readonly field: string;
   readonly kind: OperationFieldKind;
-  readonly buttons: readonly string[];
+}
+
+/**
+ * A time answer that resolved to two candidates. `bare_hour`: "2" → ["02:00", "14:00"]; the
+ * reply is parsed like any time answer. `repeated_local_time`: a wall time a clock change
+ * repeats → two offset instants ("2026-10-25T02:30:00+02:00", "…+01:00"); the reply "1"/"2"
+ * picks one (session-runtime.ts's `chooseRepeatedTime`).
+ */
+export interface PendingTimeChoice {
+  readonly reason: 'bare_hour' | 'repeated_local_time';
+  readonly candidates: readonly [string, string];
 }
 
 /** A partial, provenance-free update to the draft produced by parsing one turn of input. */
@@ -218,11 +224,13 @@ export interface DialogueV3Session {
    * match (`candidates.length > 0`) asks "did you mean X"; a name that matched no contact at
    * all (blocker: unresolvedPeopleNames MUST block event.create) is represented the same way
    * with an empty `candidates` array and asks the user to send a known name or reply "skip"
-   * (session-machine.ts's `continueFuzzyConfirmation`-style handler treats an empty-candidate
-   * entry's yes/no/skip reply identically — there is no candidate to confirm either way, only
+   * (dialogue-v3-layer.ts's `continueFuzzyConfirmation` treats an empty-candidate entry's
+   * yes/no/skip reply identically — there is no candidate to confirm either way, only
    * "drop this name and continue").
    */
   readonly pendingFuzzyPeople: readonly PendingFuzzyPerson[];
+  /** Set while the schedule question re-asks an ambiguous time answer; null otherwise. */
+  readonly pendingTimeChoice: PendingTimeChoice | null;
   readonly status: DialogueV3Status;
   /** Monotonic write counter — every DialogueSessionRepository.set() bumps this by exactly 1. */
   readonly revision: number;
@@ -230,6 +238,6 @@ export interface DialogueV3Session {
   readonly executionReceipt: ExecutionReceipt | null;
   readonly createdAt: number;
   readonly updatedAt: number;
-  /** The raw text that started this draft, preserved verbatim for the AI handoff receipt. */
+  /** The raw text that started this draft, preserved verbatim. */
   readonly sourceText: string;
 }

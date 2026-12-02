@@ -32,6 +32,7 @@ function makeHarness(now = new Date('2026-09-29T08:00:00Z'), extraDeps: Partial<
     },
   };
   const googlePushCalls: Array<{ userId: number; eventId: number }> = [];
+  const groupTimezones = new Map<number, string>();
   const deps: DialogueV3LayerDeps = {
     enabled: true,
     dialogueSessions: db.dialogueSessions,
@@ -40,13 +41,24 @@ function makeHarness(now = new Date('2026-09-29T08:00:00Z'), extraDeps: Partial<
     invitationDelivery: { sender, invitationRepo: db.invitations, userRepo: db.users },
     peopleResolver: createContactPeopleResolver(db.contacts),
     placeResolver: createManualPlaceResolver(),
+    groupChats: { getTimezone: (chatId: number) => groupTimezones.get(chatId) ?? null },
     onEventCreated: async (userId, eventId) => {
       googlePushCalls.push({ userId, eventId });
     },
     now: () => now,
     ...extraDeps,
   };
-  return { db, user, send, ctx, sentInvitations, googlePushCalls, layer: createDialogueV3Layer(deps), deps };
+  return {
+    db,
+    user,
+    send,
+    ctx,
+    sentInvitations,
+    googlePushCalls,
+    groupTimezones,
+    layer: createDialogueV3Layer(deps),
+    deps,
+  };
 }
 
 function eventsOf(db: DatabaseService, userId: number) {
@@ -91,19 +103,39 @@ describe('a fully specified natural-start message creates the event in one turn,
     expect(events[0]?.end_at).toBe('2026-09-30T13:00:00.000Z'); // default 60-minute duration
   });
 
-  test('a group-triggered draft creates a group event, never silently personal', async () => {
+  test('a group-triggered draft creates a group event in the group timezone, never silently personal', async () => {
     const h = makeHarness();
-    const groupCtx = { ...h.ctx } as unknown as BotCommandContext;
+    h.groupTimezones.set(-100, 'Asia/Tokyo');
+    const groupCtx = { ...h.ctx, chatId: -100 } as unknown as BotCommandContext;
     const result = await h.layer(groupCtx, 'сделай встречу завтра в 14:00', {
-      groupContext: { isGroup: true, groupChatId: 42 },
+      groupContext: { isGroup: true, groupChatId: -100 },
     });
     expect(result).toEqual({ handled: true });
-    const row = h.db.db.prepare('SELECT owner_type, group_id FROM events WHERE user_id = ?').get(42) as {
+    const row = h.db.db.prepare('SELECT owner_type, group_id, start_at FROM events WHERE user_id = ?').get(42) as {
       owner_type: string | null;
       group_id: number | null;
+      start_at: string;
     };
     expect(row.owner_type).toBe('group');
-    expect(row.group_id).toBe(42);
+    expect(row.group_id).toBe(-100);
+    // 14:00 in Tokyo (UTC+9), not 14:00 in the author's Belgrade zone.
+    expect(row.start_at).toBe('2026-09-30T05:00:00.000Z');
+  });
+
+  test('a group without a timezone leaves the message to the existing path instead of guessing a zone', async () => {
+    const h = makeHarness();
+    const groupCtx = { ...h.ctx, chatId: -100 } as unknown as BotCommandContext;
+    const result = await h.layer(groupCtx, 'сделай встречу завтра в 14:00', {
+      groupContext: { isGroup: true, groupChatId: -100 },
+    });
+    expect(result).toEqual({ handled: false });
+    expect(eventsOf(h.db, 42)).toHaveLength(0);
+  });
+
+  test('the starter verb is not part of the title', async () => {
+    const h = makeHarness();
+    await h.layer(h.ctx, 'create Standup tomorrow at 14:00');
+    expect(eventsOf(h.db, 42)[0]?.title).toBe('Standup');
   });
 
   test('the post-create Google scheduling hook is invoked, never duplicated or bypassed (blocker: reuse googleSchedulePush)', async () => {
@@ -352,5 +384,55 @@ describe('compare-and-swap race safety (blocker: late/duplicate write never over
     expect(setCalls).toBeGreaterThan(0);
     // No event created — the race was lost before EventService.createEvent ever ran.
     expect(eventsOf(h.db, 42)).toHaveLength(0);
+  });
+});
+
+describe('ambiguous time answers stay local and are asked back with both candidates', () => {
+  test('a bare hour asks "02:00 or 14:00" and the reply resolves it on the chosen date, no AI handoff', async () => {
+    const h = makeHarness();
+    const first = await h.layer(h.ctx, 'сделай встречу завтра в 2');
+    expect(first).toEqual({ handled: true });
+    expect(eventsOf(h.db, 42)).toHaveLength(0);
+    expect(h.send.mock.calls.at(-1)?.[0]).toContain('02:00 или 14:00');
+    const session = h.db.dialogueSessions.get({ chatId: 42, userId: 42, topicId: 0 });
+    expect(session?.pendingTimeChoice).toEqual({ reason: 'bare_hour', candidates: ['02:00', '14:00'] });
+
+    const second = await h.layer(h.ctx, '14:00');
+    expect(second).toEqual({ handled: true });
+    const events = eventsOf(h.db, 42);
+    expect(events).toHaveLength(1);
+    expect(events[0]?.start_at).toBe('2026-09-30T12:00:00.000Z');
+    expect(events[0]?.title).toBe('встречу');
+  });
+
+  test('a wall time repeated by the autumn clock change asks 1/2 with offsets and "2" picks the second occurrence', async () => {
+    const h = makeHarness();
+    await h.layer(h.ctx, 'сделай встречу 2026-10-25 в 02:30');
+    expect(eventsOf(h.db, 42)).toHaveLength(0);
+    const prompt = h.send.mock.calls.at(-1)?.[0] ?? '';
+    expect(prompt).toContain('02:30 (UTC+02:00)');
+    expect(prompt).toContain('02:30 (UTC+01:00)');
+
+    const result = await h.layer(h.ctx, '2');
+    expect(result).toEqual({ handled: true });
+    expect(eventsOf(h.db, 42)[0]?.start_at).toBe('2026-10-25T01:30:00.000Z');
+  });
+
+  test('a reply with extra words never renames a draft that already has a title', async () => {
+    const h = makeHarness();
+    await h.layer(h.ctx, 'create Standup tomorrow');
+    await h.layer(h.ctx, 'ok then at 14:00');
+    const events = eventsOf(h.db, 42);
+    expect(events).toHaveLength(1);
+    expect(events[0]?.title).toBe('Standup');
+  });
+
+  test('a draft keeps the timezone it started in when the user setting changes mid-draft', async () => {
+    const h = makeHarness();
+    await h.layer(h.ctx, 'сделай встречу завтра');
+    const movedUser = { ...h.user, timezone: 'Asia/Tokyo' };
+    const movedCtx = { ...h.ctx, dbUser: movedUser } as unknown as BotCommandContext;
+    await h.layer(movedCtx, '14:00');
+    expect(eventsOf(h.db, 42)[0]?.start_at).toBe('2026-09-30T12:00:00.000Z');
   });
 });

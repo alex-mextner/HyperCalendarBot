@@ -30,10 +30,12 @@ import type {
 import type { InvitationRepository } from '../../database/repositories/invitation.repository.ts';
 import type { UserRepository } from '../../database/repositories/user.repository.ts';
 import type { CalendarEvent, User } from '../../database/types.ts';
+import { logger } from '../../utils/logger.ts';
 import { escapeHtml, splitMessage } from '../../utils/telegram.ts';
 import { deliverInvitation } from '../ai/invitation-delivery.ts';
 import type { TelegramSender } from '../ai/types.ts';
 import { type CalendarDay, localMidnightInstant } from '../calendar/wall-clock.ts';
+import type { WallTimeResolution } from '../calendar/wall-time-adapters.ts';
 import type { EventService } from '../event/event-service.ts';
 import { formatEventDetail } from '../event/formatters.ts';
 import type { LocationVerificationService } from '../location/location-verification-service.ts';
@@ -48,15 +50,15 @@ import {
   type EffectLedger,
   type EventCreateDraft,
   type ExecutionReceipt,
-  emptyDraft,
   type FieldProvenance,
   type InviteOutcome,
-  isEffectLedgerReconciled,
+  isEffectLedgerSettled,
   PENDING_EFFECT_LEDGER,
   type PendingFuzzyPerson,
+  type PendingTimeChoice,
 } from './v3-types.ts';
 
-export { emptyDraft, type InviteOutcome };
+const dialogueLogger = logger.child({ module: 'dialogue-v3' });
 
 /** Real delivery deps — same shape callback.handler.ts's own `pickerInvitationDeps` already builds in bot/index.ts, reused verbatim rather than re-invented. */
 export interface InvitationDeliveryRuntimeDeps {
@@ -124,17 +126,6 @@ export function applyParseResultToDraft(
   const people = patch.people && patch.people.length > 0 ? [...draft.people, ...patch.people] : draft.people;
   if (patch.people && patch.people.length > 0) provenance.people = 'supplied';
   return { ...draft, title, schedule, endAt, place, people, provenance };
-}
-
-export interface ReadinessGateInput {
-  readonly fuzzyPeople: readonly FuzzyPersonMention[];
-  readonly negated: boolean;
-  readonly unresolvedPeopleNames: readonly string[];
-}
-
-/** Thin, honest wrapper over session-machine's checkReadiness — the one call site every consumer routes through. */
-export function readinessGate(draft: EventCreateDraft, input: ReadinessGateInput) {
-  return checkReadiness(draft, input);
 }
 
 /** Merges a fresh fuzzy/unresolved-name mention list into the session's pending-confirmation queue — an unresolved name (no contact matched at all) is represented with an empty `candidates` array, never conflated with a real fuzzy match, never silently dropped (see v3-types.ts's DialogueV3Session.pendingFuzzyPeople doc). */
@@ -301,25 +292,27 @@ export async function sendReceipt(
 
 export type ExecuteOutcome =
   | { readonly kind: 'executed'; readonly event: CalendarEvent }
-  | { readonly kind: 'race_lost' };
+  | { readonly kind: 'race_lost' }
+  /** `EventService.createEvent` threw after the reservation: the row may or may not exist — never retried. */
+  | { readonly kind: 'unknown' };
 
 const EMPTY_INVITE_OUTCOME: InviteOutcome = { delivered: [], pendingManualForward: [], noAccount: [], failed: [] };
+
+const EFFECT_NAMES = ['invitations', 'postCreateHooks', 'receipt'] as const;
 
 /**
  * Advances a durable session's effect ledger by exactly the effects still `pending` — never an
  * already-`applied`/`unknown`/`failed` one. Each attempt is bracketed by two CAS writes: `unknown`
- * right before the call runs, then the real completion status right after. Unlike the earlier
- * draft of this fix, a LOST CAS write now aborts the entire remaining sequence immediately,
- * before any further side effect runs — a concurrent writer (two overlapping resumes of the same
- * unreconciled session, e.g. from a duplicate/retried Telegram update) can therefore never both
- * reach a real network side effect (an invitation send, a Google push, a Telegram receipt) for
- * the same still-`pending` slot: whichever call's pre-attempt CAS write wins is the only one that
- * ever calls the effect; the loser aborts with its ledger exactly as it was, matching what is
- * actually durable, so it can never wrongly believe the ledger is reconciled or delete the row a
- * winner is still using. A hard crash between a successful pre-attempt write and the completion
- * write (never observed by THIS process, which is why every caught exception below still
- * resolves to a definite write) leaves the ledger honestly `unknown` for a later
- * `resumeExecutedSession` call to find — never silently retried.
+ * right before the call runs, then the real completion status right after. A LOST CAS write
+ * aborts the entire remaining sequence immediately, before any further side effect runs — a
+ * concurrent writer (two overlapping resumes of the same unsettled session, e.g. from a
+ * duplicate/retried Telegram update) can therefore never both reach a real network side effect
+ * (an invitation send, a Google push, a Telegram receipt) for the same still-`pending` slot:
+ * whichever call's pre-attempt CAS write wins is the only one that ever calls the effect; the
+ * loser aborts with its ledger exactly as it was, matching what is actually durable, so it can
+ * never wrongly believe the ledger is settled or delete the row a winner is still using. A hard
+ * crash between a successful pre-attempt write and the completion write leaves the ledger
+ * honestly `unknown` for a later `resumeExecutedSession` call to find — never silently retried.
  */
 async function runDurableEffects(
   ctx: BotCommandContext,
@@ -352,7 +345,13 @@ async function runDurableEffects(
       { ...sessionShell, status: 'executed', executionReceipt: receipt, updatedAt: Date.now() },
       revision,
     );
-    if (!result.ok) return false;
+    if (!result.ok) {
+      dialogueLogger.warn(
+        { eventId: event.id, userId: user.telegram_id, revision },
+        'dialogue v3 effect ledger write lost a CAS race; stopping further effects',
+      );
+      return false;
+    }
     revision = result.revision;
     current = next;
     inviteOutcome = outcome;
@@ -363,7 +362,8 @@ async function runDurableEffects(
     try {
       const outcome = await inviteResolvedPeople(event, user, draft.people, ctx.lang, deps);
       persist({ ...current, invitations: 'applied' }, outcome);
-    } catch {
+    } catch (err) {
+      dialogueLogger.warn({ err, eventId: event.id }, 'dialogue v3 invitations threw; outcome unknown, not retried');
       persist({ ...current, invitations: 'unknown' }, inviteOutcome);
     }
   }
@@ -372,7 +372,11 @@ async function runDurableEffects(
     try {
       await runPostCreateHooks(event, user, deps);
       persist({ ...current, postCreateHooks: 'applied' }, inviteOutcome);
-    } catch {
+    } catch (err) {
+      dialogueLogger.warn(
+        { err, eventId: event.id },
+        'dialogue v3 post-create hooks rejected; outcome unknown, not retried',
+      );
       persist({ ...current, postCreateHooks: 'unknown' }, inviteOutcome);
     }
   }
@@ -384,12 +388,52 @@ async function runDurableEffects(
       // never a claim that everyone was successfully invited.
       await sendReceipt(ctx, event, sessionShell.timezone, draft.title ?? '', inviteOutcome ?? EMPTY_INVITE_OUTCOME);
       persist({ ...current, receipt: 'applied' }, inviteOutcome);
-    } catch {
+    } catch (err) {
+      dialogueLogger.warn({ err, eventId: event.id }, 'dialogue v3 receipt send failed; outcome unknown, not retried');
       persist({ ...current, receipt: 'unknown' }, inviteOutcome);
     }
   }
 
   return { ledger: current, revision, inviteOutcome };
+}
+
+/**
+ * Closes out a session whose ledger has no `pending` effect left. Every `unknown`/`failed`
+ * effect is recorded durably in the action log (and the log) before the row goes away — it is
+ * never retried, and it never keeps the actor's key blocked: nothing will ever change it, so
+ * holding the row would only stop every later request in this chat for good. Returns whether
+ * this writer actually removed the row (a stale writer's CAS delete is a no-op).
+ */
+function finalizeSettledSession(
+  user: User,
+  key: DialogueSessionKey,
+  eventId: number,
+  ledger: EffectLedger,
+  revision: number,
+  deps: SessionRuntimeDeps,
+): boolean {
+  const unconfirmed = EFFECT_NAMES.filter((name) => ledger[name] !== 'applied');
+  if (unconfirmed.length > 0) {
+    dialogueLogger.warn(
+      { eventId, userId: user.telegram_id, effects: ledger },
+      'dialogue v3 event created with unconfirmed follow-up effects',
+    );
+    try {
+      deps.actionLogRepo?.insert({
+        user_id: user.telegram_id,
+        chat_id: key.chatId,
+        action_type: 'command',
+        action_name: 'create_event_v3_unconfirmed_effects',
+        result_summary: unconfirmed.join(', '),
+        target_event_id: eventId,
+        metadata: JSON.stringify({ effects: ledger }),
+        success: false,
+      });
+    } catch (err) {
+      dialogueLogger.error({ err, eventId }, 'dialogue v3 could not record unconfirmed effects in the action log');
+    }
+  }
+  return deps.dialogueSessions.deleteIfRevision(key, revision);
 }
 
 /**
@@ -401,12 +445,15 @@ async function runDurableEffects(
  * whose local midnight a clock change skipped (`localMidnightOrThrow`) throws before any durable
  * state exists, never leaving a stray `executing` row behind.
  *
- * The session is deleted only once EVERY durable post-create effect (real invitation delivery,
- * the Google-push/place-verification hooks, the receipt card — `runDurableEffects`) is `applied`
- * — never immediately after the event row exists. A crash/failure anywhere in that sequence
- * leaves the session durably `executed` with the real `eventId` and an honest per-effect ledger,
- * so a later `resumeExecutedSession` call can find it, run only what is still `pending`, and
- * never blind-retry an effect whose outcome is genuinely unknown.
+ * If `createEvent` itself throws after the reservation, the row may already exist (the event
+ * insert and its reminder materialization are separate steps): the user is told it is unknown,
+ * the `executing` row stays as the evidence, and nothing is retried.
+ *
+ * The session is removed only once no durable post-create effect (real invitation delivery,
+ * the Google-push/place-verification hooks, the receipt card — `runDurableEffects`) is still
+ * `pending`. A crash anywhere in that sequence leaves the session durably `executed` with the
+ * real `eventId` and an honest per-effect ledger, so a later `resumeExecutedSession` call can
+ * find it, run only what is still `pending`, and never blind-retry an `unknown` effect.
  */
 export async function executeDraft(
   ctx: BotCommandContext,
@@ -438,29 +485,33 @@ export async function executeDraft(
   );
   if (!reservation.ok) return { kind: 'race_lost' };
 
-  const event = deps.eventService.createEvent({
-    user_id: user.telegram_id,
-    title: draft.title,
-    start_at: startAt,
-    end_at: endAt,
-    all_day: draft.schedule.kind === 'all_day',
-    timezone,
-    location: draft.place?.label,
-    ...(draft.scope === 'group' && draft.groupId
-      ? { owner_type: 'group' as const, group_id: draft.groupId, created_by: user.telegram_id }
-      : {}),
-  });
-
-  deps.actionLogRepo?.insert({
-    user_id: user.telegram_id,
-    chat_id: Number(ctx.chatId ?? user.telegram_id),
-    action_type: 'command',
-    action_name: 'create_event_v3',
-    input_summary: draft.title,
-    result_summary: `id: ${event.id}`,
-    target_event_id: event.id,
-    metadata: JSON.stringify({ startAt, endAt, allDay: draft.schedule.kind === 'all_day' }),
-  });
+  let event: CalendarEvent;
+  try {
+    event = deps.eventService.createEvent({
+      user_id: user.telegram_id,
+      title: draft.title,
+      start_at: startAt,
+      end_at: endAt,
+      all_day: draft.schedule.kind === 'all_day',
+      timezone,
+      location: draft.place?.label,
+      ...(draft.scope === 'group' && draft.groupId
+        ? { owner_type: 'group' as const, group_id: draft.groupId, created_by: user.telegram_id }
+        : {}),
+    });
+  } catch (err) {
+    dialogueLogger.error(
+      { err, userId: user.telegram_id, chatId: key.chatId, sessionId: sessionShell.sessionId },
+      'dialogue v3 createEvent threw after the executing reservation; completion unknown, not retried',
+    );
+    await ctx.send(
+      ctx.lang === 'ru'
+        ? `Не могу подтвердить, сохранилось ли событие «${escapeHtml(draft.title)}». Проверь календарь (/cal), прежде чем создавать его снова.`
+        : `I can't confirm whether "${escapeHtml(draft.title)}" was saved. Check your calendar (/cal) before creating it again.`,
+      { parse_mode: 'HTML' },
+    );
+    return { kind: 'unknown' };
+  }
 
   // The event and this initial ledger write are the durable record from this point on — a crash
   // during any effect below leaves exactly this (or a further-progressed) ledger for
@@ -478,7 +529,28 @@ export async function executeDraft(
     updatedAt: Date.now(),
   };
   const executedWrite = deps.dialogueSessions.set(key, executedSession, reservation.revision);
+  if (!executedWrite.ok) {
+    dialogueLogger.error(
+      { eventId: event.id, userId: user.telegram_id, chatId: key.chatId },
+      'dialogue v3 lost the executed-ledger write right after creating the event; effects not attempted',
+    );
+  }
   const ledgerRevision = executedWrite.ok ? executedWrite.revision : reservation.revision;
+
+  try {
+    deps.actionLogRepo?.insert({
+      user_id: user.telegram_id,
+      chat_id: key.chatId,
+      action_type: 'command',
+      action_name: 'create_event_v3',
+      input_summary: draft.title,
+      result_summary: `id: ${event.id}`,
+      target_event_id: event.id,
+      metadata: JSON.stringify({ startAt, endAt, allDay: draft.schedule.kind === 'all_day' }),
+    });
+  } catch (err) {
+    dialogueLogger.error({ err, eventId: event.id }, 'dialogue v3 could not record event creation in the action log');
+  }
 
   const { ledger, revision } = await runDurableEffects(
     ctx,
@@ -494,17 +566,17 @@ export async function executeDraft(
     deps,
   );
 
-  if (isEffectLedgerReconciled(ledger)) deps.dialogueSessions.deleteIfRevision(key, revision);
+  if (isEffectLedgerSettled(ledger)) finalizeSettledSession(user, key, event.id, ledger, revision, deps);
 
   return { kind: 'executed', event };
 }
 
 /**
- * Crash/restart recovery for a session left `executed` with an unreconciled effect ledger (see
+ * Crash/restart recovery for a session left `executed` with `pending` effects (see
  * `executeDraft`'s doc comment). Re-reads the durable `eventId` — never calls
- * `EventService.createEvent` again — and resumes only the effects still `pending`; an `unknown`
- * or `failed` effect from a prior attempt is left exactly as it is, surfaced for operator/user
- * reconciliation rather than blind-retried. Deletes the session once every effect is `applied`.
+ * `EventService.createEvent` again — and runs only the effects still `pending`; an `unknown`
+ * or `failed` effect from a prior attempt is left exactly as it is and recorded, never
+ * blind-retried. `settled: true` means this call removed the row and the key is free again.
  */
 export async function resumeExecutedSession(
   ctx: BotCommandContext,
@@ -512,16 +584,20 @@ export async function resumeExecutedSession(
   session: DialogueV3Session,
   key: DialogueSessionKey,
   deps: SessionRuntimeDeps,
-): Promise<{ readonly reconciled: boolean }> {
+): Promise<{ readonly settled: boolean }> {
   if (session.status !== 'executed' || session.executionReceipt?.status !== 'applied') {
-    return { reconciled: false };
+    return { settled: false };
   }
   const { eventId, effects, inviteOutcome, appliedAtRevision } = session.executionReceipt;
   const event = deps.eventService.getEvent(eventId, user.telegram_id);
   if (!event) {
-    // The event itself is gone (e.g. deleted since) — no effect here can durably attach to
-    // anything anymore; leave the row for manual inspection rather than looping forever.
-    return { reconciled: false };
+    // The event is gone (deleted since): nothing left can attach to it. Record and free the key.
+    const abandoned: EffectLedger = {
+      invitations: effects.invitations === 'pending' ? 'failed' : effects.invitations,
+      postCreateHooks: effects.postCreateHooks === 'pending' ? 'failed' : effects.postCreateHooks,
+      receipt: effects.receipt === 'pending' ? 'failed' : effects.receipt,
+    };
+    return { settled: finalizeSettledSession(user, key, eventId, abandoned, session.revision, deps) };
   }
   const result = await runDurableEffects(
     ctx,
@@ -536,17 +612,15 @@ export async function resumeExecutedSession(
     inviteOutcome,
     deps,
   );
-  if (!isEffectLedgerReconciled(result.ledger)) return { reconciled: false };
-  deps.dialogueSessions.deleteIfRevision(key, result.revision);
-  return { reconciled: true };
+  if (!isEffectLedgerSettled(result.ledger)) return { settled: false };
+  return { settled: finalizeSettledSession(user, key, eventId, result.ledger, result.revision, deps) };
 }
 
 /**
  * Opportunistic crash recovery before a NEW turn is allowed to touch this key. An `executed`
- * session with unresolved durable effects is the only record of what happened after the event
- * already exists — a fresh draft must never silently CAS-overwrite it. Attempts reconciliation
- * first; only once it is fully reconciled (or there was nothing to reconcile) does the caller
- * proceed as if the key were free.
+ * session with `pending` effects is the only record of what happened after the event already
+ * exists — a fresh draft must never silently CAS-overwrite it. Runs what is still pending
+ * first; only a concurrent writer still holding the row (lost CAS race) keeps the key blocked.
  */
 export async function reconcileBeforeNewTurn(
   ctx: BotCommandContext,
@@ -557,7 +631,7 @@ export async function reconcileBeforeNewTurn(
   const existing = deps.dialogueSessions.get(key);
   if (!existing || existing.status !== 'executed') return { blocked: false, existing };
   const resumed = await resumeExecutedSession(ctx, user, existing, key, deps);
-  return resumed.reconciled ? { blocked: false, existing: null } : { blocked: true, existing };
+  return resumed.settled ? { blocked: false, existing: null } : { blocked: true, existing };
 }
 
 /** Fixed identity fields a session keeps for its whole lifetime — everything `advance()` does NOT itself decide each turn. */
@@ -573,7 +647,46 @@ export interface SessionShell {
   readonly sourceText: string;
 }
 
-async function sendQuestion(ctx: BotCommandContext, field: string): Promise<void> {
+/** A turn's time answer that resolved to two candidates — kept local, never guessed, never handed to the AI path. */
+export function ambiguousTimeOf(resolution: WallTimeResolution | null): PendingTimeChoice | null {
+  if (resolution?.kind === 'ambiguous_number') return { reason: 'bare_hour', candidates: resolution.candidates };
+  if (resolution?.kind === 'ambiguous_instant') {
+    return { reason: 'repeated_local_time', candidates: resolution.candidates };
+  }
+  return null;
+}
+
+/** "2026-10-25T02:30:00+02:00" → "02:30 (UTC+02:00)" — the wall time plus the offset that tells the two apart. */
+function repeatedTimeLabel(candidate: string): string {
+  return `${candidate.slice(11, 16)} (UTC${candidate.slice(19)})`;
+}
+
+/**
+ * Resolves a reply to a stored repeated-local-time choice ("1"/"2"). A bare-hour choice needs
+ * no stored state: the reply ("14:00") is parsed like any other time answer.
+ */
+export function chooseRepeatedTime(choice: PendingTimeChoice, reply: string): string | null {
+  if (choice.reason !== 'repeated_local_time') return null;
+  const normalized = reply.trim();
+  const candidate = normalized === '1' ? choice.candidates[0] : normalized === '2' ? choice.candidates[1] : null;
+  return candidate === null ? null : new Date(candidate).toISOString();
+}
+
+async function sendQuestion(ctx: BotCommandContext, field: string, ambiguousTime: PendingTimeChoice | null) {
+  if (field === 'schedule' && ambiguousTime?.reason === 'bare_hour') {
+    const [low, high] = ambiguousTime.candidates;
+    await ctx.send(ctx.lang === 'ru' ? `Уточни время: ${low} или ${high}?` : `Which time: ${low} or ${high}?`);
+    return;
+  }
+  if (field === 'schedule' && ambiguousTime?.reason === 'repeated_local_time') {
+    const [first, second] = ambiguousTime.candidates.map(repeatedTimeLabel);
+    await ctx.send(
+      ctx.lang === 'ru'
+        ? `Это время в тот день наступает дважды из-за перевода часов. Ответь 1 — ${first} или 2 — ${second}.`
+        : `That time happens twice that day because of the clock change. Reply 1 for ${first} or 2 for ${second}.`,
+    );
+    return;
+  }
   const prompts: Record<string, { en: string; ru: string }> = {
     title: { en: 'What should I call this event?', ru: 'Как назвать событие?' },
     schedule: { en: 'What time? (or "all day")', ru: 'Во сколько? (или "весь день")' },
@@ -583,7 +696,7 @@ async function sendQuestion(ctx: BotCommandContext, field: string): Promise<void
 }
 
 /** Never auto-adds or drops a name mention — always asks, one at a time (design §23). A zero-candidate entry (no contact matched at all) asks for a known name or "skip" instead of a yes/no. */
-async function sendFuzzyQuestion(ctx: BotCommandContext, pending: PendingFuzzyPerson): Promise<void> {
+export async function sendFuzzyQuestion(ctx: BotCommandContext, pending: PendingFuzzyPerson): Promise<void> {
   if (pending.candidates.length === 0) {
     await ctx.send(
       ctx.lang === 'ru'
@@ -607,7 +720,17 @@ export type AdvanceOutcome =
   | { readonly kind: 'asked_fuzzy' }
   | { readonly kind: 'blocked_negated' }
   | { readonly kind: 'nothing_to_ask' }
-  | { readonly kind: 'race_lost' };
+  | { readonly kind: 'race_lost' }
+  | { readonly kind: 'unknown' };
+
+/** What one turn contributed besides the merged draft itself. */
+export interface AdvanceTurn {
+  /** Name mentions still awaiting a yes/no/skip, oldest first. */
+  readonly pendingConfirmations: readonly PendingFuzzyPerson[];
+  readonly negated: boolean;
+  /** This turn's time answer when it was ambiguous; asked back with both candidates. */
+  readonly ambiguousTime: PendingTimeChoice | null;
+}
 
 /**
  * The one shared "what happens with this draft next" step, driven by both entry points for
@@ -618,24 +741,22 @@ export type AdvanceOutcome =
  *    name) ALWAYS parks on a confirmation before anything else, even when title+schedule are
  *    otherwise complete (blocker: unresolvedPeopleNames/fuzzy people MUST block event.create).
  * 3. Only once there is nothing left pending does readiness get to decide execute-vs-ask.
- * Every non-terminal write is compare-and-swap (`expectedRevision`) — a race loser gets
- * `race_lost` and must re-read the session rather than retry blindly.
+ * Every write is compare-and-swap (`expectedRevision`) — a race loser gets `race_lost` and
+ * must re-read the session rather than retry blindly.
  */
 export async function advance(
   ctx: BotCommandContext,
   user: User,
-  timezone: string,
   key: DialogueSessionKey,
   shell: SessionShell,
   draft: EventCreateDraft,
   selectedDate: string,
-  pendingConfirmations: readonly PendingFuzzyPerson[],
-  negated: boolean,
+  turn: AdvanceTurn,
   expectedRevision: number | null,
   deps: SessionRuntimeDeps,
 ): Promise<AdvanceOutcome> {
-  if (negated) {
-    if (expectedRevision !== null) deps.dialogueSessions.delete(key);
+  if (turn.negated) {
+    if (expectedRevision !== null) deps.dialogueSessions.deleteIfRevision(key, expectedRevision);
     await ctx.send(
       ctx.lang === 'ru'
         ? 'Похоже, ты просишь НЕ создавать событие — я не буду его создавать. Напиши запрос заново, если событие всё-таки нужно.'
@@ -644,18 +765,23 @@ export async function advance(
     return { kind: 'blocked_negated' };
   }
 
-  if (pendingConfirmations.length > 0) {
-    const [pending] = pendingConfirmations;
+  const base = {
+    ...shell,
+    selectedDate,
+    draft,
+    status: 'collecting' as const,
+    revision: 0,
+    executionReceipt: null,
+    updatedAt: Date.now(),
+  };
+
+  if (turn.pendingConfirmations.length > 0) {
+    const [pending] = turn.pendingConfirmations;
     const session: DialogueV3Session = {
-      ...shell,
-      selectedDate,
-      draft,
+      ...base,
       pendingField: 'people',
-      pendingFuzzyPeople: pendingConfirmations,
-      status: 'collecting',
-      revision: 0,
-      executionReceipt: null,
-      updatedAt: Date.now(),
+      pendingFuzzyPeople: turn.pendingConfirmations,
+      pendingTimeChoice: null,
     };
     const result = deps.dialogueSessions.set(key, session, expectedRevision);
     if (!result.ok) return { kind: 'race_lost' };
@@ -663,39 +789,25 @@ export async function advance(
     return { kind: 'asked_fuzzy' };
   }
 
-  const readiness = readinessGate(draft, { fuzzyPeople: [], negated: false, unresolvedPeopleNames: [] });
+  const readiness = checkReadiness(draft, { fuzzyPeople: [], negated: false, unresolvedPeopleNames: [] });
   if (readiness.ready && draft.title && draft.schedule) {
-    const session: DialogueV3Session = {
-      ...shell,
-      selectedDate,
-      draft,
-      pendingField: null,
-      pendingFuzzyPeople: [],
-      status: 'collecting',
-      revision: 0,
-      executionReceipt: null,
-      updatedAt: Date.now(),
-    };
-    const outcome = await executeDraft(ctx, user, draft, timezone, session, expectedRevision, key, deps);
-    return outcome.kind === 'race_lost' ? { kind: 'race_lost' } : { kind: 'executed', event: outcome.event };
+    const session: DialogueV3Session = { ...base, pendingField: null, pendingFuzzyPeople: [], pendingTimeChoice: null };
+    const outcome = await executeDraft(ctx, user, draft, shell.timezone, session, expectedRevision, key, deps);
+    return outcome.kind === 'executed' ? { kind: 'executed', event: outcome.event } : outcome;
   }
 
   const question = nextQuestion(draft);
+  const ambiguousTime = question?.field === 'schedule' ? turn.ambiguousTime : null;
   const session: DialogueV3Session = {
-    ...shell,
-    selectedDate,
-    draft,
+    ...base,
     pendingField: question?.field ?? null,
     pendingFuzzyPeople: [],
-    status: 'collecting',
-    revision: 0,
-    executionReceipt: null,
-    updatedAt: Date.now(),
+    pendingTimeChoice: ambiguousTime,
   };
   const result = deps.dialogueSessions.set(key, session, expectedRevision);
   if (!result.ok) return { kind: 'race_lost' };
   if (question) {
-    await sendQuestion(ctx, question.field);
+    await sendQuestion(ctx, question.field, ambiguousTime);
     return { kind: 'asked' };
   }
   return { kind: 'nothing_to_ask' };

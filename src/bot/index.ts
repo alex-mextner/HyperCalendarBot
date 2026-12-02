@@ -382,6 +382,7 @@ export function createBot(token: string, db: DatabaseService, aiConfig: AgentCon
     enabled: dialogueV3Enabled,
     peopleResolver: dialogueV3PeopleResolver,
     placeResolver: dialogueV3PlaceResolver,
+    groupChats: db.groupChats,
     workflowSessions: db.workflowSessions,
   };
 

@@ -30,31 +30,27 @@ export async function handleAdd(
   const input = ctx.args?.trim();
   if (input) {
     // GH-652: a fully specified command (title + time/all-day, zero LLM calls, reading the
-    // shared event.create registration) executes here directly. Production (bot/index.ts)
-    // always passes `deps.dialogueV3`; the actual on/off switch is `deps.dialogueV3.enabled`
-    // (DIALOGUE_V3_ENABLED, src/config/env.ts), checked first thing inside `tryFullFieldAdd` —
-    // when it's false, `tryFullFieldAdd` returns `{handled:false, seed:{}}` immediately and
-    // `workingInput` stays exactly `input`, so the rest of this function is byte-identical to
-    // before GH-652. A caller that omits `deps` entirely (e.g. an older test) skips this branch.
-    let workingInput = input;
+    // shared event.create registration) executes here directly. `deps.dialogueV3.enabled`
+    // (DIALOGUE_V3_ENABLED) is checked first thing inside `tryFullFieldAdd`; when it is off,
+    // or the command resolved no exact time, the legacy suffix scan below runs unchanged.
     if (deps?.dialogueV3) {
       const outcome = await tryFullFieldAdd(ctx, user, timezone, groupId, input, deps.dialogueV3);
       if (outcome.handled) return;
       if (outcome.seed.startAt) {
-        params.title = outcome.seed.title ?? input;
+        // A missing title stays missing: the wizard asks for it rather than titling the event "tomorrow at 14:00".
+        if (outcome.seed.title) params.title = outcome.seed.title;
         params.startAt = outcome.seed.startAt;
         await ctx.scene.enter(addEventScene, params);
         return;
       }
-      if (outcome.seed.title) workingInput = outcome.seed.title;
     }
-    params.title = workingInput;
+    params.title = input;
     // Longest plausible date suffix first; the title itself remains verbatim.
-    for (const boundary of [...workingInput.matchAll(/\s+/g)].slice(-8)) {
-      const suffix = workingInput.slice(boundary.index + boundary[0].length);
+    for (const boundary of [...input.matchAll(/\s+/g)].slice(-8)) {
+      const suffix = input.slice(boundary.index + boundary[0].length);
       const parsed = parseWizardDateTime(suffix, timezone);
       if (parsed.kind !== 'complete' && parsed.kind !== 'needs_time') continue;
-      params.title = workingInput.slice(0, boundary.index).trim();
+      params.title = input.slice(0, boundary.index).trim();
       if (parsed.kind === 'complete') params.startAt = parsed.startAt;
       else params.pendingDate = parsed.localDate;
       break;

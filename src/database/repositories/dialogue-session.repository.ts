@@ -1,8 +1,8 @@
 // src/database/repositories/dialogue-session.repository.ts
 //
 // Durable store for GH-652's workflow v3 dialogue sessions (src/services/dialogue/v3-types.ts),
-// backed by the `dialogue_v3_sessions` table (migrations.ts `066_dialogue_v3_sessions`,
-// `067_dialogue_v3_sessions_revision`). Same idiom as WorkflowSessionRepository
+// backed by the `dialogue_v3_sessions` table (migrations.ts `066_dialogue_v3_sessions`).
+// Same idiom as WorkflowSessionRepository
 // (workflow-session.repository.ts) — TEXT-JSON payload, a zod codec, row-age TTL —
 // deliberately a SEPARATE table; see that migration's comment for why reusing
 // `workflow_sessions` or `gramio_scenes` was rejected.
@@ -10,7 +10,7 @@
 // Scope key is (chat_id, user_id, topic_id) — `topic_id` is 0 when the chat has no forum
 // topics, matching how callers already normalize a Telegram `message_thread_id`.
 //
-// Writes are compare-and-swap on `revision` (067): `set()` requires the caller's
+// Writes are compare-and-swap on `revision`: `set()` requires the caller's
 // `expectedRevision` — `null` means "this session must not already exist", a number means "the
 // stored row must currently be at exactly this revision". A mismatch returns `{ ok: false }`
 // rather than silently overwriting — the caller re-reads and decides, so a late/duplicate write
@@ -21,6 +21,7 @@ import type { Database } from 'bun:sqlite';
 import { z } from 'zod';
 import type { DialogueV3Session } from '../../services/dialogue/v3-types.ts';
 import { jsonCodec } from '../../utils/json-codec.ts';
+import { dbLogger } from '../../utils/logger.ts';
 
 const ScheduleSchema = z.union([
   z.object({ kind: z.literal('timed'), startAt: z.string() }),
@@ -126,6 +127,12 @@ const DialogueV3SessionSchema = z.object({
   draft: EventCreateDraftSchema,
   pendingField: z.string().nullable(),
   pendingFuzzyPeople: z.array(PendingFuzzyPersonSchema),
+  pendingTimeChoice: z
+    .object({
+      reason: z.union([z.literal('bare_hour'), z.literal('repeated_local_time')]),
+      candidates: z.tuple([z.string(), z.string()]),
+    })
+    .nullable(),
   status: z.union([
     z.literal('collecting'),
     z.literal('ready'),
@@ -175,10 +182,10 @@ export class DialogueSessionRepository {
 
   /**
    * `status === 'executed'` is never expired by TTL: by construction (session-runtime.ts's
-   * `executeDraft`/`resumeExecutedSession`) a row is only ever persisted at that status while
-   * its durable post-create effect ledger is NOT yet fully reconciled — it is the only record
-   * of what happened after the calendar event already exists, deleted explicitly once every
-   * effect is `applied`, never silently timed out like an abandoned in-progress draft.
+   * `executeDraft`/`resumeExecutedSession`) a row stays at that status only while its durable
+   * post-create effect ledger still has a `pending` effect — it is the only record of what
+   * happened after the calendar event already exists, removed explicitly once nothing is
+   * pending, never silently timed out like an abandoned in-progress draft.
    */
   get(key: DialogueSessionKey): DialogueV3Session | null {
     const row = this.db
@@ -186,7 +193,13 @@ export class DialogueSessionRepository {
       .get(key.chatId, key.userId, key.topicId) as { data: string; updated_at: number } | null;
     if (!row) return null;
     const result = DialogueV3SessionCodec.safeParse(row.data);
-    if (!result.success) return null;
+    if (!result.success) {
+      // Nothing can resume or continue a row this code cannot read, and keeping it would block
+      // every new draft for this key; the created event itself lives in `events` and the action log.
+      dbLogger.error({ key, err: result.error }, 'deleting unreadable dialogue v3 session row');
+      this.delete(key);
+      return null;
+    }
     if (result.data.status !== 'executed' && isExpired(row.updated_at, Date.now())) {
       this.delete(key);
       return null;
@@ -253,18 +266,15 @@ export class DialogueSessionRepository {
     return result.changes > 0;
   }
 
-  /** See `get()`'s doc comment: an `executed` row with unresolved durable effects survives its normal TTL. */
+  /** See `get()`'s doc comment: an `executed` row with pending durable effects survives its normal TTL. */
   cleanup(): void {
-    const cutoff = Date.now() - DIALOGUE_V3_SESSION_TTL_MS;
-    const staleRows = this.db
-      .prepare('SELECT chat_id, user_id, topic_id, data FROM dialogue_v3_sessions WHERE updated_at <= ?')
-      .all(cutoff) as { chat_id: number; user_id: number; topic_id: number; data: string }[];
-    for (const row of staleRows) {
-      const parsed = DialogueV3SessionCodec.safeParse(row.data);
-      if (parsed.success && parsed.data.status === 'executed') continue;
-      this.db
-        .prepare('DELETE FROM dialogue_v3_sessions WHERE chat_id = ? AND user_id = ? AND topic_id = ?')
-        .run(row.chat_id, row.user_id, row.topic_id);
-    }
+    // CASE short-circuits, so json_extract never sees malformed JSON.
+    this.db
+      .prepare(
+        `DELETE FROM dialogue_v3_sessions
+         WHERE updated_at <= ?
+           AND (CASE WHEN json_valid(data) THEN json_extract(data, '$.status') END) IS NOT 'executed'`,
+      )
+      .run(Date.now() - DIALOGUE_V3_SESSION_TTL_MS);
   }
 }

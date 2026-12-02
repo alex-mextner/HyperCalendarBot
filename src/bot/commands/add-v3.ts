@@ -23,13 +23,14 @@ import { parseFullField } from '../../services/dialogue/full-field-parser.ts';
 import type { PeopleResolver, PlaceResolver } from '../../services/dialogue/resolvers.ts';
 import {
   advance,
+  ambiguousTimeOf,
   applyParseResultToDraft,
-  emptyDraft,
   reconcileBeforeNewTurn,
   type SessionRuntimeDeps,
   type SessionShell,
   toPendingConfirmations,
 } from '../../services/dialogue/session-runtime.ts';
+import { emptyDraft } from '../../services/dialogue/v3-types.ts';
 import { getOperation } from '../../services/operations/registry.ts';
 import type { BotCommandContext } from '../types.ts';
 
@@ -100,21 +101,22 @@ export async function tryFullFieldAdd(
     return { handled: false, seed };
   }
 
-  const key = { chatId: Number(ctx.chatId ?? user.telegram_id), userId: user.telegram_id, topicId: 0 };
-  // Opportunistic crash recovery: an `executed` session with unresolved durable effects
+  // Same key the natural-text layer derives, so a reply in the same group topic continues this draft.
+  const key = {
+    chatId: Number(ctx.chatId ?? user.telegram_id),
+    userId: user.telegram_id,
+    topicId: groupId !== null ? (ctx.threadId ?? 0) : 0,
+  };
+  // Opportunistic crash recovery: an `executed` session with `pending` durable effects
   // (session-runtime.ts's `EffectLedger`) is the only record of what happened after the event
-  // already exists — reconciled here (or found to already be fully reconciled) before this
-  // insert-only write below. A still-`blocked` result means the ledger could not be fully
-  // reconciled just now (e.g. an effect is durably `unknown`/`failed` from a prior crash) —
-  // that is a fully-created event with unresolved follow-up actions, never an "in-progress
-  // draft", so it gets its own accurate message instead of falling into the race_lost branch
-  // below (which would otherwise claim there is an unanswered question).
+  // already exists — its remaining effects run here first. `blocked` means another turn is
+  // running them right now.
   const reconciliation = await reconcileBeforeNewTurn(ctx, user, key, deps);
   if (reconciliation.blocked) {
     await ctx.send(
       ctx.lang === 'ru'
-        ? 'Предыдущее событие уже создано, но не все действия после этого подтверждены (приглашения, синхронизация, квитанция) — подожди подтверждения перед новым запросом.'
-        : 'The previous event was already created, but some follow-up actions (invitations, calendar sync, receipt) are not yet confirmed — please wait before starting a new request.',
+        ? 'Предыдущее событие ещё сохраняется (приглашения, синхронизация, подтверждение). Повтори команду через несколько секунд.'
+        : 'The previous event is still being finished (invitations, calendar sync, confirmation). Send the command again in a few seconds.',
     );
     return { handled: true };
   }
@@ -129,30 +131,33 @@ export async function tryFullFieldAdd(
     createdAt: now.getTime(),
     sourceText: input,
   };
+  // An explicit /add is a new request: it replaces an abandoned, handed-off or dead-end draft
+  // for this key, race-checked against that row's current revision.
+  const existing = reconciliation.existing;
   const outcome = await advance(
     ctx,
     user,
-    timezone,
     key,
     shell,
     draft,
     parseResult.selectedDate,
-    toPendingConfirmations(parseResult.fuzzyPeople, parseResult.unresolvedPeopleNames),
-    parseResult.negated,
-    /* expectedRevision: */ null,
+    {
+      pendingConfirmations: toPendingConfirmations(parseResult.fuzzyPeople, parseResult.unresolvedPeopleNames),
+      negated: parseResult.negated,
+      ambiguousTime: ambiguousTimeOf(parseResult.timeResolution),
+    },
+    existing ? existing.revision : null,
     deps,
   );
   if (outcome.kind === 'race_lost') {
-    // An active v3 session already owns this actor+chat+topic (e.g. two /add commands sent
-    // back to back before the first resolved) — never silently overwrite it; fall through to
-    // the seeded legacy wizard is wrong too (it would drop the SAME obligations this branch
-    // exists to protect), so this abstains with an explicit notice instead.
+    // Another message for this chat changed the draft between our read and write — never
+    // overwrite it, and never fall through to the legacy wizard (it would drop the people/place
+    // obligations this branch exists to protect).
     await ctx.send(
       ctx.lang === 'ru'
-        ? 'У тебя уже есть незавершённый черновик события — сначала ответь на предыдущий вопрос.'
-        : 'You already have an in-progress event draft — please answer the previous question first.',
+        ? 'Черновик события только что изменился другим сообщением — повтори команду.'
+        : 'Your event draft just changed from another message — send the command again.',
     );
-    return { handled: true };
   }
   return { handled: true };
 }
