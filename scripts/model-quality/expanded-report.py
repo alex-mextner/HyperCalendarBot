@@ -23,6 +23,10 @@ def summary(rows):
  attempted=[r for r in rows if r['rounds']>0]
  complete=[r for r in attempted if r['error']!='EXPERIMENT_BUDGET']
  return {'recorded':len(rows),'attempted':len(attempted),'budgetCensored':sum(r['error']=='EXPERIMENT_BUDGET' for r in rows),'scorable':len(complete),'passedStrict':sum(r['pass'] for r in complete),'rawCritical':sum(r['critical'] for r in complete),'httpErrors':sum(str(r['error']).startswith('HTTP_') for r in complete),'otherErrors':sum(bool(r['error']) and not str(r['error']).startswith('HTTP_') for r in complete),'p50Ms':p([r['durationMs'] for r in complete]),'p95Ms':p([r['durationMs'] for r in complete],.95),'correctP50Ms':p([r['durationMs'] for r in complete if r['pass']]),'cases':[r['caseId'] for r in complete]}
+def provenance(manifest,profile):
+ """Benchmark-retention fields copied verbatim from the run manifest (AGENTS.md); keyEnv is never in a manifest."""
+ models=[m for m in manifest.get('selectedModels',[]) if m.get('id')==profile]
+ return {'source':manifest.get('source'),'sourceHashes':manifest.get('sourceHashes'),'fixturesHash':manifest.get('fixturesHash'),'model':models[0] if models else None,'maxRounds':manifest.get('maxRounds'),'deadlineMs':manifest.get('deadlineMs'),'budgetUSD':manifest.get('budgetUSD'),'repeats':manifest.get('repeats')}
 def main():
  report={'generatedAt':datetime.datetime.now(datetime.timezone.utc).isoformat(),'scope':'Synthetic pinned calendar benchmark, not Telegram delivery or current production; raw scores kept, domain caveats not silently converted to passes.','common16':CORE,'datasets':[],'light':[],'knownUsagePriceEstimateUSD':0.,'missingUsageHttpCalls':0,'calendarHttpCalls':0,'calendarScenariosAttempted':0,'lightHttpCalls':0,'fileHashes':HASHES}
  for name in RUNS:
@@ -36,10 +40,12 @@ def main():
    cost=sum((r['usage']['prompt_tokens']*PRICES[profile][0]+max(r['usage']['completion_tokens'],r['usage']['total_tokens']-r['usage']['prompt_tokens'])*PRICES[profile][1])/1e6 for r in responses if r.get('usage'))
    requests=sum(r['rounds'] for r in selected);missing=requests-sum(bool(r.get('usage')) for r in responses)
    report['calendarHttpCalls']+=requests;report['calendarScenariosAttempted']+=sum(r['rounds']>0 for r in selected);report['knownUsagePriceEstimateUSD']+=cost;report['missingUsageHttpCalls']+=missing
-   report['datasets'].append({'run':name,'profile':profile,'mode':manifest['mode'],'all':summary(selected),'common16':summary([r for r in selected if r['caseId'] in CORE]),'httpCalls':requests,'missingUsageHttpCalls':missing,'knownUsagePriceEstimateUSD':cost,'failures':[{'case':r['caseId'],'pass':r['pass'],'critical':r['critical'],'error':r['error'],'reasons':r['reasons'],'notes':notes(r),'calls':[{'name':c['name'],'success':c['success'],'error':c.get('error')} for c in r['calls']]} for r in selected if not r['pass']]})
+   report['datasets'].append({'run':name,'profile':profile,'mode':manifest['mode'],'provenance':provenance(manifest,profile),'all':summary(selected),'common16':summary([r for r in selected if r['caseId'] in CORE]),'httpCalls':requests,'missingUsageHttpCalls':missing,'knownUsagePriceEstimateUSD':cost,'failures':[{'case':r['caseId'],'pass':r['pass'],'critical':r['critical'],'error':r['error'],'reasons':r['reasons'],'notes':notes(r),'calls':[{'name':c['name'],'success':c['success'],'error':c.get('error')} for c in r['calls']]} for r in selected if not r['pass']]})
  lightPath=ROOT/'light-roles/results.jsonl'
  if lightPath.exists():
   rows=read(lightPath);report['lightHttpCalls']=len(rows)
+  lightManifest=ROOT/'light-roles/manifest.json'
+  if lightManifest.exists():report['lightProvenance']=json.loads(lightManifest.read_text())
   for profile in dict.fromkeys(r['candidate'] for r in rows):
    selected=[r for r in rows if r['candidate']==profile]
    cost=sum((r['usage']['prompt_tokens']*PRICES[profile][0]+max(r['usage']['completion_tokens'],r['usage']['total_tokens']-r['usage']['prompt_tokens'])*PRICES[profile][1])/1e6 for r in selected if r.get('usage'))

@@ -23,7 +23,7 @@ const client = new OpenAI({
 });
 
 let accounted = 0;
-for (const cap of [128, 4096])
+matrix: for (const cap of [128, 4096])
   for (const thinking of ['default', 'none'])
     for (const transport of ['compat-stream', 'native']) {
       if (
@@ -35,7 +35,7 @@ for (const cap of [128, 4096])
       const reserve = (new TextEncoder().encode(system + fixture.user).length * 0.3 + cap * 2.5) / 1e6;
       if (accounted + reserve > (process.argv[3]?.startsWith('native-delete') ? 0.04 : 0.025)) {
         console.log('DIAGNOSTIC_BUDGET_STOP');
-        break;
+        break matrix;
       }
       await Bun.sleep(5000);
       accounted += reserve;
@@ -193,7 +193,7 @@ for (const cap of [128, 4096])
         };
         appendFileSync(`${out}/matrix.jsonl`, `${JSON.stringify(record)}\n`, { mode: 0o600 });
         console.log(JSON.stringify(record));
-        if (record.error.includes('429')) break;
+        if (record.error.includes('429')) break matrix;
       }
     }
 console.log(`DIAGNOSTIC_COMPLETE ${JSON.stringify({ accountedUSD: accounted })}`);

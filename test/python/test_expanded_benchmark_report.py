@@ -31,5 +31,14 @@ class ExpandedSummaryTests(unittest.TestCase):
         self.assertEqual(report.p([40,10,30,20],.95),40)
         self.assertIsNone(report.p([]))
 
+    def test_provenance_carries_manifest_source_fixture_and_settings(self):
+        manifest = {'source': 'abc123', 'sourceHashes': {'core.ts': 'h1'}, 'fixturesHash': 'fx', 'maxRounds': 6,
+                    'deadlineMs': 30000, 'budgetUSD': 0.5, 'repeats': 1,
+                    'selectedModels': [{'id': 'other', 'model': 'x'}, {'id': 'p', 'model': 'm', 'effort': 'low'}]}
+        r = report.provenance(manifest, 'p')
+        self.assertEqual((r['source'], r['fixturesHash'], r['sourceHashes'], r['maxRounds']), ('abc123', 'fx', {'core.ts': 'h1'}, 6))
+        self.assertEqual(r['model'], {'id': 'p', 'model': 'm', 'effort': 'low'})
+        self.assertIsNone(report.provenance({}, 'p')['model'])
+
 if __name__ == '__main__':
     unittest.main()

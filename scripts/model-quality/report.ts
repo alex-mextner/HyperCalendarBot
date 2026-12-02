@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { z } from 'zod';
 import { toolSchemas } from '../../src/services/ai/tool-schemas.ts';
+import { jsonCodec } from '../../src/utils/json-codec.ts';
 import { evaluate, summarize } from './core.ts';
 import { fixtures } from './fixtures.ts';
 import { candidates } from './models.ts';
@@ -53,10 +54,11 @@ const fileHashes: { [key: string]: string } = {};
 function lines<T>(file: string, schema: z.ZodType<T>): T[] {
   const text = readFileSync(file, 'utf8');
   fileHashes[file.slice(root.length + 1)] = createHash('sha256').update(text).digest('hex');
+  const codec = jsonCodec(schema);
   return text
     .split('\n')
     .filter(Boolean)
-    .map((line) => schema.parse(JSON.parse(line)));
+    .map((line) => codec.parse(line));
 }
 const byId = new Map(fixtures.map((f) => [f.id, f]));
 const datasets = [];
@@ -166,9 +168,9 @@ for (const name of [
       ];
     }),
   );
-  const manifest = z
-    .object({ requestCount: z.number(), spentEnvelopeUSD: z.number() })
-    .parse(JSON.parse(readFileSync(`${root}/${name}/summary.json`, 'utf8')));
+  const manifest = jsonCodec(z.object({ requestCount: z.number(), spentEnvelopeUSD: z.number() })).parse(
+    readFileSync(`${root}/${name}/summary.json`, 'utf8'),
+  );
   totalRequests += manifest.requestCount;
   accountingEnvelope += manifest.spentEnvelopeUSD;
   datasets.push({
@@ -192,7 +194,7 @@ for (const name of diagnosticNames) {
   totalRequests += rows.length;
   const log = readFileSync(`${root}/${name}.log`, 'utf8');
   const match = log.match(/DIAGNOSTIC_COMPLETE (\{[^\n]+\})/);
-  if (match) accountingEnvelope += z.object({ accountedUSD: z.number() }).parse(JSON.parse(match[1]!)).accountedUSD;
+  if (match) accountingEnvelope += jsonCodec(z.object({ accountedUSD: z.number() })).parse(match[1]!).accountedUSD;
   diagnostics.push({ name, rows });
 }
 const report = {

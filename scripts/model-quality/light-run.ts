@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import OpenAI from 'openai';
 import { z } from 'zod';
+import { jsonCodec } from '../../src/utils/json-codec.ts';
 import { gradeLight, instructions, lightCases, lightSchemas } from './light-cases.ts';
 import { candidates } from './models.ts';
 import { billedOutputUpperEstimate } from './usage.ts';
@@ -13,6 +14,7 @@ const selected = ['groq-20-low', 'gemini25-none', 'gemini35-lite-low', 'groq-qwe
 const repeats = 3,
   capUSD = 0.3;
 let accounted = 0;
+const jsonContentCodec = jsonCodec(z.json());
 interface LightRow {
   candidate: string;
   model?: string;
@@ -75,10 +77,8 @@ for (const id of selected) {
         const response = await client.chat.completions.create(payload, { signal: AbortSignal.timeout(8000) });
         const choice = response.choices[0];
         const content = choice?.message.content ?? '';
-        let parsed: unknown = null;
-        try {
-          parsed = JSON.parse(content);
-        } catch {}
+        const decoded = jsonContentCodec.safeParse(content);
+        const parsed = decoded.success ? decoded.data : null;
         const usage = response.usage;
         const cost = usage
           ? (usage.prompt_tokens * c.inputPrice +
