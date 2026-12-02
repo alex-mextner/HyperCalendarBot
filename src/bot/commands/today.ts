@@ -17,7 +17,7 @@ import type { WeatherService } from '../../services/weather/weather-service.ts';
 import { getGroupId, isGroup } from '../group-context.ts';
 import type { BotCommandContext } from '../types.ts';
 import { sendAgendaText } from './agenda-text.ts';
-import { commandPictureTransport, pinPicture } from './picture-transport.ts';
+import { commandPictureTransport } from './picture-transport.ts';
 
 async function fetchTodayWeather(
   weatherService: WeatherService | undefined,
@@ -72,13 +72,12 @@ interface TodayImageInput {
   load(): { occurrences: EventOccurrence[]; holidays: HolidayEntry[] };
   dateIso: string;
   user: User;
-  groupRepo: GroupChatRepository | undefined;
   lang: 'en' | 'ru';
 }
 
-/** Queue today's agenda picture (it is sent and pinned when ready); the text answer is already out. */
+/** Queue today's agenda picture (it is sent when ready); the text answer is already out. */
 async function queueTodayImage(ctx: BotCommandContext, input: TodayImageInput): Promise<void> {
-  const { imageDelivery, load, dateIso, user, groupRepo, lang } = input;
+  const { imageDelivery, load, dateIso, user, lang } = input;
   const chatId = user.telegram_id;
   await queuePicture(imageDelivery, {
     ...commandPictureTransport(ctx, chatId),
@@ -92,7 +91,6 @@ async function queueTodayImage(ctx: BotCommandContext, input: TodayImageInput): 
       const { occurrences, holidays } = load();
       return dayImageJob(occurrences, dateIso, user.timezone, lang, chatId, holidays);
     },
-    onSent: (messageId) => pinPicture(ctx, chatId, messageId, groupRepo, false),
   });
 }
 
@@ -140,7 +138,7 @@ export async function handleToday(
   await sendAgendaText(ctx, text);
 
   if (imageDelivery) {
-    await queueTodayImage(ctx, { imageDelivery, load, dateIso, user, groupRepo, lang });
+    await queueTodayImage(ctx, { imageDelivery, load, dateIso, user, lang });
   }
 }
 

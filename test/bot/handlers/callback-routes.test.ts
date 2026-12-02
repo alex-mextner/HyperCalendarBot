@@ -1,4 +1,5 @@
 import { describe, expect, mock, test } from 'bun:test';
+import { TZDate } from '@date-fns/tz';
 import { createCallbackHandler } from '../../../src/bot/handlers/callback.handler';
 import type { ImageDelivery } from '../../../src/services/image/image-delivery.ts';
 import { asCallbackContext } from '../../fixtures/doubles.ts';
@@ -22,6 +23,7 @@ function makeEventService(overrides: { [key: string]: unknown } = {}) {
   return {
     getEvent: mock(() => null),
     getEventsForDay: mock(() => []),
+    getEventsForWeek: mock(() => []),
     getEventsInRange: mock(() => []),
     editOccurrence: mock(() => null),
     splitRecurrence: mock(() => null),
@@ -452,7 +454,7 @@ describe('IMG_DAILY callback', () => {
 
 describe('IMG_WEEKLY callback', () => {
   test('answers the tap at once, queues the picture and delivers it when the render ends', async () => {
-    const eventService = makeEventService({ getEventsInRange: mock(() => []) });
+    const eventService = makeEventService({ getEventsForWeek: mock(() => []) });
     const { delivery, renderer, release } = gatedDelivery();
     const tapped = makeTappedMessage();
     const ctx = makeCtx('imw:2026-03-09', 'en', { message: tapped.message });
@@ -461,6 +463,7 @@ describe('IMG_WEEKLY callback', () => {
     await handler(ctx as never);
 
     expect(ctx.answer).toHaveBeenCalledTimes(1);
+    expect(eventService.getEventsForWeek).toHaveBeenCalledWith(100, new TZDate(2026, 2, 9, 12, 'UTC'), 'UTC');
     expect(renderer.renderDirect).toHaveBeenCalledTimes(1);
     expect(tapped.photos()).toBe(0);
 
@@ -471,7 +474,7 @@ describe('IMG_WEEKLY callback', () => {
   });
 
   test('a render failure sends one note', async () => {
-    const eventService = makeEventService({ getEventsInRange: mock(() => []) });
+    const eventService = makeEventService({ getEventsForWeek: mock(() => []) });
     const { delivery, fail } = gatedDelivery();
     const tapped = makeTappedMessage();
     const ctx = makeCtx('imw:2026-03-09', 'en', { message: tapped.message });
@@ -486,13 +489,14 @@ describe('IMG_WEEKLY callback', () => {
   });
 
   test('missing message context fails closed before event selection or rendering', async () => {
-    const eventService = makeEventService({ getEventsInRange: mock(() => []) });
+    const eventService = makeEventService({ getEventsForWeek: mock(() => []) });
     const { delivery, renderer } = gatedDelivery();
     const ctx = makeCtx('imw:2026-03-09', 'en');
     const handler = makeHandler({ eventService, imageDelivery: delivery });
     await handler(ctx as never);
     expect(ctx.answer).toHaveBeenCalledTimes(1);
     expect(eventService.getEventsForDay).not.toHaveBeenCalled();
+    expect(eventService.getEventsForWeek).not.toHaveBeenCalled();
     expect(eventService.getEventsInRange).not.toHaveBeenCalled();
     expect(renderer.renderDirect).not.toHaveBeenCalled();
   });
@@ -510,7 +514,7 @@ describe('IMG_WEEKLY callback', () => {
       run: (delivery, requestId) => {
         const ctx = makeCtx('imw:2026-03-09', 'en', { message: tapped.message });
         const handler = makeHandler({
-          eventService: makeEventService({ getEventsInRange: mock(() => []) }),
+          eventService: makeEventService({ getEventsForWeek: mock(() => []) }),
           imageDelivery: delivery,
         });
         return handler(asCallbackContext({ ...ctx, id: `cb-${requestId}` }));

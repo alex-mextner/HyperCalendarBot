@@ -30,6 +30,7 @@ import type { ConversationLogger } from '../conversation-logger.ts';
 import type { EventService } from '../event/event-service.ts';
 import type { GroupMemberService } from '../group/member-service.ts';
 import type { HolidayService } from '../holiday/holiday-service.ts';
+import type { CreationPreviewBatch } from '../image/creation-preview.ts';
 import type { ImageDelivery } from '../image/image-delivery.ts';
 import type { EventSummary } from '../intent/variable-resolver.ts';
 import type { AddressCache } from '../location/address-cache.ts';
@@ -230,6 +231,7 @@ export interface AgentContext {
   verifiedRecipientIds?: Set<number>;
   /** Events create_event made during this run; undoing them needs no delete confirmation. */
   createdEventIds?: Set<number>;
+  creationPreview?: CreationPreviewBatch;
   /**
    * `intent_workflow`: a code-defined intent runs the tools after its own confirmation step,
    * so delete_event does not demand the bot-rendered delete list.
@@ -445,7 +447,12 @@ export type InvitationKeyboardVariant =
   | { kind: 'group'; eventId: number; place: EventPlace | null };
 
 export interface TelegramSender {
-  sendMessage(chatId: number, text: string, parseMode?: ParseMode): Promise<{ message_id: number }>;
+  sendMessage(
+    chatId: number,
+    text: string,
+    parseMode?: ParseMode,
+    topicThreadId?: number,
+  ): Promise<{ message_id: number }>;
   sendMessageWithKeyboard?(
     chatId: number,
     text: string,
@@ -460,9 +467,15 @@ export interface TelegramSender {
     userId?: number,
   ): Promise<{ message_id: number }>;
   sendUserPicker?(chatId: number, text: string, requestId: number): Promise<{ message_id: number }>;
-  sendDocument?(chatId: number, document: File, caption: string): Promise<{ message_id: number }>;
-  sendPhoto?(chatId: number, photo: File): Promise<{ message_id: number }>;
+  sendDocument?(
+    chatId: number,
+    document: File,
+    caption: string,
+    topicThreadId?: number,
+  ): Promise<{ message_id: number }>;
+  sendPhoto?(chatId: number, photo: File, topicThreadId?: number): Promise<{ message_id: number }>;
   pinChatMessage?(chatId: number, messageId: number, options: { disable_notification: boolean }): Promise<true>;
+  unpinChatMessage?(chatId: number, messageId: number): Promise<true>;
   sendInvitation?(
     inviteeId: number,
     text: string,

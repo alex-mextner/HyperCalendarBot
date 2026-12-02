@@ -20,6 +20,7 @@ import { confirmRecipientApproval, finishRecipientApproval } from '../../../serv
 import { executeTool } from '../../../services/ai/tool-executor.ts';
 import { pauseStateFromGramioRecord } from '../../../services/scene-pause.ts';
 import { cmdLogger } from '../../../utils/logger.ts';
+import { forumTopicId } from '../../forum-topic.ts';
 import { isGroup } from '../../group-context.ts';
 import type { BotCallbackContext } from '../../types.ts';
 import { continueWithAgent } from '../agent-continuation.ts';
@@ -278,6 +279,9 @@ export function registerAiRoutes(dispatch: CallbackDispatch, deps: CallbackRoute
         user,
         `Confirmed recipient Telegram ID ${approved.recipientId} for event ${approved.eventId}. Send that invitation with force=true${approved.ownerId === undefined ? '' : ` and owner_id ${approved.ownerId}`}; do not change the ID or use a conflicting username.`,
         agentContinuation,
+        user.telegram_id,
+        undefined,
+        Number(ctx.chatId) === user.telegram_id ? forumTopicId(ctx) : undefined,
       );
       finishRecipientApproval(payload, false);
     } catch (error) {
@@ -315,7 +319,13 @@ export function registerAiRoutes(dispatch: CallbackDispatch, deps: CallbackRoute
       chatId,
       chosen.map((target) => target.eventId),
     );
-    const groupInfo = chatId === user.telegram_id ? undefined : { isGroup: true, groupChatId: chatId };
+    const topicThreadId = forumTopicId(ctx);
+    const groupInfo =
+      chatId !== user.telegram_id
+        ? { isGroup: true, groupChatId: chatId, topicThreadId }
+        : topicThreadId === undefined
+          ? undefined
+          : { isGroup: false, topicThreadId };
     const agentCtx = agentContinuation.buildContext(user, chatId, '', groupInfo);
     const deleted: DeleteTarget[] = [];
     const failed: DeleteTarget[] = [];
@@ -335,6 +345,7 @@ export function registerAiRoutes(dispatch: CallbackDispatch, deps: CallbackRoute
       agentContinuation,
       chatId,
       agentCtx.changedDays,
+      topicThreadId,
     ).catch((err: unknown) => cmdLogger.error({ err }, 'AI continuation after delete confirmation failed'));
   });
 

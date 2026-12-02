@@ -1,3 +1,4 @@
+import { forumTopicId } from '../../forum-topic.ts';
 // src/bot/handlers/callback/agenda-routes.ts
 // Agenda callbacks: daily/weekly image views and the share navigator (today/tomorrow/week).
 
@@ -7,16 +8,16 @@ import { CB, t } from '../../../config/constants.ts';
 import type { User } from '../../../database/types.ts';
 import { enrichAgenda, enrichAgendaEvents } from '../../../services/event/agenda-enrichment.ts';
 import { formatDayAgenda, formatEventDetail, formatWeekAgenda } from '../../../services/event/formatters.ts';
-import { formatWeekLabel, mapDailyAgendaData, mapWeeklyOverviewData } from '../../../services/image/data-mapper.ts';
+import { formatWeekLabel, mapDailyAgendaData } from '../../../services/image/data-mapper.ts';
 import type { ImageDelivery } from '../../../services/image/image-delivery.ts';
 import type { PictureRequest } from '../../../services/image/queue-picture.ts';
 import { queuePicture } from '../../../services/image/queue-picture.ts';
-import { getDayRangeUtc, getWeekRangeUtc, localCalendarWeekDays } from '../../../utils/date.ts';
+import { weekImageJob } from '../../../services/image/render-week.ts';
+import { getDayRangeUtc, getWeekRangeUtc } from '../../../utils/date.ts';
 import type { ImageRenderJob } from '../../../worker/image-render.queue.ts';
 import { getTheme } from '../../../worker/templates/themes.ts';
 import { sendAgendaText } from '../../commands/agenda-text.ts';
-import { pinPicture } from '../../commands/picture-transport.ts';
-import { getGroupId, isGroup } from '../../group-context.ts';
+import { getGroupId } from '../../group-context.ts';
 import type { BotCallbackContext } from '../../types.ts';
 import type { CallbackDispatch, CallbackRouteDeps } from './types.ts';
 
@@ -76,13 +77,13 @@ export function registerAgendaRoutes(dispatch: CallbackDispatch, deps: CallbackR
     await queuePicture(imageDelivery, {
       ...picture,
       chatId,
+      topicThreadId: forumTopicId(message),
       language: lang,
       requestId: ctx.id,
       dataOwner: view.groupId === undefined ? user.telegram_id : 'group',
       sendPhoto: async (file) => (await message.sendPhoto(file)).id,
       sendDocument: async (file, options) => (await message.sendDocument(file, options)).id,
       notify: (text) => message.send(text),
-      onSent: (messageId) => pinPicture(ctx, chatId, messageId, groupRepo, isGroup(ctx)),
     });
   }
 
@@ -158,44 +159,19 @@ export function registerAgendaRoutes(dispatch: CallbackDispatch, deps: CallbackR
     if (!view) return;
     const { timezone, groupId } = view;
 
-    // Read the agenda when the render starts, and again if the calendar changes while it renders.
+    const now = new Date();
+    // Reload content if the calendar changes, while keeping one presentation clock for this request.
     const buildJob = (): ImageRenderJob => {
-      const now = new Date();
       const [year, month, day] = weekStartIso.split('-').map(Number);
       const weekStartDate = new TZDate(year!, month! - 1, day!, 12, timezone);
-      const { start, end } = getWeekRangeUtc(weekStartDate, timezone);
       const occurrences = enrichAgenda(
         groupId === undefined
-          ? eventService.getEventsInRange(user.telegram_id, start, end)
-          : eventService.getEventsInRangeForGroup(groupId, start, end),
+          ? eventService.getEventsForWeek(user.telegram_id, weekStartDate, timezone)
+          : eventService.getEventsForWeekForGroup(groupId, weekStartDate, timezone),
         { userId: user.telegram_id, language: lang, groupId },
         eventService.agendaRepository,
       );
-
-      const occurrencesByDay = new Map<string, typeof occurrences>();
-      for (const dayKey of localCalendarWeekDays(start, timezone)) {
-        occurrencesByDay.set(dayKey, []);
-      }
-      for (const occ of occurrences) {
-        const occDate = new TZDate(new Date(occ.occurrence_start), timezone).toISOString().slice(0, 10);
-        const dayList = occurrencesByDay.get(occDate);
-        if (dayList) {
-          dayList.push(occ);
-        }
-      }
-
-      const userNow = new TZDate(now, timezone);
-      const todayIso = userNow.toISOString().slice(0, 10);
-
-      const data = mapWeeklyOverviewData({
-        occurrencesByDay,
-        weekStartIso,
-        timezone,
-        locale: user.language as 'ru' | 'en',
-        theme: getTheme(),
-        todayIso,
-      });
-      return { type: 'weekly-overview', data, userId: user.telegram_id };
+      return weekImageJob(occurrences, weekStartIso, timezone, lang, user.telegram_id, undefined, { now });
     };
 
     await queueAgendaImage(ctx, imageDelivery, lang, user, view, {
@@ -224,7 +200,9 @@ export function registerAgendaRoutes(dispatch: CallbackDispatch, deps: CallbackR
         ? subAction === 'week'
           ? eventService.getEventsForWeek(user.telegram_id, date, timezone)
           : eventService.getEventsForDay(user.telegram_id, date, timezone)
-        : eventService.getEventsInRangeForGroup(groupId, start, end),
+        : subAction === 'week'
+          ? eventService.getEventsForWeekForGroup(groupId, date, timezone)
+          : eventService.getEventsInRangeForGroup(groupId, start, end),
       viewer,
       eventService.agendaRepository,
     );

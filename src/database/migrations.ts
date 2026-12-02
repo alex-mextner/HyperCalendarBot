@@ -1209,4 +1209,26 @@ export const migrations: Migration[] = [
       db.exec('ALTER TABLE ai_usage_events ADD COLUMN credential_id TEXT');
     },
   },
+  {
+    name: '072_weekly_calendar_pins',
+    up(db) {
+      db.exec('ALTER TABLE image_deliveries ADD COLUMN creation_generation INTEGER NOT NULL DEFAULT 0');
+      db.exec('ALTER TABLE image_deliveries ADD COLUMN weekly_pin_generation INTEGER NOT NULL DEFAULT 0');
+      db.exec('ALTER TABLE image_deliveries ADD COLUMN topic_thread_id INTEGER NOT NULL DEFAULT 0');
+      db.exec(`CREATE TABLE weekly_calendar_pins (
+        chat_id INTEGER NOT NULL,
+        topic_thread_id INTEGER NOT NULL DEFAULT 0,
+        generation INTEGER NOT NULL,
+        pinned_generation INTEGER NOT NULL DEFAULT 0,
+        message_id INTEGER,
+        PRIMARY KEY (chat_id, topic_thread_id)
+      )`);
+      db.exec(`CREATE TABLE weekly_calendar_pin_cleanup (
+        chat_id INTEGER NOT NULL,
+        topic_thread_id INTEGER NOT NULL DEFAULT 0,
+        message_id INTEGER NOT NULL,
+        PRIMARY KEY (chat_id, topic_thread_id, message_id)
+      )`);
+    },
+  },
 ];

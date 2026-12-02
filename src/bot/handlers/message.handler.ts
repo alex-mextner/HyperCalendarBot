@@ -1,3 +1,4 @@
+import { forumTopicId } from '../forum-topic.ts';
 // src/bot/handlers/message.handler.ts
 
 import { TZDate } from '@date-fns/tz';
@@ -401,6 +402,7 @@ export function createMessageHandler(deps: MessageHandlerDeps) {
       isGroup,
       messageText,
       incomingMessageId: incomingMsgId,
+      topicThreadId: forumTopicId(ctx),
     });
     const layers = [...(intentLayer ? [intentLayer] : []), ...staticLayers];
 
@@ -409,7 +411,7 @@ export function createMessageHandler(deps: MessageHandlerDeps) {
           isGroup: true as const,
           groupChatId: chatId,
           groupTitle: chatTitle,
-          topicThreadId: ctx.threadId,
+          topicThreadId: forumTopicId(ctx),
           onBotResponse: groupSessionResponseTracker(deps, chatId, user.telegram_id),
         }
       : undefined;
