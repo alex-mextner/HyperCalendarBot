@@ -321,7 +321,7 @@ names that provider and model times the reported tokens (`estimateCostMicroUsd`,
 is never written as 0 and a failed attempt that was billed carries its cost. Reading: `bun scripts/report-ai-usage.ts [--days N] [--json]` (read-only, per
 provider:model counts, errors by class, token sums with the answers that reported none counted apart, cost (`—` when unknown, with a
 count of answers without a cost next to a partial sum), p50/p95, a Roles section of cost and latency per role and provider once any
-row has a role (role-less rows are `legacy`), and one verdict per provider that says `no traffic in window` for a provider that served nothing; it refuses a database that has not run 067) and the
+row has a role (role-less rows are `legacy`), and one verdict per provider that says `no traffic in window` for a provider that served nothing; it refuses a database that has not run 068) and the
 admin-only Telegram command `/ai_stats [days]` (same report, `t(lang).aiStats`, fail closed). Claude is second in the
 default order and gets no traffic while z.ai answers, so prove it alive with the real code path:
 `AI_SMART_CHAIN=claude AI_FAST_CHAIN=claude bun scripts/probe-ai-chain.ts --usage-database <temp.db> --expect-provider claude [--smart]`
@@ -329,6 +329,21 @@ prints the probe result and the `ai_usage_events` row it wrote (never point it a
 Rows (and the report) of retired providers such as `gemini` and `groq` stay readable: the report lists any provider id
 found in the rows after the configured ones. The retired `gemini_usage` table lives only in the sidecar
 `<DATABASE_PATH>.gemini-quota.sqlite`, which no code opens any more; it is left on disk untouched (delete the file by hand when convenient).
+
+**Speed and prompt size** (migration 068, same column names and meaning as ExpenseSyncBot's ledger): `first_token_ms` is the request start to
+the first content or tool-call delta of the attempt, `generation_ms` the first to the last such delta (the usage-only trailer chunk is not one),
+both measured by `consumeStream` in `streaming.ts` and written on answered attempts only; failed and skipped attempts, and rows from before 068,
+keep NULL (a measured 0 is 0). Tokens per second is derived at read time, never stored: `outputTokensPerS` in `usage-report.ts` is
+`(completion_tokens − reasoning_tokens) × 1000 / generation_ms` — reasoning is billed inside completion tokens but is not streamed, so it is not
+in the window — and NULL when a side is unknown, the window is under `MIN_GENERATION_MS` (50) or no visible token is left. The reports show
+n, p50 and p95 per provider:model and per role for total duration, first token and generation speed; unknown rows are never counted as zero.
+`system_prompt_tokens`, `tool_catalog_tokens`, `history_tokens`, `user_tokens`, `tool_count` and `message_count` are the **estimated** size of
+the request (`prompt-size.ts` on `token-estimate.ts`; the provider's `prompt_tokens` stays the truth), computed once per `aiStreamRound` from the
+assembled messages and tools: system = system/developer messages, tool catalog = the serialized `tools`, user = the last message when it is the
+user's (else 0), history = every other message including assistant tool calls and tool results; text only, no image bytes, no prompt text stored.
+NULL on skipped attempts and on older rows. The reports show p50/p95 of the estimated total, the tool catalog's share of the summed prompt and
+the median of each component, so the effect of a compaction can be measured. The `AI model call metric` log line also carries `firstTokenMs` and
+`generationMs`.
 
 **Cost risk of the order**: while z.ai is out of quota (its circuit is open, skipped silently) Claude is the de-facto
 primary and every request is paid for. Claude keeps its `CLAUDE_MAX_OUTPUT_TOKENS` (128000) `max_tokens` and its thinking

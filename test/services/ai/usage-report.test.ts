@@ -1,7 +1,12 @@
 // test/services/ai/usage-report.test.ts
 import { describe, expect, test } from 'bun:test';
 import { AI_USAGE_RETENTION_DAYS, type AiUsageEvent } from '../../../src/database/repositories/ai-usage.repository.ts';
-import { parseReportDays, summarizeAiUsage } from '../../../src/services/ai/usage-report.ts';
+import {
+  MIN_GENERATION_MS,
+  outputTokensPerS,
+  parseReportDays,
+  summarizeAiUsage,
+} from '../../../src/services/ai/usage-report.ts';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const NOW = 100 * DAY_MS;
@@ -24,6 +29,14 @@ function event(overrides: Partial<AiUsageEvent> = {}): AiUsageEvent {
     reasoningTokens: null,
     cachedTokens: null,
     requestId: null,
+    firstTokenMs: null,
+    generationMs: null,
+    systemPromptTokens: null,
+    toolCatalogTokens: null,
+    historyTokens: null,
+    userTokens: null,
+    toolCount: null,
+    messageCount: null,
     role: null,
     preset: null,
     costMicroUsd: null,
@@ -390,5 +403,168 @@ describe('parseReportDays', () => {
     '1e2',
   ])('refuses %s, so a mistyped window is never silently widened', (raw) => {
     expect(parseReportDays(raw)).toBeNull();
+  });
+});
+
+describe('outputTokensPerS', () => {
+  const row = (overrides: Partial<AiUsageEvent>) =>
+    event({ completionTokens: 100, reasoningTokens: null, generationMs: 2000, ...overrides });
+
+  test('is completion tokens over the generation window, per second', () => {
+    expect(outputTokensPerS(row({}))).toBe(50);
+  });
+
+  test('reasoning tokens are billed in completion tokens but not in the window, so they are taken out', () => {
+    expect(outputTokensPerS(row({ reasoningTokens: 60 }))).toBe(20);
+  });
+
+  test('a reported zero reasoning count changes nothing', () => {
+    expect(outputTokensPerS(row({ reasoningTokens: 0 }))).toBe(50);
+  });
+
+  test('is unknown when the tokens or the window are unknown, never 0', () => {
+    expect(outputTokensPerS(row({ completionTokens: null }))).toBeNull();
+    expect(outputTokensPerS(row({ generationMs: null }))).toBeNull();
+  });
+
+  test('is unknown when no visible token is left after the reasoning is taken out', () => {
+    expect(outputTokensPerS(row({ reasoningTokens: 100 }))).toBeNull();
+    expect(outputTokensPerS(row({ reasoningTokens: 130 }))).toBeNull();
+    expect(outputTokensPerS(row({ completionTokens: 0 }))).toBeNull();
+  });
+
+  test('is unknown when the window is shorter than the measurement can resolve', () => {
+    expect(MIN_GENERATION_MS).toBe(50);
+    expect(outputTokensPerS(row({ generationMs: 49 }))).toBeNull();
+    expect(outputTokensPerS(row({ generationMs: 0 }))).toBeNull();
+    expect(outputTokensPerS(row({ generationMs: 50, completionTokens: 5 }))).toBe(100);
+  });
+});
+
+describe('summarizeAiUsage — speed', () => {
+  const timed = (firstTokenMs: number | null, generationMs: number | null, completionTokens: number | null) =>
+    event({ provider: 'claude', model: 'claude-haiku-5-5', firstTokenMs, generationMs, completionTokens });
+
+  test('percentiles of first token and tokens per second count only rows that have a value', () => {
+    const rows = [
+      timed(400, 1000, 50),
+      timed(600, 1000, 100),
+      timed(800, 1000, 150),
+      timed(1000, 1000, 200),
+      timed(null, null, 80),
+      timed(900, null, null),
+    ];
+
+    const group = groupOf(rows, 'claude:claude-haiku-5-5');
+
+    expect(group.firstToken).toEqual({ rows: 5, p50Ms: 800, p95Ms: 1000 });
+    expect(group.generationSpeed).toEqual({ rows: 4, p50TokensPerS: 100, p95TokensPerS: 200 });
+    expect(group.durationRows).toBe(6);
+  });
+
+  test('a group with no timing reports null percentiles and zero rows, not zero milliseconds', () => {
+    const group = groupOf([event({ provider: 'zai' })], 'zai:glm-5.1');
+    expect(group.firstToken).toEqual({ rows: 0, p50Ms: null, p95Ms: null });
+    expect(group.generationSpeed).toEqual({ rows: 0, p50TokensPerS: null, p95TokensPerS: null });
+  });
+
+  test('a failed attempt never contributes to speed, even if a value were stored on it', () => {
+    const rows = [
+      timed(500, 1000, 100),
+      { ...timed(1, 1000, 10), outcome: 'error' as const, errorClass: 'empty' as const },
+    ];
+    const group = groupOf(rows, 'claude:claude-haiku-5-5');
+    expect(group.firstToken.rows).toBe(1);
+    expect(group.generationSpeed.rows).toBe(1);
+  });
+
+  test('reasoning tokens are taken out of the speed numerator', () => {
+    const rows = [
+      event({
+        provider: 'claude',
+        model: 'm',
+        firstTokenMs: 2000,
+        generationMs: 1000,
+        completionTokens: 300,
+        reasoningTokens: 200,
+      }),
+    ];
+    expect(groupOf(rows, 'claude:m').generationSpeed).toEqual({ rows: 1, p50TokensPerS: 100, p95TokensPerS: 100 });
+  });
+
+  test('roles carry the same speed statistics', () => {
+    const rows = [
+      event({ role: 'executor', firstTokenMs: 300, generationMs: 1000, completionTokens: 100 }),
+      event({ role: 'planner', firstTokenMs: 900, generationMs: 1000, completionTokens: 20 }),
+    ];
+    const { roles } = summarizeAiUsage(rows, WINDOW);
+    expect(roles.find((r) => r.role === 'executor')?.firstToken).toEqual({ rows: 1, p50Ms: 300, p95Ms: 300 });
+    expect(roles.find((r) => r.role === 'planner')?.generationSpeed.p50TokensPerS).toBe(20);
+  });
+});
+
+describe('summarizeAiUsage — prompt size', () => {
+  const sized = (system: number, tools: number, history: number, user: number, overrides: Partial<AiUsageEvent> = {}) =>
+    event({
+      provider: 'claude',
+      model: 'claude-sonnet-5-5',
+      systemPromptTokens: system,
+      toolCatalogTokens: tools,
+      historyTokens: history,
+      userTokens: user,
+      toolCount: 30,
+      messageCount: 6,
+      ...overrides,
+    });
+
+  test('percentiles of the estimated total and per component, and the tool catalog share of the prompt', () => {
+    const rows = [
+      sized(100, 600, 200, 100),
+      sized(100, 800, 100, 0),
+      sized(100, 700, 150, 50),
+      sized(100, 900, 100, 0),
+    ];
+
+    const { promptSize } = groupOf(rows, 'claude:claude-sonnet-5-5');
+
+    expect(promptSize.rows).toBe(4);
+    expect(promptSize.p50Tokens).toBe(1000);
+    expect(promptSize.p95Tokens).toBe(1100);
+    expect(promptSize.toolCatalogShare).toBeCloseTo(3000 / 4100, 10);
+    expect(promptSize.p50).toEqual({ system: 100, toolCatalog: 700, history: 100, user: 0 });
+  });
+
+  test('rows with any component unknown are left out, never counted as zero', () => {
+    const rows = [
+      sized(100, 600, 200, 100),
+      sized(100, 600, 200, 100, { historyTokens: null }),
+      event({ provider: 'claude', model: 'claude-sonnet-5-5' }),
+    ];
+    const { promptSize } = groupOf(rows, 'claude:claude-sonnet-5-5');
+    expect(promptSize.rows).toBe(1);
+    expect(promptSize.p50Tokens).toBe(1000);
+  });
+
+  test('a group with no sizes reports zero rows and null statistics', () => {
+    expect(groupOf([event()], 'zai:glm-5.1').promptSize).toEqual({
+      rows: 0,
+      p50Tokens: null,
+      p95Tokens: null,
+      toolCatalogShare: null,
+      p50: { system: null, toolCatalog: null, history: null, user: null },
+    });
+  });
+
+  test('a failed attempt that sent the request counts; a skipped one never does', () => {
+    const rows = [
+      sized(100, 600, 200, 100, { outcome: 'error', errorClass: 'server' }),
+      sized(1, 1, 1, 1, { outcome: 'skipped', skipReason: 'circuit_open' }),
+    ];
+    expect(groupOf(rows, 'claude:claude-sonnet-5-5').promptSize.rows).toBe(1);
+  });
+
+  test('roles carry the same prompt-size statistics', () => {
+    const { roles } = summarizeAiUsage([sized(100, 600, 200, 100, { role: 'executor' })], WINDOW);
+    expect(roles[0]?.promptSize.rows).toBe(1);
   });
 });

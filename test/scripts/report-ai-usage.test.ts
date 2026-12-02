@@ -35,6 +35,14 @@ function event(overrides: Partial<AiUsageEvent> = {}): AiUsageEvent {
     role: null,
     preset: null,
     costMicroUsd: null,
+    firstTokenMs: null,
+    generationMs: null,
+    systemPromptTokens: null,
+    toolCatalogTokens: null,
+    historyTokens: null,
+    userTokens: null,
+    toolCount: null,
+    messageCount: null,
     ...overrides,
   };
 }
@@ -147,7 +155,64 @@ describe('scripts/report-ai-usage.ts', () => {
     expect(run('--database', database).stdout).toContain('executor · zai');
   });
 
+  test('--json and the text report carry first-token, generation speed and prompt-size statistics with their n', () => {
+    const database = databaseWith([
+      event({
+        provider: 'claude',
+        model: 'claude-haiku-5-5',
+        firstTokenMs: 640,
+        generationMs: 1000,
+        completionTokens: 120,
+        systemPromptTokens: 500,
+        toolCatalogTokens: 8500,
+        historyTokens: 900,
+        userTokens: 100,
+      }),
+      event({ provider: 'claude', model: 'claude-haiku-5-5' }),
+    ]);
+
+    const json = JSON.parse(run('--database', database, '--json').stdout) as {
+      models: {
+        model: string;
+        durationRows: number;
+        firstToken: unknown;
+        generationSpeed: unknown;
+        promptSize: unknown;
+      }[];
+    };
+    const haiku = json.models.find((m) => m.model === 'claude-haiku-5-5');
+
+    expect(haiku?.durationRows).toBe(2);
+    expect(haiku?.firstToken).toEqual({ rows: 1, p50Ms: 640, p95Ms: 640 });
+    expect(haiku?.generationSpeed).toEqual({ rows: 1, p50TokensPerS: 120, p95TokensPerS: 120 });
+    expect(haiku?.promptSize).toEqual({
+      rows: 1,
+      p50Tokens: 10000,
+      p95Tokens: 10000,
+      toolCatalogShare: 0.85,
+      p50: { system: 500, toolCatalog: 8500, history: 900, user: 100 },
+    });
+    const text = run('--database', database).stdout;
+    expect(text).toContain('first token (n=1): p50 640 ms');
+    expect(text).toContain('generation (n=1): p50 120 tok/s');
+    expect(text).toContain('tool catalog 85%');
+  });
+
   test('a database that has the ledger but not migration 067 is reported as such', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'hcb-ai-usage-'));
+    dirs.push(dir);
+    const path = join(dir, 'calendar.db');
+    const db = new Database(path);
+    runMigrations(db, migrations.slice(0, -2));
+    db.close();
+
+    const result = run('--database', path);
+
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr).toContain('067_ai_usage_role_preset_cost');
+  });
+
+  test('a database that has migration 067 but not 068 is reported as such', () => {
     const dir = mkdtempSync(join(tmpdir(), 'hcb-ai-usage-'));
     dirs.push(dir);
     const path = join(dir, 'calendar.db');
@@ -158,7 +223,7 @@ describe('scripts/report-ai-usage.ts', () => {
     const result = run('--database', path);
 
     expect(result.exitCode).toBe(1);
-    expect(result.stderr).toContain('067_ai_usage_role_preset_cost');
+    expect(result.stderr).toContain('068_ai_usage_speed_prompt_size');
   });
 
   test('a missing database file is an error and is not created', () => {

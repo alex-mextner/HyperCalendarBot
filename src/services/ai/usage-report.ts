@@ -28,6 +28,23 @@ export function parseReportDays(raw: string | undefined): number | null {
   return days >= 1 && days <= AI_USAGE_RETENTION_DAYS ? days : null;
 }
 
+/** Generation windows shorter than this cannot give a meaningful rate: the tokens arrived in one burst. */
+export const MIN_GENERATION_MS = 50;
+
+/**
+ * Output tokens per second over the generation window: (completion − reasoning) tokens × 1000 /
+ * generation_ms. Reasoning is billed inside completion tokens but is not streamed, so it is not in the
+ * window and is taken out. null when the tokens or the window are unknown, the window is under
+ * MIN_GENERATION_MS, or no visible token is left. Never 0 for "don't know".
+ */
+export function outputTokensPerS(
+  row: Pick<AiUsageEvent, 'completionTokens' | 'reasoningTokens' | 'generationMs'>,
+): number | null {
+  if (row.completionTokens === null || row.generationMs === null || row.generationMs < MIN_GENERATION_MS) return null;
+  const visibleTokens = row.completionTokens - (row.reasoningTokens ?? 0);
+  return visibleTokens > 0 ? (visibleTokens * 1000) / row.generationMs : null;
+}
+
 export type ProviderVerdictKind = 'no_traffic' | 'skipped_only' | 'healthy' | 'degraded' | 'failing';
 
 export interface UsageWindow {
@@ -57,6 +74,14 @@ export interface CostTotals {
   unknownRows: number;
 }
 
+export interface PromptSizeStats {
+  rows: number;
+  p50Tokens: number | null;
+  p95Tokens: number | null;
+  toolCatalogShare: number | null;
+  p50: { system: number | null; toolCatalog: number | null; history: number | null; user: number | null };
+}
+
 /** Counts, errors, tokens, cost and latency of one group of attempts. */
 export interface UsageStats {
   attempts: number;
@@ -72,6 +97,21 @@ export interface UsageStats {
   /** Nearest-rank percentiles over the durations of answered attempts. */
   p50DurationMs: number | null;
   p95DurationMs: number | null;
+  /** Answered attempts that carried a duration: the sample behind the duration percentiles. */
+  durationRows: number;
+  /** Time to the first content or tool-call delta; `rows` counts answered attempts that measured it. */
+  firstToken: { rows: number; p50Ms: number | null; p95Ms: number | null };
+  /**
+   * Output tokens per second over the generation window (see `outputTokensPerS`); `rows` counts answered
+   * attempts for which it is known.
+   */
+  generationSpeed: { rows: number; p50TokensPerS: number | null; p95TokensPerS: number | null };
+  /**
+   * Estimated size of the requests (token-estimate.ts, never the provider's count) over attempts that sent a
+   * request and have all four components known: percentiles of the total, the tool catalog's share of the
+   * summed prompt (0..1), and the median of each component. `rows` counts those attempts.
+   */
+  promptSize: PromptSizeStats;
   firstOkAt: number | null;
   lastOkAt: number | null;
   lastError: LastError | null;
@@ -131,6 +171,10 @@ interface Accumulator {
   errorsByClass: { [errorClass in AiErrorClass]?: number };
   skippedByReason: { [reason in AiSkipReason]?: number };
   okDurations: number[];
+  okFirstTokenMs: number[];
+  okTokensPerS: number[];
+  /** Estimated prompt components of every attempt that sent a request and has all four known. */
+  promptSizes: { system: number; toolCatalog: number; history: number; user: number }[];
   tokenSums: { [field in TokenField]: Counter };
   cost: Counter;
   firstOkAt: number | null;
@@ -147,6 +191,9 @@ function newAccumulator(): Accumulator {
     errorsByClass: {},
     skippedByReason: {},
     okDurations: [],
+    okFirstTokenMs: [],
+    okTokensPerS: [],
+    promptSizes: [],
     tokenSums: {
       promptTokens: counter(),
       completionTokens: counter(),
@@ -178,11 +225,23 @@ function add(acc: Accumulator, event: AiUsageEvent): void {
     return;
   }
   const answered = event.outcome === 'ok';
+  const {
+    systemPromptTokens: system,
+    toolCatalogTokens: toolCatalog,
+    historyTokens: history,
+    userTokens: user,
+  } = event;
+  if (system !== null && toolCatalog !== null && history !== null && user !== null) {
+    acc.promptSizes.push({ system, toolCatalog, history, user });
+  }
   for (const field of TOKEN_FIELDS) tally(acc.tokenSums[field], event[field], answered);
   tally(acc.cost, event.costMicroUsd, answered);
   if (answered) {
     acc.ok++;
     if (event.durationMs !== null) acc.okDurations.push(event.durationMs);
+    if (event.firstTokenMs !== null) acc.okFirstTokenMs.push(event.firstTokenMs);
+    const tokensPerS = outputTokensPerS(event);
+    if (tokensPerS !== null) acc.okTokensPerS.push(tokensPerS);
     acc.firstOkAt = acc.firstOkAt === null ? event.at : Math.min(acc.firstOkAt, event.at);
     acc.lastOkAt = acc.lastOkAt === null ? event.at : Math.max(acc.lastOkAt, event.at);
     return;
@@ -218,6 +277,8 @@ function costOf(entry: Counter): CostTotals {
 
 function statsOf(acc: Accumulator): UsageStats {
   const sortedDurations = [...acc.okDurations].sort((a, b) => a - b);
+  const firstTokens = percentilesOf(acc.okFirstTokenMs);
+  const speeds = percentilesOf(acc.okTokensPerS);
   return {
     attempts: acc.ok + acc.errors + acc.skipped,
     ok: acc.ok,
@@ -235,9 +296,38 @@ function statsOf(acc: Accumulator): UsageStats {
     cost: costOf(acc.cost),
     p50DurationMs: nearestRank(sortedDurations, 0.5),
     p95DurationMs: nearestRank(sortedDurations, 0.95),
+    durationRows: sortedDurations.length,
+    firstToken: { rows: firstTokens.rows, p50Ms: firstTokens.p50, p95Ms: firstTokens.p95 },
+    generationSpeed: { rows: speeds.rows, p50TokensPerS: speeds.p50, p95TokensPerS: speeds.p95 },
+    promptSize: promptSizeOf(acc.promptSizes),
     firstOkAt: acc.firstOkAt,
     lastOkAt: acc.lastOkAt,
     lastError: acc.lastError,
+  };
+}
+
+/** Rows are counted only when they carry a value; percentiles are null when there is none. */
+function percentilesOf(values: number[]): { rows: number; p50: number | null; p95: number | null } {
+  const sorted = [...values].sort((a, b) => a - b);
+  return { rows: sorted.length, p50: nearestRank(sorted, 0.5), p95: nearestRank(sorted, 0.95) };
+}
+
+function promptSizeOf(sizes: Accumulator['promptSizes']): PromptSizeStats {
+  const totals = percentilesOf(sizes.map((s) => s.system + s.toolCatalog + s.history + s.user));
+  const median = (pick: (size: Accumulator['promptSizes'][number]) => number) => percentilesOf(sizes.map(pick)).p50;
+  const summedTotal = sizes.reduce((sum, s) => sum + s.system + s.toolCatalog + s.history + s.user, 0);
+  const summedCatalog = sizes.reduce((sum, s) => sum + s.toolCatalog, 0);
+  return {
+    rows: totals.rows,
+    p50Tokens: totals.p50,
+    p95Tokens: totals.p95,
+    toolCatalogShare: summedTotal > 0 ? summedCatalog / summedTotal : null,
+    p50: {
+      system: median((s) => s.system),
+      toolCatalog: median((s) => s.toolCatalog),
+      history: median((s) => s.history),
+      user: median((s) => s.user),
+    },
   };
 }
 

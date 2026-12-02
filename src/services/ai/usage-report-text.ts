@@ -84,7 +84,24 @@ function statsBlock(heading: string, stats: UsageStats, labels: Labels): string[
     if (cost.sumMicroUsd !== null && cost.unknownRows > 0) lines.push(`  ${labels.costUnknown(cost.unknownRows)}`);
   }
   if (stats.p50DurationMs !== null && stats.p95DurationMs !== null) {
-    lines.push(`  ${labels.latency(stats.p50DurationMs, stats.p95DurationMs)}`);
+    lines.push(`  ${labels.latency(stats.durationRows, stats.p50DurationMs, stats.p95DurationMs)}`);
+  }
+  const { firstToken, generationSpeed } = stats;
+  if (firstToken.p50Ms !== null && firstToken.p95Ms !== null) {
+    lines.push(`  ${labels.firstToken(firstToken.rows, firstToken.p50Ms, firstToken.p95Ms)}`);
+  }
+  if (generationSpeed.p50TokensPerS !== null && generationSpeed.p95TokensPerS !== null) {
+    const { rows, p50TokensPerS, p95TokensPerS } = generationSpeed;
+    lines.push(`  ${labels.generationSpeed(rows, Math.round(p50TokensPerS), Math.round(p95TokensPerS))}`);
+  }
+  const { promptSize } = stats;
+  if (promptSize.p50Tokens !== null && promptSize.p95Tokens !== null && promptSize.toolCatalogShare !== null) {
+    const share = `${(promptSize.toolCatalogShare * 100).toFixed(0)}%`;
+    lines.push(`  ${labels.promptSize(promptSize.rows, promptSize.p50Tokens, promptSize.p95Tokens, share)}`);
+    const { system, toolCatalog, history, user } = promptSize.p50;
+    if (system !== null && toolCatalog !== null && history !== null && user !== null) {
+      lines.push(`  ${labels.promptParts(system, toolCatalog, history, user)}`);
+    }
   }
   if (stats.firstOkAt !== null && stats.lastOkAt !== null) {
     lines.push(`  ${labels.okRange(formatInstant(stats.firstOkAt), formatInstant(stats.lastOkAt))}`);

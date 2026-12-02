@@ -62,6 +62,17 @@ try {
     );
     process.exit(1);
   }
+  const migration068Columns = db
+    .query<{ n: number }, []>(
+      "SELECT count(*) AS n FROM pragma_table_info('ai_usage_events') WHERE name IN ('first_token_ms', 'generation_ms', 'system_prompt_tokens', 'tool_catalog_tokens', 'history_tokens', 'user_tokens', 'tool_count', 'message_count')",
+    )
+    .get();
+  if (migration068Columns?.n !== 8) {
+    console.error(
+      'ai_usage_events has no speed or prompt-size columns: this database has not run migration 068_ai_usage_speed_prompt_size yet',
+    );
+    process.exit(1);
+  }
   const untilMs = Date.now();
   const window = { sinceMs: untilMs - days * DAY_MS, untilMs };
   const summary = summarizeAiUsage(new AiUsageRepository(db).iterateSince(window.sinceMs), window);
