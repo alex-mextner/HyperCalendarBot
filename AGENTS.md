@@ -41,8 +41,34 @@ server-run -- bash -c "$HCB && bun test --coverage"   # coverage report
 bun test test/services/intent/intent-learner.test.ts   # local: one file, that's the limit
 ```
 
-`server-run --status` lists the remote checkouts and `server-run --clean` removes them —
-clean up when a task is finished.
+`server-run --status` lists the remote checkouts. The server is shared with other repositories and
+agents: **never run `server-run --clean`** (it ignores `--dry-run` and deletes every repository's
+checkouts, including other tasks' evidence directories). When a task is finished remove only your own
+`~/work/sr/<name>-<hash>` after confirming it is this repository's (`package.json` `"name": "hypercalendarbot"`;
+the directory name is not proof) and that no process uses it.
+
+### Python stage-QA suites on the server (no system git)
+
+`test/python/test_odroid_stage_qa_installer.py` and `test/python/test_stage_qa_browser_installer.py`
+run the installers with the hard-coded `env={"PATH": "/usr/bin:/bin"}` and the installers call `git`.
+The server has no `/usr/bin/git` (its git lives in `~/.local/mamba/envs/tools/bin`), `sudo` needs a
+password and AppArmor blocks unprivileged user namespaces, so both suites fail with
+`git: command not found` under plain `server-run`. Exporting a `PATH` does not help: the tests replace it.
+The least invasive fix is a user-level `proot` that presents a `/usr/bin/git` to the unchanged tests
+(no root, no change to the host). Two details are required: `PROOT_TMP_DIR` outside `/tmp` (the server's
+`/tmp` tmpfs has a per-user quota that is often full) and the GNU coreutils applets bound over the
+default uutils ones (uutils multicall binaries derive their applet name from `/proc/self/exe`, which
+proot's loader breaks). The git wrapper uses an absolute path because the tests set `HOME` to a temporary directory.
+
+```bash
+# once, no root (idempotent; apt-get download and dpkg-deb -x need no privileges):
+ssh ultra@65.21.40.51 'D=$HOME/.local/share/hcb-git-proot; mkdir -p $D/debs $D/root $D/bin $D/tmp && cd $D/debs && apt-get download proot libtalloc2 && for f in *.deb; do dpkg-deb -x $f $D/root; done && printf "#!/bin/sh\nexec %s/.local/mamba/envs/tools/bin/git \"\$@\"\n" "$HOME" > $D/bin/git && chmod +x $D/bin/git'
+
+# every run (verified 2026-11-01: installer suite 24 tests OK, browser-installer suite 37 tests OK; the teardown suite, 10 tests, passes the same way):
+server-run -- bash -c 'P=$HOME/.local/share/hcb-git-proot; export LD_LIBRARY_PATH=$P/root/usr/lib/x86_64-linux-gnu PROOT_NO_SECCOMP=1 PROOT_TMP_DIR=$P/tmp; B=(-b "$P/bin/git:/usr/bin/git"); for f in /usr/lib/cargo/bin/coreutils/*; do n=${f##*/}; [ -x "/usr/bin/gnu$n" ] && B+=(-b "/usr/bin/gnu$n:/usr/bin/$n"); done; for s in test_odroid_stage_qa_installer test_stage_qa_browser_installer; do "$P/root/usr/bin/proot" "${B[@]}" python3 -m unittest discover -s test/python -p $s.py || exit 1; done'
+```
+
+A proot run is slower than a plain one (the installer suite took 82 s instead of 37 s).
 
 ## Branch and worktree cleanup
 
