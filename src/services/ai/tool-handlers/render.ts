@@ -305,23 +305,19 @@ export async function handleRenderMonthImage(
     return { success: false, error: 'Group context required for group scope' };
   }
 
-  let year: number;
-  let month: number;
-  let startUtc: string;
-  let endUtc: string;
+  // Validate the complete supplied date (calendar validity does not depend on the
+  // zone), then select the full LOCAL month in the user's timezone.
+  let calendarDate: Date;
   try {
-    // Validate the complete supplied date, then select the full LOCAL month.
-    const monthDate = localCalendarDate(
-      /^\d{4}-\d{2}$/.test(input.month) ? `${input.month}-01` : input.month,
-      ctx.user.timezone,
-    );
-    year = monthDate.getFullYear();
-    month = monthDate.getMonth();
-    startUtc = new Date(new TZDate(year, month, 1, 0, 0, 0, 0, ctx.user.timezone).getTime()).toISOString();
-    endUtc = new Date(new TZDate(year, month + 1, 1, 0, 0, 0, 0, ctx.user.timezone).getTime()).toISOString();
+    calendarDate = localCalendarDate(/^\d{4}-\d{2}$/.test(input.month) ? `${input.month}-01` : input.month, 'UTC');
   } catch {
+    // The only failure is a malformed or non-existent date: the model gets a fixable answer.
     return { success: false, error: 'Invalid calendar month. Use YYYY-MM or a valid YYYY-MM-DD.' };
   }
+  const year = calendarDate.getFullYear();
+  const month = calendarDate.getMonth();
+  const startUtc = new Date(new TZDate(year, month, 1, 0, 0, 0, 0, ctx.user.timezone).getTime()).toISOString();
+  const endUtc = new Date(new TZDate(year, month + 1, 1, 0, 0, 0, 0, ctx.user.timezone).getTime()).toISOString();
 
   const candidates =
     scope === 'group'
