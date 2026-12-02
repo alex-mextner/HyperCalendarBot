@@ -880,6 +880,11 @@ domainEventBus.on('invitationRoster.changed', (change) => {
     botLogger.error({ err, eventId: change.eventId }, 'Failed to refresh delivered invitation cards');
   });
 });
+domainEventBus.on('myCalendar.updatedEvent', (edit) => {
+  invitationCards.refreshAfterEdit(edit).catch((err: unknown) => {
+    botLogger.error({ err, eventId: edit.updatedEvent.id }, 'Failed to refresh invitation cards after an event edit');
+  });
+});
 
 // Location verification — requires GOOGLE_API_KEY + Redis for address cache
 let locationVerification:
