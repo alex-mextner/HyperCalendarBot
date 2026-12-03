@@ -49,6 +49,8 @@ const createEventSchema = z
 const updateEventSchema = z
   .object({
     event_id: numericId,
+    occurrence_start_at: eventTimestampSchema.optional(),
+    recurrence_scope: z.literal('series').optional(),
     title: z.string().optional(),
     start_at: eventTimestampSchema.optional(),
     end_at: eventTimestampSchema.nullable().optional(),
@@ -64,6 +66,7 @@ const updateEventSchema = z
 const deleteEventSchema = z
   .object({
     event_id: numericId,
+    occurrence_start_at: eventTimestampSchema.optional(),
     scope: scopeField,
     owner_id: numericId.optional(),
   })

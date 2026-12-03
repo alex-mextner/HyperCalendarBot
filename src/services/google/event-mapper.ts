@@ -1,3 +1,4 @@
+import type { calendar_v3 } from 'googleapis';
 import type { CalendarEvent } from '../../database/types.ts';
 import { syncLogger } from '../../utils/logger.ts';
 import { formatLocationPlain } from '../location/format-location.ts';
@@ -23,39 +24,8 @@ interface LocalEventForGoogle
   sync_version: number;
 }
 
-interface GoogleEventTime {
-  date?: string;
-  dateTime?: string;
-  timeZone?: string;
-}
-
-interface GoogleEventReminder {
-  method: string;
-  minutes: number;
-}
-
-export interface GoogleEvent {
-  summary?: string | null;
-  description?: string | null;
-  location?: string | null;
-  start?: GoogleEventTime;
-  end?: GoogleEventTime;
-  recurrence?: string[];
-  reminders?: {
-    useDefault: boolean;
-    overrides?: GoogleEventReminder[];
-  };
-  extendedProperties?: {
-    private?: Record<string, string>;
-  };
-  id?: string | null;
-  etag?: string | null;
-  status?: string | null;
-  updated?: string | null;
-  recurringEventId?: string | null;
-  /** For an occurrence of a series: the start the series' rule gave it, before any edit. */
-  originalStartTime?: GoogleEventTime;
-}
+/** Google's instance identity and nullable fields are kept intact at the sync boundary. */
+export type GoogleEvent = calendar_v3.Schema$Event;
 
 export interface LocalEventFromGoogle {
   user_id: number;
