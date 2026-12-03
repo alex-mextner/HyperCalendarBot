@@ -51,6 +51,10 @@ export interface CallbackHandlerOpts {
   invitationService?: InvitationService;
   eventRepo?: EventRepository;
   chatHistoryRepo?: ChatHistoryRepository;
+  /** Only the current, unanswered ask_user message may control a dialogue. */
+  isAiQuestionActive?: (userId: number, chatId: number, messageId: number) => boolean;
+  /** Synchronously revoke the owning dialogue before acknowledging a Cancel tap. */
+  onAiQuestionCancel?: (userId: number, chatId: number, messageId: number) => void | Promise<void>;
   /** Runs the AI on an `ai_btn` answer; the logging middleware already saved it to chat_history. */
   onAiButtonClick?: (userId: number, chatId: number, text: string) => Promise<void>;
   /** Runs the AI on a bot-composed turn (recipient confirmation), saving it to chat_history first. */
