@@ -1,10 +1,11 @@
 import { Database } from 'bun:sqlite';
-import { afterEach, beforeEach, describe, expect, type Mock, mock, setSystemTime, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, type Mock, mock, setSystemTime, spyOn, test } from 'bun:test';
 import { Scene } from '@gramio/scenes';
 import type { InlineKeyboard, TelegramInlineKeyboardMarkup } from 'gramio';
 import { createCallbackHandler } from '../../../src/bot/handlers/callback.handler.ts';
 import type { BotCallbackContext } from '../../../src/bot/types.ts';
 import { migrations } from '../../../src/database/migrations.ts';
+import { ActionLogRepository } from '../../../src/database/repositories/action-log.repository.ts';
 import { ChatHistoryRepository } from '../../../src/database/repositories/chat-history.repository.ts';
 import { EventRepository } from '../../../src/database/repositories/event.repository.ts';
 import { EventReminderRepository } from '../../../src/database/repositories/event-reminder.repository.ts';
@@ -13,6 +14,8 @@ import { NotificationPreferencesRepository } from '../../../src/database/reposit
 import { UserRepository } from '../../../src/database/repositories/user.repository.ts';
 import { runMigrations } from '../../../src/database/schema.ts';
 import type { User } from '../../../src/database/types.ts';
+import { CalendarBotAgent } from '../../../src/services/ai/agent.ts';
+import * as deleteConfirmations from '../../../src/services/ai/delete-confirmation.ts';
 import { _resetToolThrottleForTest, executeTool } from '../../../src/services/ai/tool-executor.ts';
 import type { AgentContext } from '../../../src/services/ai/types.ts';
 import { ConversationLogger } from '../../../src/services/conversation-logger.ts';
@@ -63,6 +66,7 @@ describe('bot-rendered delete confirmation', () => {
   let sent: Sent[];
   let continuations: { text: string; chatId: number }[];
   let ids: { sep1: number; sep8: number; lessonWithAlex: number; lesson: number };
+  let cancellationAgent: CalendarBotAgent;
   let onContinuation: ((ctx: AgentContext) => Promise<void>) | undefined;
 
   function context(overrides: Partial<AgentContext> = {}): AgentContext {
@@ -74,6 +78,7 @@ describe('bot-rendered delete confirmation', () => {
       eventService,
       holidayService: new HolidayService(new HolidayRepository(db)),
       chatHistory: new ChatHistoryRepository(db),
+      actionLogRepo: new ActionLogRepository(db),
       userRepo: new UserRepository(db),
       eventReminderRepo: new EventReminderRepository(db),
       conversationLogger: new ConversationLogger(new ChatHistoryRepository(db)),
@@ -99,13 +104,7 @@ describe('bot-rendered delete confirmation', () => {
       new NotificationPreferencesService(new NotificationPreferencesRepository(db)),
       {
         agentContinuation: {
-          agent: {
-            run: async (ctx: AgentContext) => {
-              continuations.push({ text: ctx.messageText, chatId: ctx.chatId });
-              await onContinuation?.(ctx);
-              return { responseText: '', toolCalls: [], toolResults: [] };
-            },
-          },
+          agent: cancellationAgent,
           buildContext: (u, chatId, messageText, groupInfo) =>
             context({
               user: u,
@@ -159,6 +158,14 @@ describe('bot-rendered delete confirmation', () => {
     sent = [];
     continuations = [];
     onContinuation = undefined;
+    const sender = context().sender;
+    if (!sender) throw new Error('Test sender is required');
+    cancellationAgent = new CalendarBotAgent({}, sender);
+    spyOn(cancellationAgent, 'run').mockImplementation(async (ctx) => {
+      continuations.push({ text: ctx.messageText, chatId: ctx.chatId });
+      await onContinuation?.(ctx);
+      return { responseText: '', toolCalls: [], toolResults: [] };
+    });
   });
 
   afterEach(() => {
@@ -215,6 +222,59 @@ describe('bot-rendered delete confirmation', () => {
     expect(again.success).toBe(false);
     expect(again.mutationState).toBe('not_applied');
     expect(alive(ids.sep1)).toBe(true);
+  });
+
+  test('Cancel during a deferred delete acknowledgement creates no grant, write or continuation', async () => {
+    const message = await askAll();
+    const press = tap(message.buttons[0]!.data, message);
+    const acknowledged = Promise.withResolvers<void>();
+    const waitingForAck = Promise.withResolvers<void>();
+    press.answer.mockImplementation(() => {
+      waitingForAck.resolve();
+      return acknowledged.promise;
+    });
+    const grants = spyOn(deleteConfirmations, 'approveDeletes');
+    const pending = callbackHandler()(press);
+    await waitingForAck.promise;
+    cancellationAgent.cancelConversation(ACTOR, ACTOR, context().chatHistory);
+    acknowledged.resolve();
+    try {
+      await pending;
+      expect(grants).not.toHaveBeenCalled();
+      expect(Object.values(ids).map(alive)).toEqual([true, true, true, true]);
+      expect(press.editText).not.toHaveBeenCalled();
+      expect(continuations).toEqual([]);
+      expect(new ActionLogRepository(db).query({ user_id: ACTOR, action_type: 'ai_tool' })).toEqual([]);
+    } finally {
+      grants.mockRestore();
+    }
+  });
+
+  test('Cancel while a committed delete report is in flight keeps its receipts and skips the old continuation', async () => {
+    const message = await askAll();
+    const press = tap(message.buttons[0]!.data, message);
+    const reporting = Promise.withResolvers<void>();
+    const reported = Promise.withResolvers<void>();
+    press.editText.mockImplementation(() => {
+      reporting.resolve();
+      return reported.promise;
+    });
+    const pending = callbackHandler()(press);
+    await reporting.promise;
+    cancellationAgent.cancelConversation(ACTOR, ACTOR, context().chatHistory);
+    reported.resolve();
+    await pending;
+    expect(alive(ids.lessonWithAlex)).toBe(false);
+    expect(alive(ids.lesson)).toBe(false);
+    const receipts = new ActionLogRepository(db).query({
+      user_id: ACTOR,
+      action_type: 'ai_tool',
+      action_name: 'delete_event',
+    });
+    expect(receipts).toHaveLength(2);
+    expect(receipts.every((receipt) => receipt.success)).toBe(true);
+    expect(press.editText.mock.calls[0]?.[0]).toContain('✅ Удалено: 2');
+    expect(continuations).toEqual([]);
   });
 
   test('past events are deleted only with the explicit including-past button', async () => {
