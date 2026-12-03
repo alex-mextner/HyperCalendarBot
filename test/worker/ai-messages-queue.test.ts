@@ -70,12 +70,15 @@ const fakeUser: User = {
   updated_at: '2026-01-01T00:00:00Z',
 } as User;
 
+const noCancellationHistory = { latestCancellation: () => null };
+
 // ─── SyntheticPipelineRunner ───────────────────────────────────────────────────
 
 describe('SyntheticPipelineRunner', () => {
   test('runs intent path when intent matches', async () => {
     const agentCtx = {
       user: fakeUser,
+      chatHistory: noCancellationHistory,
       sender: { sendMessage: mock(async () => ({ message_id: 1 })) },
     } as unknown as AgentContext;
     const contextBuilder = mock(() => agentCtx);
@@ -90,7 +93,7 @@ describe('SyntheticPipelineRunner', () => {
   });
 
   test('falls through to AI agent when no intent matches', async () => {
-    const agentCtx = { user: fakeUser } as unknown as AgentContext;
+    const agentCtx = { user: fakeUser, chatHistory: noCancellationHistory } as unknown as AgentContext;
     const contextBuilder = mock(() => agentCtx);
     const intentRun = mock(async () => ({ handled: false }));
     const agentRun = mock(async () => {});
@@ -117,7 +120,7 @@ describe('SyntheticPipelineRunner', () => {
   });
 
   test('catches async errors from intentRun and does not rethrow', async () => {
-    const agentCtx = { user: fakeUser } as unknown as AgentContext;
+    const agentCtx = { user: fakeUser, chatHistory: noCancellationHistory } as unknown as AgentContext;
     const contextBuilder = mock(() => agentCtx);
     const intentRun = mock(async () => {
       throw new Error('intent exploded');
@@ -132,7 +135,7 @@ describe('SyntheticPipelineRunner', () => {
   });
 
   test('catches async errors from agentRun and does not rethrow', async () => {
-    const agentCtx = { user: fakeUser } as unknown as AgentContext;
+    const agentCtx = { user: fakeUser, chatHistory: noCancellationHistory } as unknown as AgentContext;
     const contextBuilder = mock(() => agentCtx);
     const intentRun = mock(async () => ({ handled: false }));
     const agentRun = mock(async () => {
@@ -146,7 +149,7 @@ describe('SyntheticPipelineRunner', () => {
   });
 
   test('passes message to contextBuilder and intentRun', async () => {
-    const agentCtx = { user: fakeUser } as unknown as AgentContext;
+    const agentCtx = { user: fakeUser, chatHistory: noCancellationHistory } as unknown as AgentContext;
     const contextBuilder = mock(() => agentCtx);
     const intentRun = mock(async () => ({ handled: true }));
     const agentRun = mock(async () => {});
@@ -160,7 +163,7 @@ describe('SyntheticPipelineRunner', () => {
 
   test('wires retryEnqueue on scheduled call at attempt=0', async () => {
     const captured: { ctx?: AgentContext } = {};
-    const agentCtx = { user: fakeUser } as unknown as AgentContext;
+    const agentCtx = { user: fakeUser, chatHistory: noCancellationHistory } as unknown as AgentContext;
     const contextBuilder = mock(() => agentCtx);
     const intentRun = mock(async (ctx: AgentContext) => {
       captured.ctx = ctx;
@@ -181,7 +184,7 @@ describe('SyntheticPipelineRunner', () => {
 
   test('wires retryEnqueue on trigger call at attempt=0', async () => {
     const captured: { ctx?: AgentContext } = {};
-    const agentCtx = { user: fakeUser } as unknown as AgentContext;
+    const agentCtx = { user: fakeUser, chatHistory: noCancellationHistory } as unknown as AgentContext;
     const contextBuilder = mock(() => agentCtx);
     const intentRun = mock(async (ctx: AgentContext) => {
       captured.ctx = ctx;
@@ -205,7 +208,7 @@ describe('SyntheticPipelineRunner', () => {
     ['never answers', () => Promise.withResolvers<void>().promise],
   ])('a stored retry counts at once even when its cancellation pointer %s', async (_label, pointerWrite) => {
     const captured: { ctx?: AgentContext } = {};
-    const agentCtx = { user: fakeUser } as unknown as AgentContext;
+    const agentCtx = { user: fakeUser, chatHistory: noCancellationHistory } as unknown as AgentContext;
     const intentRun = mock(async (ctx: AgentContext) => {
       captured.ctx = ctx;
       return { handled: false };
@@ -224,7 +227,11 @@ describe('SyntheticPipelineRunner', () => {
   test('a spent budget still reports "gave up" when clearing the pointer fails', async () => {
     const captured: { ctx?: AgentContext } = {};
     const sendMessage = mock(async (_userId: number, _text: string) => ({ message_id: 1 }));
-    const agentCtx = { user: fakeUser, sender: { sendMessage } } as unknown as AgentContext;
+    const agentCtx = {
+      user: fakeUser,
+      chatHistory: noCancellationHistory,
+      sender: { sendMessage },
+    } as unknown as AgentContext;
     const runner = new SyntheticPipelineRunner({
       contextBuilder: mock(() => agentCtx),
       intentRun: mock(async (ctx: AgentContext) => {
@@ -253,7 +260,7 @@ describe('SyntheticPipelineRunner', () => {
 
   test('scheduled call at attempt=0: retryEnqueue queues with 30s delay', async () => {
     const captured: { ctx?: AgentContext } = {};
-    const agentCtx = { user: fakeUser } as unknown as AgentContext;
+    const agentCtx = { user: fakeUser, chatHistory: noCancellationHistory } as unknown as AgentContext;
     const contextBuilder = mock(() => agentCtx);
     const intentRun = mock(async (ctx: AgentContext) => {
       captured.ctx = ctx;
@@ -287,7 +294,7 @@ describe('SyntheticPipelineRunner', () => {
     const seen: (boolean | undefined)[] = [];
     const addDelayed = mock(async (_data: AiMessageJobData, _delay: number): Promise<string> => 'job-1');
     const runner = new SyntheticPipelineRunner({
-      contextBuilder: () => ({ user: fakeUser }) as unknown as AgentContext,
+      contextBuilder: () => ({ user: fakeUser, chatHistory: noCancellationHistory }) as unknown as AgentContext,
       intentRun: async () => ({ handled: false }),
       agentRun: async (ctx: AgentContext) => {
         seen.push(ctx.unprompted);
@@ -403,7 +410,7 @@ describe('createAiMessagesQueue', () => {
 
 describe('createAiMessagesWorker', () => {
   function makeRunner(opts: { intentHandled?: boolean; throws?: boolean } = {}) {
-    const agentCtx = { user: fakeUser } as unknown as AgentContext;
+    const agentCtx = { user: fakeUser, chatHistory: noCancellationHistory } as unknown as AgentContext;
     const contextBuilder = mock(() => agentCtx);
     const intentRun = opts.throws
       ? mock(async () => {
@@ -444,7 +451,7 @@ describe('createAiMessagesWorker', () => {
   });
 
   test('processor calls runner.run when user is found', async () => {
-    const agentCtx = { user: fakeUser } as unknown as AgentContext;
+    const agentCtx = { user: fakeUser, chatHistory: noCancellationHistory } as unknown as AgentContext;
     const contextBuilder = mock(() => agentCtx);
     const intentRun = mock(async () => ({ handled: true }));
     const agentRun = mock(async () => {});
@@ -463,7 +470,7 @@ describe('createAiMessagesWorker', () => {
   });
 
   test('processor calls onRunComplete with scheduleId when provided', async () => {
-    const agentCtx = { user: fakeUser } as unknown as AgentContext;
+    const agentCtx = { user: fakeUser, chatHistory: noCancellationHistory } as unknown as AgentContext;
     const contextBuilder = mock(() => agentCtx);
     const intentRun = mock(async () => ({ handled: true }));
     const agentRun = mock(async () => {});
@@ -487,7 +494,7 @@ describe('createAiMessagesWorker', () => {
   });
 
   test('processor does not call onRunComplete when scheduleId is absent', async () => {
-    const agentCtx = { user: fakeUser } as unknown as AgentContext;
+    const agentCtx = { user: fakeUser, chatHistory: noCancellationHistory } as unknown as AgentContext;
     const contextBuilder = mock(() => agentCtx);
     const intentRun = mock(async () => ({ handled: true }));
     const agentRun = mock(async () => {});
@@ -515,7 +522,11 @@ describe('createAiMessagesWorker', () => {
 
     const sendMessage = mock(async (_userId: number, _text: string) => ({ message_id: 1 }));
     const captured: { ctx?: AgentContext } = {};
-    const agentCtx = { user: fakeUser, sender: { sendMessage } } as unknown as AgentContext;
+    const agentCtx = {
+      user: fakeUser,
+      chatHistory: noCancellationHistory,
+      sender: { sendMessage },
+    } as unknown as AgentContext;
     const jobStoreDel = mock(async () => {});
 
     const runner = new SyntheticPipelineRunner({
@@ -549,7 +560,11 @@ describe('createAiMessagesWorker', () => {
 
     const sendMessage = mock(async (_userId: number, _text: string) => ({ message_id: 1 }));
     const captured: { ctx?: AgentContext } = {};
-    const agentCtx = { user: fakeUser, sender: { sendMessage } } as unknown as AgentContext;
+    const agentCtx = {
+      user: fakeUser,
+      chatHistory: noCancellationHistory,
+      sender: { sendMessage },
+    } as unknown as AgentContext;
 
     const runner = new SyntheticPipelineRunner({
       contextBuilder: mock(() => agentCtx),

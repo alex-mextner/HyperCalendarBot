@@ -1,22 +1,40 @@
 // test/bot/handlers/callback-invite-contact.test.ts
-import { describe, expect, mock, test } from 'bun:test';
-import type { InlineKeyboard } from 'gramio';
+import { Database } from 'bun:sqlite';
+import { afterEach, beforeEach, describe, expect, mock, test } from 'bun:test';
+import type { InlineKeyboard, Keyboard } from 'gramio';
 import { createCallbackHandler } from '../../../src/bot/handlers/callback.handler';
+import { migrations } from '../../../src/database/migrations.ts';
+import { ChatHistoryRepository } from '../../../src/database/repositories/chat-history.repository.ts';
+import { UserRepository } from '../../../src/database/repositories/user.repository.ts';
+import { runMigrations } from '../../../src/database/schema.ts';
 import { invitationRsvpKeyboard } from '../../../src/services/sharing/invitation-rsvp-keyboard.ts';
+
+let db: Database;
+let chatHistory: ChatHistoryRepository;
+
+beforeEach(() => {
+  db = new Database(':memory:');
+  runMigrations(db, migrations);
+  new UserRepository(db).create({ telegram_id: 200, timezone: 'UTC' });
+  chatHistory = new ChatHistoryRepository(db);
+});
+afterEach(() => db.close());
 
 function makeCtx(data: string, userId = 200, lang = 'en') {
   return {
     data,
+    chatId: userId,
     dbUser: { telegram_id: userId, language: lang, timezone: 'UTC', first_name: 'Test' },
     answer: mock(() => Promise.resolve()),
     editText: mock(() => Promise.resolve()),
-    send: mock(() => Promise.resolve()),
+    send: mock((_text: string, _opts?: { reply_markup?: Keyboard }) => Promise.resolve()),
   };
 }
 
 function makeHandler(eventService: { [key: string]: unknown }, forceInviteDeps?: { [key: string]: unknown }) {
   return createCallbackHandler(eventService as never, {} as never, {} as never, {} as never, {
     forceInviteDeps: forceInviteDeps as never,
+    chatHistoryRepo: chatHistory,
   });
 }
 
@@ -43,6 +61,9 @@ describe('INVITE_CONTACT callback', () => {
     expect(ctx.answer).toHaveBeenCalled();
     expect(ctx.editText).toHaveBeenCalledWith(expect.stringContaining('Pick a contact'), expect.anything());
     expect(ctx.send).toHaveBeenCalled();
+    const requestId = ctx.send.mock.calls[0]![1]!.reply_markup!.toJSON().keyboard[0]![0]!.request_users!.request_id;
+    expect(requestId).toBeLessThan(0);
+    expect(chatHistory.takePickerRequest(200, 200, requestId)).toEqual({ eventId: 5, originChatId: 200 });
   });
 
   test('chat sub — answers and shows Pick a contact message', async () => {
@@ -53,6 +74,9 @@ describe('INVITE_CONTACT callback', () => {
     await makeHandler(eventService)(ctx as never);
     expect(ctx.answer).toHaveBeenCalled();
     expect(ctx.send).toHaveBeenCalled();
+    const requestId = ctx.send.mock.calls[0]![1]!.reply_markup!.toJSON().keyboard[0]![0]!.request_chat!.request_id;
+    expect(requestId).toBeLessThan(0);
+    expect(chatHistory.takePickerRequest(200, 200, requestId)).toEqual({ eventId: 7, originChatId: 200 });
   });
 
   test('picker sub — answers Not found when event missing', async () => {

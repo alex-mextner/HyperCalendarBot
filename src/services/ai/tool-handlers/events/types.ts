@@ -30,6 +30,8 @@ export interface CreateEventInput {
 
 export interface UpdateEventInput {
   event_id: number;
+  occurrence_start_at?: string;
+  recurrence_scope?: 'series';
   title?: string;
   start_at?: string;
   end_at?: string | null;
@@ -43,6 +45,7 @@ export interface UpdateEventInput {
 
 export interface DeleteEventInput {
   event_id: number;
+  occurrence_start_at?: string;
   scope?: Scope;
   owner_id?: number;
 }
