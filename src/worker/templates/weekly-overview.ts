@@ -1,19 +1,25 @@
 import { agendaDetailsCSS, renderAgendaDetails } from './agenda-details.ts';
 import { escapeHtml, formatTime } from './helpers.ts';
+import { getLabels } from './labels.ts';
 import { sharedCSS } from './shared-css.ts';
 import type { MiniEvent, TemplateRenderer, WeeklyOverviewData } from './types.ts';
 
-function renderEvent(ev: MiniEvent): string {
+function renderEvent(ev: MiniEvent, continuationLabel: string): string {
   const bg = `${ev.color}18`;
-  const timeStr = ev.isAllDay ? '' : formatTime(ev.startMinutes);
-  const timeHtml = timeStr ? `<span class="event-pill__time">${timeStr}</span>` : '';
-  return `<div class="event-pill" style="background:${bg};border-left:3px solid ${ev.color};color:${ev.color};">
-    <span class="event-pill__inner">${timeHtml}<span class="event-pill__title">${escapeHtml(ev.title)}</span></span>
+  const classes = ['event-pill', ev.isPast ? 'event-pill--past' : '', ev.isHighlighted ? 'event-pill--highlighted' : '']
+    .filter(Boolean)
+    .join(' ');
+  const timeStr = ev.isAllDay ? '' : ev.continuesFromPreviousDay ? continuationLabel : formatTime(ev.startMinutes);
+  const timeHtml = timeStr ? `<div class="event-pill__time">${escapeHtml(timeStr)}</div>` : '';
+  return `<div class="${classes}" style="--event-background:${bg};--event-color:${ev.color};">
+    <div class="event-pill__inner">${timeHtml}<div class="event-pill__title">${escapeHtml(ev.title)}</div></div>
   </div>`;
 }
 
-function renderDayColumn(day: WeeklyOverviewData['days'][number], isToday: boolean): string {
-  const columnClass = day.isWeekend ? 'day-column day-column--weekend' : 'day-column';
+function renderDayColumn(day: WeeklyOverviewData['days'][number], isToday: boolean, continuationLabel: string): string {
+  const columnClass = ['day-column', day.isWeekend ? 'day-column--weekend' : '', day.isPast ? 'day-column--past' : '']
+    .filter(Boolean)
+    .join(' ');
 
   const numberHtml = isToday
     ? `<div class="day-column__number"><span class="today-highlight">${day.dayNumber}</span></div>`
@@ -25,7 +31,9 @@ function renderDayColumn(day: WeeklyOverviewData['days'][number], isToday: boole
       : '';
 
   const eventsHtml =
-    day.events.length > 0 ? day.events.map(renderEvent).join('') : `<div class="day-column__empty"></div>`;
+    day.events.length > 0
+      ? day.events.map((event) => renderEvent(event, continuationLabel)).join('')
+      : `<div class="day-column__empty"></div>`;
 
   return `
     <div class="${columnClass}">
@@ -38,6 +46,7 @@ function renderDayColumn(day: WeeklyOverviewData['days'][number], isToday: boole
 
 function css(data: WeeklyOverviewData): string {
   const t = data.theme;
+  const mutedText = `color-mix(in srgb, ${t.textPrimary} 20%, ${t.textSecondary})`;
   return `
     ${sharedCSS({ bg: t.bg, textPrimary: t.textPrimary })}
 
@@ -64,6 +73,14 @@ function css(data: WeeklyOverviewData): string {
     }
     .day-column--weekend {
       background: ${t.border}15;
+    }
+    .day-column--past {
+      background: ${t.border}40;
+    }
+    .day-column--past .day-column__name,
+    .day-column--past .day-column__number,
+    .day-column--past .day-column__weather {
+      color: ${mutedText};
     }
     .day-column__name {
       font-size: 13px;
@@ -107,6 +124,9 @@ function css(data: WeeklyOverviewData): string {
       flex: 1;
     }
     .event-pill {
+      background: var(--event-background);
+      border-left: 3px solid var(--event-color);
+      color: var(--event-color);
       border-radius: 6px;
       padding: 5px 6px;
       font-size: 11px;
@@ -114,21 +134,37 @@ function css(data: WeeklyOverviewData): string {
       display: block;
       overflow: hidden;
     }
-    .event-pill__inner {
-      display: -webkit-box;
-      -webkit-line-clamp: 2;
-      -webkit-box-orient: vertical;
-      overflow: hidden;
-      overflow-wrap: break-word;
+    .event-pill--past {
+      background: ${t.border}33;
+      border-left-color: ${t.border};
+      color: ${mutedText};
+    }
+    .event-pill--past .event-pill__time {
+      opacity: 1;
+    }
+    .event-pill--highlighted {
+      margin: 2px 0;
+      outline: 2px solid ${t.accent};
+      outline-offset: 1px;
+    }
+    .agenda-details {
+      --agenda-highlight-color: ${t.accent};
+      --agenda-muted-color: ${mutedText};
+      --agenda-past-background: ${t.border}33;
     }
     .event-pill__time {
       font-weight: 600;
       font-size: 10px;
       opacity: 0.8;
-      margin-right: 3px;
+      margin-bottom: 2px;
     }
     .event-pill__title {
       font-weight: 500;
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+      overflow-wrap: break-word;
     }
     .footer {
       margin-top: 24px;
@@ -141,7 +177,10 @@ function css(data: WeeklyOverviewData): string {
 }
 
 function render(data: WeeklyOverviewData): string {
-  const columnsHtml = data.days.map((day, i) => renderDayColumn(day, i === data.todayIndex)).join('');
+  const continuationLabel = getLabels(data.locale).continued;
+  const columnsHtml = data.days
+    .map((day, i) => renderDayColumn(day, i === data.todayIndex, continuationLabel))
+    .join('');
 
   return `<!DOCTYPE html>
 <html>

@@ -135,48 +135,60 @@ export function mapWeeklyOverviewData(params: {
   locale: 'ru' | 'en';
   theme: Theme;
   todayIso?: string;
+  now?: Date;
+  highlightedEventIds?: ReadonlySet<number>;
   weatherByDate?: { [date: string]: DayWeather };
 }): WeeklyOverviewData {
-  const { weekStartIso, timezone, locale, theme, occurrencesByDay } = params;
+  const { weekStartIso, timezone, locale, theme, occurrencesByDay, now } = params;
   const labels = getLabels(locale);
   const start = new Date(`${weekStartIso}T12:00:00Z`);
+  const todayIso = now ? new TZDate(now, timezone).toISOString().slice(0, 10) : params.todayIso;
 
   const days = Array.from({ length: 7 }, (_, i) => {
     const dayDate = addDays(start, i);
     const iso = dayDate.toISOString().slice(0, 10);
     const occs = occurrencesByDay.get(iso) ?? [];
     const dayW = params.weatherByDate?.[iso];
+    const isPast = todayIso !== undefined && iso < todayIso;
     return {
       dayNumber: dayDate.getUTCDate(),
       dayName: labels.weekDaysShort[i]!,
       eventCount: occs.length,
       isWeekend: i >= 5,
+      isPast,
       weatherEmoji: dayW ? weatherEmoji(dayW.conditionCode) : undefined,
       weatherTemp: dayW ? formatTempRange(dayW.tempMin, dayW.tempMax, '°') : undefined,
-      events: occs.map(
-        (o): MiniEvent => ({
+      events: occs.map((o, index): MiniEvent => {
+        const isAllDay = o.event.all_day === 1;
+        const eventStart = new TZDate(new Date(o.occurrence_start), timezone);
+        const endMs = Math.max(eventStart.getTime(), Date.parse(o.occurrence_end ?? o.occurrence_start));
+        const eventEnd = new TZDate(endMs, timezone);
+        return {
+          id: o.event.id,
           title: eventTitle(o, locale),
           location: formatLocationPlain(o.event) || undefined,
           displayMetadata: o.event.displayMetadata,
-          startMinutes: o.event.all_day === 1 ? 0 : toMinutes(o.occurrence_start, timezone),
+          startMinutes:
+            isAllDay || eventStart.toISOString().slice(0, 10) < iso
+              ? 0
+              : eventStart.getHours() * 60 + eventStart.getMinutes(),
           endMinutes:
-            o.event.all_day === 1
+            isAllDay || eventEnd.toISOString().slice(0, 10) > iso
               ? 1440
-              : o.occurrence_end
-                ? toMinutes(o.occurrence_end, timezone)
-                : toMinutes(o.occurrence_start, timezone) + 60,
+              : eventEnd.getHours() * 60 + eventEnd.getMinutes(),
           color:
-            o.event.event_type === 'birthday'
-              ? BIRTHDAY_COLOR
-              : theme.eventColors[occs.indexOf(o) % theme.eventColors.length]!,
-          isAllDay: o.event.all_day === 1,
-        }),
-      ),
+            o.event.event_type === 'birthday' ? BIRTHDAY_COLOR : theme.eventColors[index % theme.eventColors.length]!,
+          isAllDay,
+          isPast: isPast || (!isAllDay && now !== undefined && endMs <= now.getTime()),
+          isHighlighted: params.highlightedEventIds?.has(o.event.id) ?? false,
+          continuesFromPreviousDay: !isAllDay && eventStart.toISOString().slice(0, 10) < iso,
+        };
+      }),
     };
   });
 
-  const todayIndex = params.todayIso
-    ? days.findIndex((_, i) => addDays(start, i).toISOString().slice(0, 10) === params.todayIso)
+  const todayIndex = todayIso
+    ? days.findIndex((_, i) => addDays(start, i).toISOString().slice(0, 10) === todayIso)
     : undefined;
 
   return {
