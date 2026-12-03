@@ -1,5 +1,7 @@
 // src/database/migrations.ts
 import { backfillActiveRevision } from '../services/intent/revision-ledger.ts';
+import { repairLegacyOccurrenceIdentities } from './legacy-occurrence-repair.ts';
+import { repairLegacyOccurrenceReminders } from './recurrence-reminder-repair.ts';
 import type { Migration } from './schema.ts';
 
 export const migrations: Migration[] = [
@@ -1208,5 +1210,68 @@ export const migrations: Migration[] = [
       );
       db.exec('ALTER TABLE ai_usage_events ADD COLUMN credential_id TEXT');
     },
+  },
+  {
+    name: '072_google_occurrence_push_attempts',
+    up(db) {
+      // One durable last attempt per native occurrence, including unknown responses. It is not a success log.
+      db.exec(`
+        CREATE TABLE google_occurrence_push_attempts (
+          event_id INTEGER PRIMARY KEY REFERENCES events(id) ON DELETE CASCADE,
+          user_id INTEGER NOT NULL REFERENCES users(telegram_id) ON DELETE CASCADE,
+          parent_event_id INTEGER NOT NULL REFERENCES events(id) ON DELETE CASCADE,
+          google_calendar_id TEXT NOT NULL,
+          google_event_id TEXT NOT NULL,
+          google_series_id TEXT NOT NULL,
+          original_start_at TEXT NOT NULL,
+          attempt_id TEXT NOT NULL,
+          content_json TEXT NOT NULL,
+          generation_revision INTEGER NOT NULL CHECK (
+            typeof(generation_revision) = 'integer' AND generation_revision BETWEEN 0 AND 9007199254740991
+          ),
+          signing_key TEXT NOT NULL,
+          precondition_etag TEXT NOT NULL,
+          precondition_content_json TEXT NOT NULL,
+          acknowledged INTEGER NOT NULL CHECK (acknowledged IN (0, 1)),
+          retired INTEGER NOT NULL CHECK (retired IN (0, 1)),
+          cancelled_content_json TEXT,
+          cancelled_precondition_etag TEXT,
+          known_content_json TEXT,
+          known_etag TEXT,
+          known_precondition_etag TEXT,
+          remote_updated_at TEXT,
+          attempted_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+          CHECK (
+            (known_content_json IS NULL AND known_etag IS NULL AND known_precondition_etag IS NULL) OR
+            (known_content_json IS NOT NULL AND known_etag IS NOT NULL AND known_precondition_etag IS NOT NULL)
+          )
+        )
+      `);
+      // Occurrence content revisions are atomic with every repository write, before any native request can await.
+      db.exec(`
+        CREATE TRIGGER events_occurrence_revision
+        AFTER UPDATE OF title, description, location, resolved_address, venue_name, location_verified,
+          start_at, end_at, all_day, timezone, reminder_overrides, is_cancelled ON events
+        WHEN NEW.parent_event_id IS NOT NULL AND (
+          NEW.title IS NOT OLD.title OR NEW.description IS NOT OLD.description OR
+          NEW.location IS NOT OLD.location OR NEW.resolved_address IS NOT OLD.resolved_address OR
+          NEW.venue_name IS NOT OLD.venue_name OR NEW.location_verified IS NOT OLD.location_verified OR
+          NEW.start_at IS NOT OLD.start_at OR NEW.end_at IS NOT OLD.end_at OR
+          NEW.all_day IS NOT OLD.all_day OR NEW.timezone IS NOT OLD.timezone OR
+          NEW.reminder_overrides IS NOT OLD.reminder_overrides OR NEW.is_cancelled IS NOT OLD.is_cancelled
+        )
+        BEGIN
+          UPDATE events SET sync_version = OLD.sync_version + 1 WHERE id = NEW.id;
+        END
+      `);
+    },
+  },
+  {
+    name: '073_repair_legacy_occurrence_identities',
+    up: repairLegacyOccurrenceIdentities,
+  },
+  {
+    name: '074_repair_legacy_occurrence_reminders',
+    up: repairLegacyOccurrenceReminders,
   },
 ];

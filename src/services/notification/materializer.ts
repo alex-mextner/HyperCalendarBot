@@ -6,6 +6,7 @@ import type { NotificationPreferencesRepository } from '../../database/repositor
 import { jsonCodec } from '../../utils/json-codec.ts';
 import { logger } from '../../utils/logger.ts';
 import { expandRecurrence } from '../event/recurrence.ts';
+import { legacyReminderOwnership } from './legacy-reminder-ownership.ts';
 
 const INTERVAL_LABELS: Record<number, string> = {
   0: 'at start',
@@ -44,6 +45,17 @@ export function allDayReminderUtc(dateStr: string, localTime: string, timezone: 
   const local = new TZDate(new Date(dateStr), timezone);
   local.setHours(h!, m!, 0, 0);
   return new Date(local.getTime());
+}
+
+function reportUnprovedReminderOwnership(eventId: number, ownership: ReturnType<typeof legacyReminderOwnership>): void {
+  if ('reason' in ownership && ownership.blockedChildIds.size > 0) {
+    logger
+      .child({ module: 'recurring-materializer' })
+      .warn(
+        { eventId, reason: ownership.reason, blockedChildren: ownership.blockedChildIds.size },
+        'Skipping child reminders with unresolved legacy ownership',
+      );
+  }
 }
 
 export class ReminderMaterializer {
@@ -139,10 +151,18 @@ export class ReminderMaterializer {
     allDay: number,
     userTimezone: string,
     occurrenceEnd?: string | null,
+    options?: { notBefore?: number; alreadyScheduledAt?: ReadonlySet<number> },
   ): number {
     let inserted = 0;
-    const now = Date.now();
-    const common = { eventId, userId, occurrenceStart, occurrenceEnd: occurrenceEnd ?? null, now };
+    const now = options?.notBefore ?? Date.now();
+    const common = {
+      eventId,
+      userId,
+      occurrenceStart,
+      occurrenceEnd: occurrenceEnd ?? null,
+      now,
+      alreadyScheduledAt: options?.alreadyScheduledAt,
+    };
 
     if (allDay) {
       const prefs = this.prefsRepo.get(userId);
@@ -187,12 +207,13 @@ export class ReminderMaterializer {
       occurrenceStart: string;
       occurrenceEnd: string | null;
       now: number;
+      alreadyScheduledAt?: ReadonlySet<number>;
     },
     remindAt: Date,
     intervalMinutes: number,
     intervalLabel: string,
   ): number {
-    if (remindAt.getTime() < ctx.now) return 0;
+    if (remindAt.getTime() < ctx.now || ctx.alreadyScheduledAt?.has(remindAt.getTime())) return 0;
     const remindAtIso = remindAt.toISOString();
     if (this.reminderRepo.existsForEventAt(ctx.eventId, remindAtIso)) return 0;
     this.reminderRepo.insert({
@@ -223,19 +244,32 @@ export class ReminderMaterializer {
     for (const template of templates) {
       const exceptions = eventRepo.getExceptions(template.id);
       const occurrences = expandRecurrence(template, exceptions, rangeStart, rangeEnd);
+      const legacy = legacyReminderOwnership(
+        template,
+        exceptions,
+        this.reminderRepo.getForEvent(template.id),
+        eventRepo.getOccurrenceNativeEvidence(template.id),
+      );
+      const sentByChild = new Map<number, ReadonlySet<number>>(
+        'entries' in legacy ? legacy.entries.map((entry) => [entry.child.id, entry.sentAt]) : [],
+      );
+      reportUnprovedReminderOwnership(template.id, legacy);
 
       for (const occ of occurrences) {
         // Skip cancelled occurrences (exception with is_cancelled)
         if (occ.is_exception && occ.event.is_cancelled) continue;
+        // An unresolved parent-key row cannot authorize either delivery attribution or a duplicate child row.
+        if (occ.is_exception && 'reason' in legacy && legacy.blockedChildIds.has(occ.event.id)) continue;
 
         const inserted = this.materializeForOccurrence(
-          template.id,
+          occ.event.id,
           occ.occurrence_start,
-          template.user_id,
-          template.reminder_overrides,
-          template.all_day,
-          template.timezone,
+          occ.event.user_id,
+          occ.event.reminder_overrides,
+          occ.event.all_day,
+          occ.event.timezone,
           occ.occurrence_end,
+          { alreadyScheduledAt: sentByChild.get(occ.event.id) },
         );
         totalInserted += inserted;
       }

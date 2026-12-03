@@ -6,6 +6,7 @@ Subcommands:
   check_password     — enter 2FA password (read from stdin to avoid ps aux leak)
   log_out            — invalidate a Pyrogram session
   get_authorizations — return JSON array of active sessions
+  resolve_username   — resolve one public username using the connected account
 
 Exit codes: 0 = success, 1 = known error (JSON on stdout), 2 = unexpected error.
 """
@@ -14,11 +15,18 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import errno
+import fcntl
 import json
 import logging
 import os
+import re
+import stat
 import sys
+import time
+from contextlib import ExitStack
 from pathlib import Path
+from typing import TextIO
 
 from pyrogram import Client
 from pyrogram.errors import (
@@ -35,8 +43,22 @@ logger = logging.getLogger("connect-session")
 API_ID = int(os.environ.get("MTPROTO_API_ID", "0"))
 API_HASH = os.environ.get("MTPROTO_API_HASH", "")
 
+LOG_DIRECTORY = Path("/tmp") / f"hypercal-connect-{os.geteuid()}"
+LOG_MAX_FILES = 64
+LOG_MAX_BYTES = 256 * 1024
+LOG_KEEP_LATEST = 4
+LOG_NAME = re.compile(r"hypercal-connect-[0-9]+-[0-9]+\.log")
+LOG_COMMANDS = {"send_and_sign", "check_password", "log_out", "get_authorizations", "resolve_username"}
+
 
 def error_json(code: str, message: str, extra: dict | None = None) -> str:
+    # Only fixed classifications enter the operational log, never protocol messages or identities.
+    if code in {"SESSION_EXPIRED", "SESSION_OWNER_MISMATCH", "AUTH_QUERY_FAILED"}:
+        reason = (extra or {}).get("reason")
+        if code == "SESSION_EXPIRED" and reason in {"revoked", "expired", "account_unavailable", "local"}:
+            logger.warning("Session query failed code=%s reason=%s", code, reason)
+        else:
+            logger.warning("Session query failed code=%s", code)
     result = {"error": code, "message": message}
     if extra:
         result.update(extra)
@@ -244,6 +266,255 @@ async def cmd_get_authorizations(args: argparse.Namespace) -> None:
         await disconnect_quietly(client)
 
 
+async def cmd_resolve_username(args: argparse.Namespace) -> None:
+    from pyrogram.raw.functions.contacts import ResolveUsername
+
+    client = make_client(args.session_path)
+    try:
+        await client.connect()
+        owner = await client.get_me()
+        if owner.id != args.user_id:
+            print(error_json("SESSION_OWNER_MISMATCH", "Connected account does not match requester"))
+            raise SystemExit(1)
+        # get_users('@name') may resolve through Pyrogram's stale username cache.
+        # ResolveUsername asks Telegram for the current owner of this exact public handle.
+        resolved = await client.invoke(ResolveUsername(username=args.username.lstrip('@')))
+        peer_id = getattr(resolved.peer, "user_id", None)
+        if peer_id is None:
+            print(json.dumps({"profile": None}))
+            return
+        user = next((entry for entry in resolved.users if entry.id == peer_id), None)
+        if user is None:
+            raise ValueError("Resolved user missing from response")
+        if getattr(user, "deleted", False) or not hasattr(user, "first_name"):
+            print(json.dumps({"profile": None}))
+            return
+        username = getattr(user, "username", None) or args.username
+        print(json.dumps({"profile": {
+            "id": user.id,
+            "firstName": user.first_name or username,
+            "username": username,
+        }}))
+    except Exception as error:
+        if getattr(error, "ID", "") in {"USERNAME_NOT_OCCUPIED", "USERNAME_INVALID"}:
+            print(json.dumps({"profile": None}))
+            return
+        print(authorization_failure_json(error))
+        raise SystemExit(1) from error
+    finally:
+        await disconnect_quietly(client)
+
+
+def open_log_directory() -> int:
+    LOG_DIRECTORY.mkdir(mode=0o700, exist_ok=True)
+    fd = os.open(LOG_DIRECTORY, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        info = os.fstat(fd)
+        if info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o700:
+            raise PermissionError("Command log directory is not private")
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def private_log_file(info: os.stat_result) -> bool:
+    return (
+        stat.S_ISREG(info.st_mode)
+        and info.st_uid == os.geteuid()
+        and info.st_nlink == 1
+        and stat.S_IMODE(info.st_mode) == 0o600
+    )
+
+
+def log_command(fd: int, name: str) -> str | None:
+    first = os.pread(fd, 2048, 0).split(b"\n", 1)[0]
+    suffix = f" log={LOG_DIRECTORY / name}".encode()
+    if not first.endswith(suffix):
+        return None
+    prefix, separator, value = first.partition(b" INFO Started command=")
+    command = value[:-len(suffix)].decode("ascii", errors="replace")
+    if not separator or not prefix or command not in LOG_COMMANDS:
+        return None
+    return command
+
+
+def log_outcome(fd: int, info: os.stat_result, name: str, command: str) -> str:
+    tail = os.pread(fd, 4096, max(0, info.st_size - 4096)).decode("utf-8", errors="replace")
+    pattern = re.compile(
+        rf" INFO Completed command={re.escape(command)} rc=(-?[0-9]+) "
+        rf"elapsed_s=[0-9.]+ log={re.escape(str(LOG_DIRECTORY / name))}$"
+    )
+    for line in reversed(tail.splitlines()):
+        completed = pattern.search(line)
+        if completed:
+            return "success" if int(completed[1]) == 0 else "failure"
+    return "unknown"
+
+
+class LogRecord:
+    def __init__(self, fd: int, name: str, info: os.stat_result, outcome: str):
+        self.fd = fd
+        self.name = name
+        self.info = info
+        self.outcome = outcome
+
+
+def open_log_record(directory_fd: int, name: str, files: ExitStack) -> LogRecord | None:
+    if not LOG_NAME.fullmatch(name):
+        return None
+    try:
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory_fd)
+    except OSError as error:
+        if error.errno in {errno.ENOENT, errno.ELOOP}:
+            return None
+        raise
+    files.callback(os.close, fd)
+    info = os.fstat(fd)
+    if not private_log_file(info):
+        return None
+    command = log_command(fd, name)
+    if command is None:
+        return None
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return LogRecord(fd, name, info, "active")
+    return LogRecord(fd, name, info, log_outcome(fd, info, name, command))
+
+
+def protected_logs(records: list[LogRecord]) -> set[str]:
+    closed = [record for record in records if record.outcome != "active"]
+    protected = {record.name for record in records if record.outcome == "active"}
+    protected.update(record.name for record in closed[-LOG_KEEP_LATEST:])
+    for outcome in ("failure", "unknown"):
+        latest = next((record for record in reversed(closed) if record.outcome == outcome), None)
+        if latest:
+            protected.add(latest.name)
+    return protected
+
+
+def unlink_closed_log(directory_fd: int, record: LogRecord) -> bool:
+    try:
+        current = os.stat(record.name, dir_fd=directory_fd, follow_symlinks=False)
+    except FileNotFoundError:
+        return False
+    original = record.info
+    if not private_log_file(current) or (current.st_dev, current.st_ino) != (original.st_dev, original.st_ino):
+        return False
+    # The namespace lock and each candidate's flock remain held through this identity check.
+    os.unlink(record.name, dir_fd=directory_fd)
+    return True
+
+
+def enforce_log_budget(directory_fd: int, records: list[LogRecord]) -> None:
+    records.sort(key=lambda record: (record.info.st_mtime_ns, record.name))
+    protected = protected_logs(records)
+    count = len(records)
+    size = sum(record.info.st_size for record in records)
+    for record in records:
+        if count <= LOG_MAX_FILES and size <= LOG_MAX_BYTES:
+            break
+        if record.name not in protected and unlink_closed_log(directory_fd, record):
+            count -= 1
+            size -= record.info.st_size
+    if count > LOG_MAX_FILES or size > LOG_MAX_BYTES:
+        logger.warning(
+            "Log retention over limit observed_files=%s observed_bytes=%s protected_files=%s",
+            count, size, len(protected),
+        )
+
+
+def prune_command_logs(directory_fd: int) -> None:
+    try:
+        fcntl.flock(directory_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return
+    try:
+        with ExitStack() as files:
+            records = []
+            for name in os.listdir(directory_fd):
+                record = open_log_record(directory_fd, name, files)
+                if record is not None:
+                    records.append(record)
+            enforce_log_budget(directory_fd, records)
+    except OSError as error:
+        # Retention failure must not replace the command's actual result or expose path contents.
+        logger.warning("Log retention deferred error_type=%s", type(error).__name__)
+    finally:
+        fcntl.flock(directory_fd, fcntl.LOCK_UN)
+
+
+class CommandLog:
+    def __init__(self, path: str, directory_fd: int | None, stream: TextIO | None):
+        self.path = path
+        self.directory_fd = directory_fd
+        self.stream = stream
+        self.handlers = []
+        formatter = logging.Formatter("%(asctime)s %(levelname)s %(message)s")
+        outputs = (stream, sys.stderr) if stream is not None else (sys.stderr,)
+        for output in outputs:
+            handler = logging.StreamHandler(output)
+            handler.setFormatter(formatter)
+            logger.addHandler(handler)
+            self.handlers.append(handler)
+
+    def remove_handlers(self) -> None:
+        for handler in self.handlers:
+            logger.removeHandler(handler)
+            handler.close()
+
+    def close(self) -> None:
+        try:
+            if self.directory_fd is not None:
+                prune_command_logs(self.directory_fd)
+        finally:
+            self.remove_handlers()
+            try:
+                if self.stream is not None:
+                    self.stream.close()
+            except OSError as error:
+                print(f"Command log close failed error_type={type(error).__name__}", file=sys.stderr)
+            finally:
+                if self.directory_fd is not None:
+                    os.close(self.directory_fd)
+
+
+def initialize_command_log(command: str) -> CommandLog:
+    """Own a private locked log; never include identities or authentication input."""
+    with ExitStack() as resources:
+        directory_fd = open_log_directory()
+        resources.callback(os.close, directory_fd)
+        fcntl.flock(directory_fd, fcntl.LOCK_EX)
+        try:
+            name = f"hypercal-connect-{time.time_ns()}-{os.getpid()}.log"
+            fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=directory_fd)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                stream = os.fdopen(fd, "w")
+            except BaseException:
+                os.close(fd)
+                raise
+            resources.callback(stream.close)
+            log = CommandLog(str(LOG_DIRECTORY / name), directory_fd, stream)
+            resources.callback(log.remove_handlers)
+            logger.setLevel(logging.INFO)
+            logger.info("Started command=%s log=%s", command, log.path)
+        finally:
+            fcntl.flock(directory_fd, fcntl.LOCK_UN)
+        prune_command_logs(directory_fd)
+        resources.pop_all()
+        return log
+
+
+def initialize_stderr_log(command: str, error: OSError) -> CommandLog:
+    log = CommandLog("stderr", None, None)
+    logger.setLevel(logging.INFO)
+    logger.warning("Command file log unavailable error_type=%s", type(error).__name__)
+    logger.info("Started command=%s log=%s", command, log.path)
+    return log
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     sub = parser.add_subparsers(dest="command", required=True)
@@ -261,6 +532,11 @@ def main() -> None:
     p_auth = sub.add_parser("get_authorizations")
     p_auth.add_argument("--session_path", required=True)
 
+    p_resolve = sub.add_parser("resolve_username")
+    p_resolve.add_argument("--session_path", required=True)
+    p_resolve.add_argument("--user_id", type=int, required=True)
+    p_resolve.add_argument("--username", required=True)
+
     args = parser.parse_args()
 
     commands = {
@@ -268,13 +544,36 @@ def main() -> None:
         "check_password": cmd_check_password,
         "log_out": cmd_log_out,
         "get_authorizations": cmd_get_authorizations,
+        "resolve_username": cmd_resolve_username,
     }
 
     try:
+        command_log = initialize_command_log(args.command)
+    except OSError as error:
+        # Refuse the unsafe/unavailable file path; diagnostics can still use caller-owned stderr.
+        command_log = initialize_stderr_log(args.command, error)
+    started = time.monotonic()
+    exit_code = 0
+    try:
         asyncio.run(commands[args.command](args))
-    except Exception as e:
-        print(error_json("UNEXPECTED", str(e)), file=sys.stderr)
-        raise SystemExit(2) from e
+    except SystemExit as error:
+        exit_code = error.code if isinstance(error.code, int) else 1
+        raise
+    except Exception as error:
+        exit_code = 2
+        logger.error("Command failed error_type=%s", type(error).__name__)
+        print(error_json("UNEXPECTED", type(error).__name__), file=sys.stderr)
+        raise SystemExit(2) from error
+    except BaseException:
+        # Interrupted execution is unknown, never a successful Completed record.
+        exit_code = None
+        raise
+    finally:
+        try:
+            if exit_code is not None:
+                logger.info("Completed command=%s rc=%s elapsed_s=%.3f log=%s", args.command, exit_code, time.monotonic() - started, command_log.path)
+        finally:
+            command_log.close()
 
 
 if __name__ == "__main__":

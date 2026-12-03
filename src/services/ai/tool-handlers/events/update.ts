@@ -3,7 +3,7 @@
 // (an unreadable result is `uncertain`, never replayed).
 import { t } from '../../../../config/constants.ts';
 import { CLEARED_LOCATION, RESOLVED_PLACE_COLUMNS } from '../../../../database/repositories/event.repository.ts';
-import type { CalendarEvent, EventParticipant, UpdateEventData } from '../../../../database/types.ts';
+import type { CalendarEvent, EventOccurrence, EventParticipant, UpdateEventData } from '../../../../database/types.ts';
 import { eventTimestampError } from '../../../../utils/event-timestamps.ts';
 import { logger } from '../../../../utils/logger.ts';
 import type { AgentContext, ToolResult } from '../../types.ts';
@@ -36,7 +36,14 @@ function applyEventUpdate(
 
 /** The columns this call may change: never the confirmed-place ones, and a removed location clears them too. */
 function editableFields(input: UpdateEventInput): UpdateEventData {
-  const { event_id: _eventId, scope: _scope, owner_id: _ownerId, ...fields } = input;
+  const {
+    event_id: _eventId,
+    scope: _scope,
+    owner_id: _ownerId,
+    occurrence_start_at: _occurrence,
+    recurrence_scope: _recurrenceScope,
+    ...fields
+  } = input;
   // A confirmed place comes only from the creator's tap or pin through the verification service,
   // never from the model (#620); a new text is reset and asked about below
   for (const column of RESOLVED_PLACE_COLUMNS) Reflect.deleteProperty(fields, column);
@@ -125,6 +132,98 @@ function groupUpdateHint(notificationsQueued: number): string {
     : 'The group event is updated but no member notifications were queued (no registered members or broadcast queue unavailable). Do NOT call update_event again with identical arguments.';
 }
 
+type OccurrenceUpdateCheck = { ok: true; occurrence: EventOccurrence | null } | { ok: false; error: string };
+
+function conflictingOccurrenceIdentities(
+  ctx: AgentContext,
+  userId: number,
+  occurrence: EventOccurrence,
+  updates: UpdateEventData,
+): string[] {
+  const targetStart = updates.start_at ?? occurrence.occurrence_start;
+  const titleKey = (title: string) => title.normalize('NFKC').trim().replace(/\s+/g, ' ').toLowerCase();
+  const endExclusive = new Date(Date.parse(targetStart) + 1).toISOString();
+  return ctx.eventService
+    .getEventsInRange(userId, targetStart, endExclusive)
+    .filter(
+      (other) =>
+        titleKey(other.event.title) === titleKey(updates.title ?? occurrence.event.title) &&
+        !(other.event.id === occurrence.event.id && other.occurrence_start === occurrence.occurrence_start),
+    )
+    .map((other) =>
+      JSON.stringify({
+        event_id: other.event.id,
+        series_id: other.event.parent_event_id ?? (other.event.recurrence_rule ? other.event.id : undefined),
+        occurrence_start_at:
+          other.event.original_start_at ?? (other.event.recurrence_rule ? other.occurrence_start : undefined),
+        start_at: other.occurrence_start,
+      }),
+    );
+}
+
+function checkOccurrenceUpdate(
+  ctx: AgentContext,
+  input: UpdateEventInput,
+  beforeUpdate: CalendarEvent,
+  updates: UpdateEventData,
+  userId: number,
+  scope: Scope,
+): OccurrenceUpdateCheck {
+  const tr = t(ctx.user.language).aiTools.events;
+  if (input.occurrence_start_at === undefined) {
+    if (beforeUpdate.recurrence_rule && input.recurrence_scope !== 'series') {
+      return { ok: false, error: tr.recurrenceScopeRequired };
+    }
+    return { ok: true, occurrence: null };
+  }
+  if (
+    scope === 'group' ||
+    ctx.participantRepo?.getByEvent(input.event_id).some((p) => p.user_id !== userId && p.status !== 'declined')
+  ) {
+    return { ok: false, error: tr.occurrenceSharedUnsupported };
+  }
+  const occurrence = ctx.eventService.getOccurrence(input.event_id, input.occurrence_start_at, userId);
+  if (updates.recurrence_rule !== undefined || input.recurrence_scope !== undefined || !occurrence) {
+    return { ok: false, error: tr.occurrenceNotFound };
+  }
+  const conflicts = conflictingOccurrenceIdentities(ctx, userId, occurrence, updates);
+  if (conflicts.length > 0) return { ok: false, error: tr.occurrenceConflict(conflicts.join(', ')) };
+  return { ok: true, occurrence };
+}
+
+interface EventUpdateTarget {
+  scope: Scope;
+  userId: number;
+  beforeUpdate: CalendarEvent;
+  occurrence: EventOccurrence | null;
+}
+
+async function finishEventUpdate(
+  ctx: AgentContext,
+  input: UpdateEventInput,
+  updated: CalendarEvent,
+  target: EventUpdateTarget,
+): Promise<ToolResult> {
+  const { scope, userId, beforeUpdate, occurrence } = target;
+  const tr = t(ctx.user.language).aiTools.events;
+  const parts = updatedEventParts(ctx, updated);
+  const groupNotificationsQueued = scope === 'group' ? await enqueueGroupNotifications(ctx, updated, 'updated') : 0;
+  const participants = ctx.participantRepo ? ctx.participantRepo.getByEvent(input.event_id) : [];
+  await pushUpdateToGoogle(ctx, scope, userId, updated, participants);
+  const acceptedCount = acceptedParticipantIds(participants, userId).length;
+  let output = occurrence ? tr.occurrenceUpdated(parts.join(', ')) : tr.eventUpdated(parts.join(', '));
+  if (acceptedCount > 0) output += tr.participantHint(acceptedCount);
+  await refreshLocationAfterUpdate(ctx, input, beforeUpdate, updated);
+  recordChangedDay(ctx, occurrence ? { ...occurrence.event, start_at: occurrence.occurrence_start } : beforeUpdate);
+  recordChangedDay(ctx, updated);
+  return {
+    success: true,
+    output,
+    agentHint: scope === 'group' ? groupUpdateHint(groupNotificationsQueued) : undefined,
+    data: eventToSummary(updated, ctx.user.timezone),
+  };
+}
+
 export async function handleUpdateEvent(ctx: AgentContext, input: UpdateEventInput): Promise<ToolResult> {
   const access = checkSecretaryAccess(
     ctx.user.telegram_id,
@@ -140,9 +239,27 @@ export async function handleUpdateEvent(ctx: AgentContext, input: UpdateEventInp
   if (scope === 'group' && ctx.groupChatId === undefined) return notApplied(GROUP_CONTEXT_REQUIRED);
   const beforeUpdate = findWritableEvent(ctx, scope, userId, eventId);
   if (!beforeUpdate) return notApplied(`Event ${eventId} not found or not owned by you.`);
+  if (beforeUpdate.parent_event_id !== null && beforeUpdate.original_start_at) {
+    if (
+      input.occurrence_start_at !== undefined &&
+      Date.parse(input.occurrence_start_at) !== Date.parse(beforeUpdate.original_start_at)
+    ) {
+      return notApplied(t(ctx.user.language).aiTools.events.occurrenceNotFound);
+    }
+    return handleUpdateEvent(ctx, {
+      ...input,
+      event_id: beforeUpdate.parent_event_id,
+      occurrence_start_at: beforeUpdate.original_start_at,
+    });
+  }
   const timestampError = eventTimestampError(input);
   if (timestampError) return notApplied(timestampError);
-  const updated = applyEventUpdate(ctx, scope, userId, eventId, updates);
+  const checked = checkOccurrenceUpdate(ctx, input, beforeUpdate, updates, userId, scope);
+  if (!checked.ok) return notApplied(checked.error);
+  const updated =
+    input.occurrence_start_at !== undefined
+      ? ctx.eventService.updateOccurrence(eventId, input.occurrence_start_at, userId, updates)
+      : applyEventUpdate(ctx, scope, userId, eventId, updates);
 
   if (!updated) {
     return {
@@ -152,27 +269,7 @@ export async function handleUpdateEvent(ctx: AgentContext, input: UpdateEventInp
     };
   }
 
-  const parts = updatedEventParts(ctx, updated);
-
-  const groupNotificationsQueued = scope === 'group' ? await enqueueGroupNotifications(ctx, updated, 'updated') : 0;
-  // Fetch participants once — used for the accepted-push, the declined-skip, and the hint
-  const participants = ctx.participantRepo ? ctx.participantRepo.getByEvent(eventId) : [];
-  await pushUpdateToGoogle(ctx, scope, userId, updated, participants);
-
-  const acceptedCount = acceptedParticipantIds(participants, userId).length;
-  let output = t(ctx.user.language).aiTools.events.eventUpdated(parts.join(', '));
-  if (acceptedCount > 0) output += t(ctx.user.language).aiTools.events.participantHint(acceptedCount);
-
-  await refreshLocationAfterUpdate(ctx, input, beforeUpdate, updated);
-
-  recordChangedDay(ctx, beforeUpdate);
-  recordChangedDay(ctx, updated);
-  return {
-    success: true,
-    output,
-    agentHint: scope === 'group' ? groupUpdateHint(groupNotificationsQueued) : undefined,
-    data: eventToSummary(updated, ctx.user.timezone),
-  };
+  return finishEventUpdate(ctx, input, updated, { scope, userId, beforeUpdate, occurrence: checked.occurrence });
 }
 
 export function handleSnoozeEvent(ctx: AgentContext, input: SnoozeEventInput): ToolResult {
