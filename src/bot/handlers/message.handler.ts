@@ -415,7 +415,7 @@ export function createMessageHandler(deps: MessageHandlerDeps) {
       : undefined;
 
     cmdLogger.info(
-      { userId: user.telegram_id, chatId, msgPreview: messageText.slice(0, 100) },
+      { userId: user.telegram_id, chatId, messageLength: messageText.length },
       '--- Message pipeline start ---',
     );
 

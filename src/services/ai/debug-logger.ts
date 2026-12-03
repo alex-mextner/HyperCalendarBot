@@ -3,10 +3,10 @@
 // Writes to logs/chats/{chatId}/{YYYY-MM-DD_HH-MM-SS}.log — one file per dialog session.
 // A new session starts after SESSION_TIMEOUT_MS of inactivity or when end_conversation is called.
 
-import { appendFileSync, mkdirSync } from 'node:fs';
+import { appendFileSync, chmodSync, closeSync, constants, fchmodSync, mkdirSync, openSync } from 'node:fs';
 import path from 'node:path';
 import type OpenAI from 'openai';
-import { botLogger } from '../../utils/logger.ts';
+import { botLogger, logSanitizer } from '../../utils/logger.ts';
 
 const SESSION_TIMEOUT_MS = 30 * 60 * 1000; // 30 min idle → new file
 
@@ -22,7 +22,7 @@ function serializeMessage(msg: DebugMessage): string {
   if (msg.role === 'assistant' && 'tool_calls' in msg && Array.isArray(msg.tool_calls) && msg.tool_calls.length > 0) {
     const toolParts = msg.tool_calls.map((tc) => {
       if (tc.type !== 'function') return `[${tc.type}]`;
-      return `[tool_use: ${tc.function.name} | input: ${tc.function.arguments.slice(0, 200)}]`;
+      return `[tool_use: ${tc.function.name} | input: ${logSanitizer.text(tc.function.arguments).slice(0, 200)}]`;
     });
     const textPart = typeof msg.content === 'string' && msg.content.length > 0 ? `${msg.content} ` : '';
     return `${textPart}${toolParts.join(' ')}`;
@@ -48,9 +48,9 @@ function serializeMessage(msg: DebugMessage): string {
   }
 
   // Tool role with a non-string content — safely coerce
-  if (msg.role === 'tool') return `[tool_result: ${String(msg.content).slice(0, 300)}]`;
+  if (msg.role === 'tool') return `[tool_result: ${logSanitizer.text(String(msg.content)).slice(0, 300)}]`;
 
-  return JSON.stringify(msg).slice(0, 500);
+  return JSON.stringify(logSanitizer.value(msg, false)).slice(0, 500);
 }
 
 export class AiDebugRunContext {
@@ -104,7 +104,7 @@ export class AiDebugRunContext {
     this.parts.push('');
     this.parts.push(`## HISTORY [${messages.length} messages]`);
     for (const msg of messages) {
-      const text = serializeMessage(msg);
+      const text = logSanitizer.text(serializeMessage(msg));
       this.parts.push(`[${msg.role}]`);
       this.parts.push(text.slice(0, 500));
     }
@@ -119,7 +119,7 @@ export class AiDebugRunContext {
   logToolCall(name: string, input: { [key: string]: unknown }): void {
     this.parts.push(`TOOL CALL: ${name}`);
     this.parts.push(
-      JSON.stringify(input, null, 2)
+      JSON.stringify(logSanitizer.value(input, false), null, 2)
         .split('\n')
         .map((l) => `  ${l}`)
         .join('\n'),
@@ -128,7 +128,7 @@ export class AiDebugRunContext {
 
   logToolResult(name: string, success: boolean, output?: string, error?: string): void {
     const status = success ? 'OK' : 'ERROR';
-    const body = (output ?? error ?? '').slice(0, 400);
+    const body = logSanitizer.text(output ?? error ?? '').slice(0, 400);
     this.parts.push(`TOOL RESULT: ${name} → ${status}`);
     this.parts.push(`  ${body}`);
   }
@@ -137,7 +137,8 @@ export class AiDebugRunContext {
     if (!text.trim()) return;
     this.parts.push('AI TEXT:');
     this.parts.push(
-      text
+      logSanitizer
+        .text(text)
         .slice(0, 600)
         .split('\n')
         .map((l) => `  ${l}`)
@@ -152,7 +153,8 @@ export class AiDebugRunContext {
     this.parts.push(`Tools called: ${toolCount}`);
     this.parts.push(`Response (${responseText.length} chars):`);
     this.parts.push(
-      responseText
+      logSanitizer
+        .text(responseText)
         .slice(0, 600)
         .split('\n')
         .map((l) => `  ${l}`)
@@ -165,7 +167,17 @@ export class AiDebugRunContext {
     if (!this.finalLogged)
       this.parts.push('', '## END — no FINAL logged for this turn; see the application log', '='.repeat(80));
     try {
-      appendFileSync(this.file, `${this.parts.join('\n')}\n`);
+      const fd = openSync(
+        this.file,
+        constants.O_APPEND | constants.O_CREAT | constants.O_WRONLY | constants.O_NOFOLLOW,
+        0o600,
+      );
+      try {
+        fchmodSync(fd, 0o600);
+        appendFileSync(fd, logSanitizer.text(`${this.parts.join('\n')}\n`));
+      } finally {
+        closeSync(fd);
+      }
     } catch (error) {
       // Debug logging is non-critical — write failures must not crash the agent,
       // but they must be visible or incident evidence silently disappears.
@@ -215,7 +227,9 @@ export class AiDebugLogger {
     // New session — create a new timestamped file
     const dir = path.join(this.logsDir, 'chats', String(chatId));
     try {
-      mkdirSync(dir, { recursive: true });
+      mkdirSync(dir, { recursive: true, mode: 0o700 });
+      chmodSync(path.join(this.logsDir, 'chats'), 0o700);
+      chmodSync(dir, 0o700);
     } catch (error) {
       // Non-critical — proceed so the caller can still run, but report the
       // evidence-loss condition once for this chat directory.

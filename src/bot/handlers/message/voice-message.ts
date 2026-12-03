@@ -143,7 +143,10 @@ export async function handleVoiceMessage(
       return;
     }
 
-    cmdLogger.info({ userId: user.telegram_id, transcription: transcription.slice(0, 100) }, 'Voice transcribed');
+    cmdLogger.info(
+      { userId: user.telegram_id, chatId, transcriptionLength: transcription.length },
+      'Voice transcribed',
+    );
 
     // Show transcription to user as collapsed blockquote before AI response
     await ctx.send(`<blockquote expandable>🎤 <i>${escapeHtml(transcription)}</i></blockquote>`, {

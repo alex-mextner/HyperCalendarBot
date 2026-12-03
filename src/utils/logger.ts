@@ -1,9 +1,30 @@
 // src/utils/logger.ts
+import { hostname } from 'node:os';
 import pino from 'pino';
+import { z } from 'zod';
+import { jsonCodec } from './json-codec.ts';
+import { createLogSanitizer } from './log-sanitizer.ts';
+
+const service = 'hyper-calendar-bot';
+const environment = process.env.NODE_ENV ?? 'production';
+const logRecord = jsonCodec(z.record(z.string(), z.json()));
+export const logSanitizer = createLogSanitizer((line) => logRecord.parse(line), service);
 
 export const logger = pino({
-  level: process.env.NODE_ENV === 'production' ? 'info' : 'debug',
-  transport: process.env.NODE_ENV !== 'production' ? { target: 'pino-pretty', options: { colorize: true } } : undefined,
+  level: process.env.LOG_LEVEL || (environment === 'test' ? 'silent' : environment === 'production' ? 'info' : 'debug'),
+  base: {
+    service,
+    environment,
+    pid: process.pid,
+    hostname: hostname(),
+    ...(process.env.BUILD_SHA && { version: process.env.BUILD_SHA }),
+  },
+  serializers: { err: pino.stdSerializers.errWithCause, error: pino.stdSerializers.errWithCause },
+  hooks: { streamWrite: logSanitizer.line },
+  transport:
+    environment === 'development' && process.stdout.isTTY
+      ? { target: 'pino-pretty', options: { colorize: true } }
+      : undefined,
 });
 
 export const botLogger = logger.child({ module: 'bot' });

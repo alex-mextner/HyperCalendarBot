@@ -41,13 +41,13 @@ interface AgentLayerExtra {
 
 /**
  * The routing line. `updateId` (Telegram's, per update) and `messageId` tell a redelivery of one update
- * (same ids twice) from a second message (new ids). The message text is what the line always carried.
+ * (same ids twice) from a second message (new ids); only the content length enters operational logs.
  */
 function logRouting(ctx: BotCommandContext, user: User, messageText: string, extra: AgentLayerExtra | undefined): void {
   cmdLogger.info(
     {
       userId: user.telegram_id,
-      messageText,
+      messageLength: messageText.length,
       ...(ctx.updateId !== undefined && { updateId: ctx.updateId }),
       ...(extra?.incomingMessageId !== undefined && { messageId: extra.incomingMessageId }),
       ...(extra?.supplementMode && { supplementMode: true }),
