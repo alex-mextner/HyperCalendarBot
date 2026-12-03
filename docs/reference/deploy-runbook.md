@@ -291,11 +291,13 @@ This option changes only the post-merge deployment choice. Review, acceptance, S
 | Post-merge state | Meaning and next action |
 |---|---|
 | `hosted_pending` (75) | An actual queued or running hosted run owns deployment. Monitor that run. |
-| `hosted_required` (75) | Bounded discovery found no run, or a completed platform failure proved runner unavailability, and local fallback is disabled. Start or retry hosted CI for the exact merged SHA; no active deployment is implied. |
+| `hosted_required` (75) | Bounded discovery found no run, or a completed platform failure proved runner unavailability, and local fallback is disabled. Inspect CI/CD status and availability; no active deployment is implied. |
+
+The `CI/CD` workflow in `.github/workflows/deploy.yml` runs only on a push to `main`; it has no `workflow_dispatch` trigger. If no run is listed for the merged SHA, allow GitHub time to register the push run, then repeat the exact-merge postscript below to recheck discovery and current main. If it remains absent, inspect the workflow's status and GitHub Actions availability. For an existing failed run, inspect its jobs and runner availability before retrying that run.
 
 An executed failing step, cancellation, API error or invalid metadata remains a refusal. Hosted success still requires matching live revision, image, receipt, health and readiness.
 
-After the PR is merged, `gh ship` refuses to ship it again. To resume the post-merge verification after hosted deployment finishes, use the script from that exact merge commit in the stable canonical repository. Replace the example path and PR number with the observed values:
+After the PR is merged, `gh ship` refuses to ship it again. Recheck deployment with the script from that exact merge commit in the stable canonical repository. The same command completes verification after hosted deployment finishes. Replace the example path and PR number with the observed values:
 
 ```bash
 release_repo=/path/to/canonical/HyperCalendarBot

@@ -12,6 +12,14 @@ const DAY_MS = 24 * 60 * MINUTE_MS;
 const DEFAULT_BLOCK_MS = DEFAULT_BLOCK_MINUTES * MINUTE_MS;
 const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/;
 
+/** A visible recurring record has no readable time, so free intervals cannot be certified. */
+export class AvailabilityUnavailableError extends Error {
+  constructor() {
+    super('Cannot determine availability because a recurring event has an unreadable time');
+    this.name = 'AvailabilityUnavailableError';
+  }
+}
+
 interface TimeSpan {
   startMs: number;
   endMs: number;
@@ -75,22 +83,34 @@ export function movedExceptionOccurrences(
     }));
 }
 
+function latestMalformedOriginExceptions(exceptions: CalendarEvent[]): CalendarEvent[] {
+  const knownOrigins = new Map<string, CalendarEvent>();
+  const unknownOrigins: CalendarEvent[] = [];
+  for (const exception of exceptions) {
+    const origin = exception.original_start_at;
+    if (!origin) {
+      // Missing keys cannot identify the same occurrence; keep these rows independent.
+      unknownOrigins.push(exception);
+      continue;
+    }
+    if (Number.isFinite(Date.parse(origin))) continue;
+    const previous = knownOrigins.get(origin);
+    if (!previous || exception.id > previous.id) knownOrigins.set(origin, exception);
+  }
+  return [...unknownOrigins, ...knownOrigins.values()];
+}
+
 interface BusyOccurrenceTiming {
   start: string;
   end: string | null;
   allDay: CalendarEvent['all_day'];
 }
 
-function unplaceableBusyTiming(
-  startUtc: string,
-  endUtc: string,
-  membership: GroupMember | null,
-): BusyOccurrenceTiming | null {
-  // With no readable start, block only the requested portion this recipient is allowed to observe.
+function canObserveUnplacedTime(startUtc: string, endUtc: string, membership: GroupMember | null): boolean {
+  // An unknown time affects this query only within the recipient's readable membership window.
   const from = Math.max(Date.parse(startUtc), membership ? storedInstantMs(membership.joined_at) : -Infinity);
   const to = Math.min(Date.parse(endUtc), membership?.left_at ? storedInstantMs(membership.left_at) : Infinity);
-  if (!Number.isFinite(from) || !Number.isFinite(to) || to <= from) return null;
-  return { start: new Date(from).toISOString(), end: new Date(to).toISOString(), allDay: 0 };
+  return Number.isFinite(from) && Number.isFinite(to) && to > from;
 }
 
 function malformedOriginBusyTiming(
@@ -101,7 +121,14 @@ function malformedOriginBusyTiming(
   membership: GroupMember | null,
 ): BusyOccurrenceTiming | null {
   const start = exception.start_at;
-  if (!Number.isFinite(Date.parse(start))) return unplaceableBusyTiming(startUtc, endUtc, membership);
+  if (!Number.isFinite(Date.parse(start))) {
+    if (!canObserveUnplacedTime(startUtc, endUtc, membership)) return null;
+    freeSlotsLogger.warn(
+      { eventId: exception.id, templateId: exception.parent_event_id },
+      'Cannot determine availability because a recurring event has an unreadable time',
+    );
+    throw new AvailabilityUnavailableError();
+  }
   if (membership && !isWithinMembership(start, membership)) return null;
   return {
     start,
@@ -110,7 +137,7 @@ function malformedOriginBusyTiming(
   };
 }
 
-/** Unplaceable exception origins cannot certify free time. These placeholders are for availability only. */
+/** Readable moved times stay busy; an authorized unplaceable time makes availability unavailable. */
 export function malformedOriginBusyOccurrences(
   template: CalendarEvent,
   exceptions: CalendarEvent[],
@@ -120,14 +147,10 @@ export function malformedOriginBusyOccurrences(
 ): EventOccurrence[] {
   const durationMs = templateDurationMs(template);
   const busy: EventOccurrence[] = [];
-  for (const exception of exceptions) {
-    if (exception.is_cancelled || Number.isFinite(Date.parse(exception.original_start_at ?? ''))) continue;
+  for (const exception of latestMalformedOriginExceptions(exceptions)) {
+    if (exception.is_cancelled) continue;
     const timing = malformedOriginBusyTiming(exception, durationMs, startUtc, endUtc, membership);
     if (!timing) continue;
-    freeSlotsLogger.warn(
-      { eventId: exception.id, templateId: template.id },
-      'Malformed recurrence origin treated conservatively as busy for availability',
-    );
     busy.push({
       // No unattributable exception title or description can escape through these internal placeholders.
       event: { ...template, id: exception.id, title: '', description: null, location: null, all_day: timing.allDay },

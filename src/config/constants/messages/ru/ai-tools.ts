@@ -142,6 +142,7 @@ export const ruAiTools = {
       telegramNotConnectedStatus: 'Telegram-аккаунт не подключён. Подключить: /connect_telegram',
     },
     slots: {
+      unavailable: 'Не могу надёжно определить свободное время: у события некорректно указано время.',
       noFreeSlots: 'Свободных окон нет — весь день занят.',
       invalidDate: 'Некорректная дата. Нужна реальная дата вида 2026-03-15.',
       freeSlots: (lines: string) => `Свободные слоты:\n${lines}`,

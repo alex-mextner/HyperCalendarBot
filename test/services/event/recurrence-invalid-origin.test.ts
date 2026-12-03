@@ -8,6 +8,7 @@ import { UserRepository } from '../../../src/database/repositories/user.reposito
 import { runMigrations } from '../../../src/database/schema.ts';
 import type { CalendarEvent, CreateEventData } from '../../../src/database/types.ts';
 import { EventService } from '../../../src/services/event/event-service.ts';
+import { AvailabilityUnavailableError } from '../../../src/services/event/free-slots.ts';
 import { hasCurrentRecurrenceOrigin } from '../../../src/services/event/recurrence.ts';
 
 const OWNER = 1;
@@ -71,7 +72,7 @@ test.each([
   'group week',
   'member availability',
   'group availability',
-] as const)('a stored invalid origin does not break %s for a shared recurring event', (read) => {
+] as const)('a stored invalid origin is handled explicitly for %s', (read) => {
   const template = series();
   malformedStoredEdit(template);
   if (read.endsWith('week')) {
@@ -84,11 +85,11 @@ test.each([
     ]);
     return;
   }
-  const slots =
+  expect(() =>
     read === 'member availability'
       ? service.getFreeSlots(MEMBER, WEEK_DATE, TIMEZONE)
-      : service.getFreeSlotsForGroup(GROUP, WEEK_DATE, TIMEZONE);
-  expect(slots).toEqual([]);
+      : service.getFreeSlotsForGroup(GROUP, WEEK_DATE, TIMEZONE),
+  ).toThrow(AvailabilityUnavailableError);
 });
 
 test('a malformed origin with a valid moved start is omitted while a valid moved COUNT=1 exception remains', () => {
@@ -225,10 +226,10 @@ test.each([
   ]);
 });
 
-test('an unreadable moved start blocks personal availability but cannot disclose a private calendar to another user', () => {
+test('an unreadable moved start reports unavailable only to the authorized personal calendar owner', () => {
   const template = series({ owner_type: 'user', group_id: undefined });
   malformedStoredEdit(template, OWNER);
-  expect(service.getFreeSlots(OWNER, WEEK_DATE, TIMEZONE)).toEqual([]);
+  expect(() => service.getFreeSlots(OWNER, WEEK_DATE, TIMEZONE)).toThrow(AvailabilityUnavailableError);
   expect(service.getFreeSlots(MEMBER, WEEK_DATE, TIMEZONE)).toEqual([
     { start: '2026-12-01T23:00:00.000Z', end: '2026-12-02T22:59:59.999Z', durationMinutes: 1440 },
   ]);
@@ -237,7 +238,7 @@ test('an unreadable moved start blocks personal availability but cannot disclose
   ]);
 });
 
-test('an unreadable moved start blocks only the member authorized window', () => {
+test('an unreadable moved start reports unavailable only inside the member authorized window', () => {
   const template = series();
   malformedStoredEdit(template);
   db.prepare('UPDATE group_members SET joined_at = ?, left_at = ? WHERE chat_id = ? AND user_id = ?').run(
@@ -246,12 +247,12 @@ test('an unreadable moved start blocks only the member authorized window', () =>
     GROUP,
     MEMBER,
   );
-  expect(service.getFreeSlots(MEMBER, WEEK_DATE, TIMEZONE)).toEqual([
-    { start: '2026-12-01T23:00:00.000Z', end: '2026-12-02T10:00:00.000Z', durationMinutes: 660 },
-    { start: '2026-12-02T12:00:00.000Z', end: '2026-12-02T22:59:59.999Z', durationMinutes: 660 },
-  ]);
+  expect(() => service.getFreeSlots(MEMBER, WEEK_DATE, TIMEZONE)).toThrow(AvailabilityUnavailableError);
   expect(service.getEventsForWeek(MEMBER, WEEK_DATE, TIMEZONE)).toEqual([]);
-  expect(service.getFreeSlotsForGroup(GROUP, WEEK_DATE, TIMEZONE)).toEqual([]);
+  expect(() => service.getFreeSlotsForGroup(GROUP, WEEK_DATE, TIMEZONE)).toThrow(AvailabilityUnavailableError);
+  expect(service.getFreeSlots(MEMBER, new Date('2026-12-03T12:00:00Z'), TIMEZONE)).toEqual([
+    { start: '2026-12-02T23:00:00.000Z', end: '2026-12-03T22:59:59.999Z', durationMinutes: 1440 },
+  ]);
 });
 
 test('a malformed-origin moved row outside membership does not disclose busy time to a former member', () => {
@@ -343,4 +344,83 @@ test('malformed-origin all-day busy time remains a floating day in UTC+14', () =
   const localDay = new Date('2026-12-01T12:00:00Z');
   expect(service.getFreeSlots(OWNER, localDay, 'Pacific/Kiritimati')).toEqual([]);
   expect(service.getEventsForWeek(OWNER, localDay, 'Pacific/Kiritimati')).toEqual([]);
+});
+
+test('a newer cancellation removes the older malformed-origin busy blocker through the real write path', () => {
+  const template = series();
+  const memberBefore = service.getFreeSlots(MEMBER, WEEK_DATE, TIMEZONE);
+  const groupBefore = service.getFreeSlotsForGroup(GROUP, WEEK_DATE, TIMEZONE);
+  const older = malformedStoredEdit(template);
+  const cancelled = service.cancelOccurrence(template.id, MEMBER, 'not-a-date');
+  expect(cancelled?.is_cancelled).toBe(1);
+  expect(cancelled!.id).toBeGreaterThan(older.id);
+  expect(service.getFreeSlots(MEMBER, WEEK_DATE, TIMEZONE)).toEqual(memberBefore);
+  expect(service.getFreeSlotsForGroup(GROUP, WEEK_DATE, TIMEZONE)).toEqual(groupBefore);
+});
+
+test('a newer edit replaces the obsolete malformed-origin blocker with its moved busy interval', () => {
+  const template = series();
+  const older = malformedStoredEdit(template);
+  const newer = malformedStoredEdit(template);
+  expect(newer.id).toBeGreaterThan(older.id);
+  service.updateEvent(newer.id, MEMBER, { start_at: '2026-12-02T11:00:00Z', end_at: '2026-12-02T12:00:00Z' });
+  for (const slots of [
+    service.getFreeSlots(MEMBER, WEEK_DATE, TIMEZONE),
+    service.getFreeSlotsForGroup(GROUP, WEEK_DATE, TIMEZONE),
+  ]) {
+    expect(overlapsFreeSlot(slots, '2026-12-02T10:00:00Z', '2026-12-02T11:00:00Z')).toHaveLength(1);
+    expect(overlapsFreeSlot(slots, '2026-12-02T11:00:00Z', '2026-12-02T12:00:00Z')).toEqual([]);
+  }
+});
+
+test('a cancellation supersedes only its identical malformed origin', () => {
+  const template = series();
+  malformedStoredEdit(template);
+  const independent = service.editOccurrence(template.id, 'another-invalid-origin', MEMBER);
+  expect(independent).not.toBeNull();
+  service.updateEvent(independent!.id, MEMBER, {
+    start_at: '2026-12-02T11:00:00Z',
+    end_at: '2026-12-02T12:00:00Z',
+  });
+  service.cancelOccurrence(template.id, MEMBER, 'not-a-date');
+  for (const slots of [
+    service.getFreeSlots(MEMBER, WEEK_DATE, TIMEZONE),
+    service.getFreeSlotsForGroup(GROUP, WEEK_DATE, TIMEZONE),
+  ]) {
+    expect(overlapsFreeSlot(slots, '2026-12-02T10:00:00Z', '2026-12-02T11:00:00Z')).toHaveLength(1);
+    expect(overlapsFreeSlot(slots, '2026-12-02T11:00:00Z', '2026-12-02T12:00:00Z')).toEqual([]);
+  }
+});
+
+test.each([null, ''])('rows with unknown origin %s retain their independent busy intervals', (origin) => {
+  const template = series();
+  for (const [start, end] of [
+    ['11:00', '12:00'],
+    ['12:00', '13:00'],
+  ]) {
+    const exception = malformedStoredEdit(template);
+    service.updateEvent(exception.id, MEMBER, {
+      start_at: `2026-12-02T${start}:00Z`,
+      end_at: `2026-12-02T${end}:00Z`,
+    });
+    db.prepare('UPDATE events SET original_start_at = ? WHERE id = ?').run(origin, exception.id);
+  }
+  for (const slots of [
+    service.getFreeSlots(MEMBER, WEEK_DATE, TIMEZONE),
+    service.getFreeSlotsForGroup(GROUP, WEEK_DATE, TIMEZONE),
+  ]) {
+    expect(overlapsFreeSlot(slots, '2026-12-02T11:00:00Z', '2026-12-02T12:00:00Z')).toEqual([]);
+    expect(overlapsFreeSlot(slots, '2026-12-02T12:00:00Z', '2026-12-02T13:00:00Z')).toEqual([]);
+  }
+});
+
+test.each([
+  '2026-01-01T12:00:00Z',
+  '2027-06-01T12:00:00Z',
+])('unplaceable moved time reports unavailable rather than definite occupancy on %s', (requestedDate) => {
+  const template = series();
+  malformedStoredEdit(template);
+  const requested = new Date(requestedDate);
+  expect(() => service.getFreeSlots(MEMBER, requested, TIMEZONE)).toThrow(AvailabilityUnavailableError);
+  expect(() => service.getFreeSlotsForGroup(GROUP, requested, TIMEZONE)).toThrow(AvailabilityUnavailableError);
 });

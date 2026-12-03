@@ -71,7 +71,10 @@ class HostedOnlyDeployTests(unittest.TestCase):
         self.assertEqual(code, 75, stderr)
         outcome = json.loads(stdout)
         self.assertEqual((outcome["state"], outcome["target"]), ("hosted_required", SHA))
-        self.assertIn("local fallback disabled", outcome["reason"].lower())
+        self.assertEqual(
+            outcome["reason"],
+            "Hosted deployment required; inspect CI/CD status and availability; local fallback disabled",
+        )
         self.assertEqual(outcome, self.recorded())
         self.assertEqual(self.sleeps, [5, 5])
         queries = [a for a, _ in fake.calls if a[:3] == ["gh", "run", "list"]]

@@ -388,7 +388,7 @@ def run_release(
         if hosted_deploy_only:
             return result(
                 "hosted_required",
-                reason="Hosted deployment required; start or retry hosted CI; local fallback disabled",
+                reason="Hosted deployment required; inspect CI/CD status and availability; local fallback disabled",
             )
         result("local_verifying_and_deploying")
         run_local_fallback(repo, sha, acquired, call)

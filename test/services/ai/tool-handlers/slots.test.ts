@@ -21,12 +21,13 @@ function createTestDb() {
 
 describe('handleGetFreeSlots', () => {
   let ctx: AgentContext;
+  let eventRepo: EventRepository;
   const USER_ID = 123;
 
   beforeEach(() => {
     const db = createTestDb();
     const userRepo = new UserRepository(db);
-    const eventRepo = new EventRepository(db);
+    eventRepo = new EventRepository(db);
     const eventReminderRepo = new EventReminderRepository(db);
     const chatHistoryRepo = new ChatHistoryRepository(db);
     const holidayRepo = new HolidayRepository(db);
@@ -199,6 +200,66 @@ describe('handleGetFreeSlots', () => {
       expect(result.success).toBe(true);
       // Group only has 1h busy, so there should be free slots before and after
       expect(result.output).toContain('Free slots');
+    });
+  });
+
+  describe('unreadable availability', () => {
+    const GROUP = -100999;
+
+    test.each([
+      ['personal', 'en', 'Cannot reliably determine free time'],
+      ['personal', 'ru', 'Не могу надёжно определить свободное время'],
+      ['group', 'en', 'Cannot reliably determine free time'],
+      ['group', 'ru', 'Не могу надёжно определить свободное время'],
+    ] as const)('reports persisted %s availability as unavailable in %s', (scope, language, expected) => {
+      const template = ctx.eventService.createEvent({
+        user_id: USER_ID,
+        title: 'Legacy recurring event',
+        start_at: '2026-12-02T09:00:00Z',
+        timezone: 'UTC',
+        recurrence_rule: 'FREQ=WEEKLY;COUNT=1',
+        ...(scope === 'group' ? { owner_type: 'group' as const, group_id: GROUP } : {}),
+      });
+      // Model an existing corrupt row directly; do not require the write API to keep accepting invalid origins.
+      eventRepo.createException(template.id, {
+        user_id: USER_ID,
+        title: 'LEGACY_EXCEPTION_TITLE',
+        description: 'LEGACY_EXCEPTION_DESCRIPTION',
+        start_at: 'not-a-date',
+        original_start_at: 'not-a-date',
+        timezone: 'UTC',
+      });
+      const context = {
+        ...ctx,
+        user: { ...ctx.user, language },
+        ...(scope === 'group' ? { isGroup: true, groupChatId: GROUP, chatId: GROUP } : {}),
+      };
+
+      const result = handleGetFreeSlots(context, { date: '2027-06-01', scope });
+
+      expect(result.success).toBe(false);
+      expect(result.error).toContain(expected);
+      expect(result.mutationState).toBe('not_applied');
+      expect(result.data).toBeUndefined();
+      expect(result.output).toBeUndefined();
+      expect(JSON.stringify(result)).not.toContain('LEGACY_EXCEPTION_TITLE');
+      expect(JSON.stringify(result)).not.toContain('LEGACY_EXCEPTION_DESCRIPTION');
+      expect(JSON.stringify(result)).not.toContain('not-a-date');
+    });
+
+    test.each(['personal', 'group'] as const)('preserves unrelated %s service failures', (scope) => {
+      const failure = new Error('Unexpected database read failure');
+      Object.assign(ctx.eventService, {
+        getFreeSlots() {
+          throw failure;
+        },
+        getFreeSlotsForGroup() {
+          throw failure;
+        },
+      });
+      const context = scope === 'group' ? { ...ctx, isGroup: true, groupChatId: GROUP, chatId: GROUP } : ctx;
+
+      expect(() => handleGetFreeSlots(context, { date: '2027-06-01', scope })).toThrow(failure);
     });
   });
 });

@@ -27,6 +27,8 @@ import {
 import { expandRecurrence } from './recurrence.ts';
 import { floatingDateCandidates, occurrenceOverlapsWindow, weekWindow } from './week-window.ts';
 
+export { AvailabilityUnavailableError } from './free-slots.ts';
+
 /**
  * How recently an identical event (same calendar, title, start, end) must have been created for a
  * repeated create to be taken as the same request. Covers a retry after a lost reply and a slow second
