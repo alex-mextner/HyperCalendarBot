@@ -5,10 +5,12 @@
 // password) is stored only as a redaction marker.
 
 import type { Next, TelegramUpdate } from 'gramio';
+import { t } from '../../config/constants.ts';
 import type { ActionLogRepository } from '../../database/repositories/action-log.repository.ts';
 import type { User } from '../../database/types.ts';
 import type { ChatTurnReservation } from '../../services/ai/chat-run-gate.ts';
 import { withChatTurn } from '../../services/ai/chat-turn-context.ts';
+import { isCancelAnswer, readDialogueControl } from '../../services/ai/dialogue-control.ts';
 import type { ConversationLogger } from '../../services/conversation-logger.ts';
 import { resolveCallbackButtonLabel } from '../callback-label.ts';
 import { readAiButtonTap } from '../handlers/callback/ai-routes.ts';
@@ -39,6 +41,7 @@ export interface ChatLoggingDeps {
   reserveChatTurn: (chatId: number, rowId: number) => ChatTurnReservation;
   /** The connect-wizard guard's verdict on this update's text or edit, reached before this middleware. */
   isConnectWizardInput: ConnectWizardGuard['isConnectWizardInput'];
+  isAiQuestionActive?: (userId: number, chatId: number, messageId: number) => boolean;
 }
 
 interface LoggingTurn {
@@ -49,6 +52,22 @@ interface LoggingTurn {
   actionChatId: number;
   /** The chat_history row this update's user turn was saved as; absent when the update saved none. */
   savedRowId?: number;
+  cancelAcknowledgement?: string;
+}
+
+/** Decode callback metadata without deciding whether this turn may use it. */
+function callbackButtonInfo(callbackQuery: NonNullable<TelegramUpdate['callback_query']>, data: string) {
+  const firstColon = data.indexOf(':');
+  const action = firstColon >= 0 ? data.slice(0, firstColon) : data;
+  const payload = firstColon >= 0 ? data.slice(firstColon + 1) : '';
+  const callbackMessage = callbackQuery.message;
+  const replyMarkup = callbackMessage && 'reply_markup' in callbackMessage ? callbackMessage.reply_markup : undefined;
+
+  const chatType = callbackMessage?.chat?.type;
+  const isGroupCallback = chatType === 'group' || chatType === 'supergroup';
+  const keyboard = replyMarkup && 'inline_keyboard' in replyMarkup ? replyMarkup.inline_keyboard : undefined;
+  const tap = readAiButtonTap(data, isGroupCallback, keyboard);
+  return { action, payload, callbackMessage, replyMarkup, tap };
 }
 
 export function createChatLogging(deps: ChatLoggingDeps) {
@@ -74,6 +93,7 @@ export function createChatLogging(deps: ChatLoggingDeps) {
       if (savedText) saveUserTurn(turn, savedText);
     } else if (text.startsWith('/')) {
       logCommand(turn, text, messageId);
+      if (readDialogueControl(text)?.remainder) saveUserTurn(turn, text);
     } else {
       saveUserTurn(turn, text);
     }
@@ -95,19 +115,28 @@ export function createChatLogging(deps: ChatLoggingDeps) {
   }
 
   function logCallback(turn: LoggingTurn, callbackQuery: NonNullable<TelegramUpdate['callback_query']>, data: string) {
-    const firstColon = data.indexOf(':');
-    const action = firstColon >= 0 ? data.slice(0, firstColon) : data;
-    const payload = firstColon >= 0 ? data.slice(firstColon + 1) : '';
-    const callbackMessage = callbackQuery.message;
-    const replyMarkup = callbackMessage && 'reply_markup' in callbackMessage ? callbackMessage.reply_markup : undefined;
-
-    const chatType = callbackMessage?.chat?.type;
-    const isGroupCallback = chatType === 'group' || chatType === 'supergroup';
+    const { action, payload, callbackMessage, replyMarkup, tap } = callbackButtonInfo(callbackQuery, data);
     // An ask_user answer is the user's next turn. A long option rides as an index, so the text is the
     // tapped button's label; a tap whose label cannot be read is not an answer and logs as a press.
-    const keyboard = replyMarkup && 'inline_keyboard' in replyMarkup ? replyMarkup.inline_keyboard : undefined;
-    const answerText = readAiButtonTap(data, isGroupCallback, keyboard)?.answerText;
+    if (
+      tap &&
+      deps.isAiQuestionActive &&
+      (!callbackMessage || !deps.isAiQuestionActive(turn.userId, turn.actionChatId, callbackMessage.message_id))
+    ) {
+      actionLog.insert({
+        user_id: turn.userId,
+        chat_id: turn.actionChatId,
+        action_type: 'callback',
+        action_name: action,
+        message_id: callbackMessage?.message_id,
+        success: false,
+        result_summary: 'Ignored inactive or inaccessible ask_user question',
+      });
+      return;
+    }
+    const answerText = tap?.answerText;
     if (answerText !== undefined) {
+      if (tap?.cancel || isCancelAnswer(answerText)) turn.cancelAcknowledgement = answerText;
       saveUserTurn(turn, answerText);
       return;
     }
@@ -139,7 +168,10 @@ export function createChatLogging(deps: ChatLoggingDeps) {
     if (originalEditText) {
       context.editText = async (text, opts) => {
         const result = await originalEditText(text, opts);
-        conversationLogger.logBotEdit(turn.userId, text, turn.logChatId);
+        if (turn.cancelAcknowledgement !== undefined) {
+          // The UI keeps the old question for audit; it must not reopen that question in the next model context.
+          conversationLogger.logBotResponse(turn.userId, t(context.dbUser?.language ?? 'en').cancelled, turn.logChatId);
+        } else conversationLogger.logBotEdit(turn.userId, text, turn.logChatId);
         return result;
       };
     }

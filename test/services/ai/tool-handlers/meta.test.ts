@@ -557,12 +557,57 @@ describe('meta tool handlers', () => {
   });
 
   describe('handlePickUsers', () => {
+    test('an already cancelled turn rejects as abort without a picker row or transport attempt', async () => {
+      const controller = new AbortController();
+      const reason = new DOMException('Synthetic cancellation', 'AbortError');
+      controller.abort(reason);
+      ctx.userCancelSignal = controller.signal;
+      let sends = 0;
+      ctx.sender = {
+        sendMessage: async () => ({ message_id: 1 }),
+        editMessageText: async () => {},
+        sendUserPicker: async () => {
+          sends += 1;
+          return { message_id: 2 };
+        },
+      };
+      await expect(handlePickUsers(ctx, { event_id: 1, prompt: 'Pick synthetic users' })).rejects.toBe(reason);
+      expect(sends).toBe(0);
+      expect(db.query<{ n: number }, []>('SELECT COUNT(*) AS n FROM chat_history').get()?.n).toBe(0);
+    });
+
+    test('a real picker transport failure keeps its delivery-failure classification', async () => {
+      const requests: number[] = [];
+      ctx.sender = {
+        sendMessage: async () => ({ message_id: 1 }),
+        editMessageText: async () => {},
+        sendUserPicker: async (_chatId, _text, requestId) => {
+          requests.push(requestId);
+          throw new Error('Synthetic Telegram transport failure');
+        },
+      };
+      const result = await handlePickUsers(ctx, { event_id: 1, prompt: 'Pick synthetic users' });
+      expect(result).toEqual({ success: false, error: 'PICK_USERS_DELIVERY_FAILED: failed to send the user picker.' });
+      expect(requests).toHaveLength(1);
+      expect(requests[0]).toBeLessThan(0);
+    });
+
     test('returns stopLoop true', async () => {
-      const sendUserPicker = () => Promise.resolve({ message_id: 1 });
+      const issued: number[] = [];
+      const sendUserPicker = async (_chatId: number, _text: string, requestId: number) => {
+        issued.push(requestId);
+        return { message_id: 1 };
+      };
       ctx.sender = { sendMessage: (() => {}) as never, editMessageText: (() => {}) as never, sendUserPicker };
       const result = await handlePickUsers(ctx, { event_id: 1, prompt: 'Pick users' });
       expect(result.success).toBe(true);
       expect(result.stopLoop).toBe(true);
+      expect(issued).toHaveLength(1);
+      expect(issued[0]).toBeLessThan(0);
+      expect(ctx.chatHistory.takePickerRequest(USER_ID, USER_ID, issued[0]!)).toEqual({
+        eventId: 1,
+        originChatId: USER_ID,
+      });
     });
 
     test('returns error when sender has no sendUserPicker', async () => {
