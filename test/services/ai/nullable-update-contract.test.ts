@@ -12,7 +12,8 @@ for (const field of ['end_at', 'description', 'location', 'recurrence_rule']) {
     const properties = tool.function.parameters?.properties;
     if (typeof properties !== 'object' || properties === null) throw new Error('properties are missing');
     expect(Reflect.get(properties, field).type).toEqual(['string', 'null']);
-    expect(tool.function.description).toContain('Omitted fields stay unchanged');
+    expect(tool.function.description).toContain('Change only supplied fields');
+    expect(tool.function.description).toContain('null clears nullable fields');
     expect(toolCallKey('update_event', { event_id: 5, [field]: null })).not.toBe(
       toolCallKey('update_event', { event_id: 5 }),
     );
