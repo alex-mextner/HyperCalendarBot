@@ -50,7 +50,22 @@ export function expandRecurrence(
     if (occurrence) occurrences.push(occurrence);
   }
 
-  return occurrences.sort((a, b) => a.occurrence_start.localeCompare(b.occurrence_start));
+  // A move can enter the requested window from an original instant outside it.
+  const seen = new Set(occurrences.filter((occ) => occ.is_exception).map((occ) => occ.event.id));
+  for (const exception of exceptions) {
+    if (exception.is_cancelled || seen.has(exception.id)) continue;
+    occurrences.push({
+      event: exception,
+      occurrence_start: exception.start_at,
+      occurrence_end: exception.end_at,
+      is_exception: true,
+    });
+  }
+  const from = Date.parse(rangeStartUtc);
+  const to = Date.parse(rangeEndUtc);
+  return occurrences
+    .filter((occ) => Date.parse(occ.occurrence_start) >= from && Date.parse(occ.occurrence_start) <= to)
+    .sort((a, b) => a.occurrence_start.localeCompare(b.occurrence_start));
 }
 
 /** Occurrence instants within [rangeStart, rangeEnd], DST-adjusted to the template's local time for timed zoned events. */
@@ -147,10 +162,9 @@ function formatRRuleDate(date: Date): string {
 function adjustOccurrenceForDst(date: Date, timezone: string, h: number, m: number, s: number): Date {
   // Determine which local calendar date this UTC occurrence maps to
   const occTz = new TZDate(date, timezone);
-  // Construct a TZDate at midnight UTC on that local date, then set the
-  // event's intended local time — TZDate applies DST rules for this date.
-  const local = new TZDate(new Date(Date.UTC(occTz.getFullYear(), occTz.getMonth(), occTz.getDate())), timezone);
-  local.setHours(h, m, s, 0);
+  // Construct calendar components in the event's zone. UTC midnight would be the
+  // preceding local day in negative-offset zones and lose the original identity.
+  const local = new TZDate(occTz.getFullYear(), occTz.getMonth(), occTz.getDate(), h, m, s, 0, timezone);
   return new Date(local.getTime());
 }
 
