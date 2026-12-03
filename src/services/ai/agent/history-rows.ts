@@ -97,6 +97,46 @@ function flattenLegacyContentBlocks(blocks: { type: string; [key: string]: unkno
   return parts.join(' ').trim();
 }
 
+/** Assistant payloads include both model messages and bot-authored activity records. */
+function parseAssistantHistoryRow(msg: ChatHistoryMessage, timezone: string): MessageParam[] {
+  const parsed = AssistantMessageCodec.safeParse(msg.content);
+  if (parsed.success) {
+    return [parsed.data];
+  }
+  // Legacy Anthropic content-blocks — flatten to plain-text assistant turn
+  // so existing conversation context survives the SDK swap.
+  const legacy = LegacyAnthropicContentBlocksCodec.safeParse(msg.content);
+  if (legacy.success) {
+    const flat = flattenLegacyContentBlocks(legacy.data as { type: string; [key: string]: unknown }[]);
+    if (flat) {
+      return [
+        {
+          role: 'assistant',
+          content: withTimestamp(flat, msg.created_at, timezone),
+        },
+      ];
+    }
+    return [];
+  }
+  // Activity event (bot reply / edit) — render to a readable text line.
+  const activity = ActivityEventCodec.safeParse(msg.content);
+  if (activity.success) {
+    if (activity.data.kind === 'conversation_cancelled' || activity.data.kind === 'picker_request') return [];
+    return [
+      {
+        role: 'assistant',
+        content: withTimestamp(formatActivityEvent(activity.data as ActivityEvent), msg.created_at, timezone),
+      },
+    ];
+  }
+  return [
+    {
+      role: 'assistant',
+      content: withTimestamp(msg.content, msg.created_at, timezone),
+    },
+  ];
+}
+
 /**
  * Parse the content column of a chat_history row into zero or more OpenAI
  * messages. Handles three formats:
@@ -106,43 +146,7 @@ function flattenLegacyContentBlocks(blocks: { type: string; [key: string]: unkno
  *  4. Plain text fallback — rendered with a timestamp prefix
  */
 export function parseHistoryRow(msg: ChatHistoryMessage, timezone: string): MessageParam[] {
-  if (msg.role === 'assistant') {
-    const parsed = AssistantMessageCodec.safeParse(msg.content);
-    if (parsed.success) {
-      return [parsed.data];
-    }
-    // Legacy Anthropic content-blocks — flatten to plain-text assistant turn
-    // so existing conversation context survives the SDK swap.
-    const legacy = LegacyAnthropicContentBlocksCodec.safeParse(msg.content);
-    if (legacy.success) {
-      const flat = flattenLegacyContentBlocks(legacy.data as { type: string; [key: string]: unknown }[]);
-      if (flat) {
-        return [
-          {
-            role: 'assistant',
-            content: withTimestamp(flat, msg.created_at, timezone),
-          },
-        ];
-      }
-      return [];
-    }
-    // Activity event (bot reply / edit) — render to a readable text line.
-    const activity = ActivityEventCodec.safeParse(msg.content);
-    if (activity.success) {
-      return [
-        {
-          role: 'assistant',
-          content: withTimestamp(formatActivityEvent(activity.data as ActivityEvent), msg.created_at, timezone),
-        },
-      ];
-    }
-    return [
-      {
-        role: 'assistant',
-        content: withTimestamp(msg.content, msg.created_at, timezone),
-      },
-    ];
-  }
+  if (msg.role === 'assistant') return parseAssistantHistoryRow(msg, timezone);
 
   if (msg.role === 'tool') {
     const parsed = ToolResultsCodec.safeParse(msg.content);
