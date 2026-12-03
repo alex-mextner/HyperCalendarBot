@@ -1089,3 +1089,23 @@ describe('an outcome that could not be recorded', () => {
     expect(writes).toBe(3); // one shutdown attempt, not one per delivery
   });
 });
+
+describe('dialogue cancellation of queued images', () => {
+  test('Cancel settles the owning queued image before restart and never sends a late image or failure note', async () => {
+    const process1 = startProcess();
+    const send = mock(async () => 555);
+    const notify = mock(async () => {});
+    process1.delivery.enqueue(request({ chatId: 7, slot: 'dialogue:7:day:user:7:2026-11-02', send, notify }));
+    process1.delivery.cancelDialogue(7, 7);
+    expect(onlyRow().state).toBe('superseded');
+    for (const job of queue.jobs.values()) job.result.resolve(png());
+    await process1.delivery.whenIdle();
+    const process2 = startProcess();
+    await process2.delivery.reconcile();
+    await process2.delivery.whenIdle();
+    expect(send).not.toHaveBeenCalled();
+    expect(notify).not.toHaveBeenCalled();
+    expect(process2.sentImages).toEqual([]);
+    expect(process2.notes).toEqual([]);
+  });
+});
