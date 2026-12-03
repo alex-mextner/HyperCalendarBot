@@ -18,9 +18,12 @@ export function relevantHistoryRows(
   history: ChatHistoryMessage[],
   limit: number,
 ): ChatHistoryMessage[] {
-  return ctx.isGroup && ctx.groupChatId
-    ? ctx.chatHistory.getRecentByChat(ctx.groupChatId, limit, ctx.deferredTurnRowIds?.())
-    : history;
+  const rows =
+    ctx.isGroup && ctx.groupChatId
+      ? ctx.chatHistory.getRecentByChat(ctx.groupChatId, limit, ctx.deferredTurnRowIds?.())
+      : history;
+  const boundary = ctx.chatHistory.latestCancellation(ctx.user.telegram_id, ctx.isGroup ? ctx.groupChatId : undefined);
+  return boundary ? rows.filter((row) => row.id > boundary.id || row.id === boundary.resumeRowId) : rows;
 }
 
 async function condenseToolResult(

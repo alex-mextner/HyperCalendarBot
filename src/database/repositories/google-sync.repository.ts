@@ -11,8 +11,112 @@ interface LogSyncData {
   details?: string;
 }
 
+/** The last native occurrence write attempted, retained even when its response was lost. */
+export interface OccurrencePushIdentity {
+  event_id: number;
+  user_id: number;
+  parent_event_id: number;
+  google_calendar_id: string;
+  google_event_id: string;
+  google_series_id: string;
+  original_start_at: string;
+}
+
+export interface OccurrencePushAttempt extends OccurrencePushIdentity {
+  attempt_id: string;
+  content_json: string;
+  signing_key: string;
+  precondition_etag: string;
+  precondition_content_json: string;
+  acknowledged: 0 | 1;
+  retired: 0 | 1;
+  cancelled_content_json: string | null;
+  cancelled_precondition_etag: string | null;
+  known_content_json: string | null;
+  known_etag: string | null;
+  known_precondition_etag: string | null;
+}
+
 export class GoogleSyncRepository {
   constructor(private db: Database) {}
+
+  recordOccurrencePushAttempt(attempt: OccurrencePushAttempt): void {
+    this.db
+      .prepare(`
+      INSERT INTO google_occurrence_push_attempts (
+        event_id, user_id, parent_event_id, google_calendar_id, google_event_id,
+        google_series_id, original_start_at, attempt_id, content_json, signing_key,
+        precondition_etag, precondition_content_json, acknowledged, retired,
+        cancelled_content_json, cancelled_precondition_etag,
+        known_content_json, known_etag, known_precondition_etag
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(event_id) DO UPDATE SET
+        user_id = excluded.user_id, parent_event_id = excluded.parent_event_id,
+        google_calendar_id = excluded.google_calendar_id, google_event_id = excluded.google_event_id,
+        google_series_id = excluded.google_series_id, original_start_at = excluded.original_start_at,
+        attempt_id = excluded.attempt_id, content_json = excluded.content_json,
+        signing_key = excluded.signing_key, precondition_etag = excluded.precondition_etag,
+        precondition_content_json = excluded.precondition_content_json,
+        acknowledged = excluded.acknowledged, retired = excluded.retired,
+        cancelled_content_json = excluded.cancelled_content_json,
+        cancelled_precondition_etag = excluded.cancelled_precondition_etag,
+        known_content_json = excluded.known_content_json,
+        known_etag = excluded.known_etag,
+        known_precondition_etag = excluded.known_precondition_etag,
+        attempted_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+    `)
+      .run(
+        attempt.event_id,
+        attempt.user_id,
+        attempt.parent_event_id,
+        attempt.google_calendar_id,
+        attempt.google_event_id,
+        attempt.google_series_id,
+        attempt.original_start_at,
+        attempt.attempt_id,
+        attempt.content_json,
+        attempt.signing_key,
+        attempt.precondition_etag,
+        attempt.precondition_content_json,
+        attempt.acknowledged,
+        attempt.retired,
+        attempt.cancelled_content_json,
+        attempt.cancelled_precondition_etag,
+        attempt.known_content_json,
+        attempt.known_etag,
+        attempt.known_precondition_etag,
+      );
+  }
+
+  getOccurrencePushAttempt(eventId: number, userId: number): OccurrencePushAttempt | null {
+    return this.db
+      .query<OccurrencePushAttempt, [number, number]>(
+        'SELECT * FROM google_occurrence_push_attempts WHERE event_id = ? AND user_id = ?',
+      )
+      .get(eventId, userId);
+  }
+
+  updateOccurrencePushEvidence(attempt: OccurrencePushAttempt): void {
+    this.db
+      .query(`UPDATE google_occurrence_push_attempts SET
+      signing_key = ?, acknowledged = ?, retired = ?,
+      cancelled_content_json = ?, cancelled_precondition_etag = ?,
+      known_content_json = ?, known_etag = ?, known_precondition_etag = ?
+      WHERE event_id = ? AND user_id = ? AND attempt_id = ?`)
+      .run(
+        attempt.signing_key,
+        attempt.acknowledged,
+        attempt.retired,
+        attempt.cancelled_content_json,
+        attempt.cancelled_precondition_etag,
+        attempt.known_content_json,
+        attempt.known_etag,
+        attempt.known_precondition_etag,
+        attempt.event_id,
+        attempt.user_id,
+        attempt.attempt_id,
+      );
+  }
 
   getSyncState(userId: number): GoogleSyncState | null {
     return this.db.prepare('SELECT * FROM google_sync_state WHERE user_id = ?').get(userId) as GoogleSyncState | null;
