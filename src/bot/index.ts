@@ -101,6 +101,7 @@ import { createCallbackHandler } from './handlers/callback.handler.ts';
 import { createChatMemberHandler } from './handlers/chat-member.handler.ts';
 import { buildAgentContextFactory, createMessageHandler, type MessageHandlerDeps } from './handlers/message.handler.ts';
 import {
+  beginPickerDelivery,
   buildPickerResultMessage,
   createPickerAckIo,
   runChatShareWithAck,
@@ -501,11 +502,21 @@ export function createBot(token: string, db: DatabaseService, aiConfig: AgentCon
         actionLog: db.actionLog,
         chatHistoryIds,
         reserveChatTurn: (chatId, rowId) => agent.reserveChatTurn(chatId, rowId),
+        isAiQuestionActive: (userId, chatId, messageId) => agent.isQuestionActive(userId, chatId, messageId),
         isConnectWizardInput: connectWizardGuard.isConnectWizardInput,
       }),
     )
     // Storage<Record<string, any>> is not assignable to Storage (unparameterized) due to generic invariance
-    .use(createSceneCommandEscape(scenesSetup.storage))
+    .use(
+      createSceneCommandEscape(scenesSetup.storage, {
+        cancelDialogue: (userId, chatId, resumeRowId) => {
+          agent.cancelConversation(userId, chatId, db.chatHistory, resumeRowId, imageDelivery);
+          db.workflowSessions.delete(chatId, userId);
+        },
+        clearPausedScene: (userId) => scenePauseService.clear(userId),
+        isConnectWizardInput: connectWizardGuard.isConnectWizardInput,
+      }),
+    )
     .use(createCallbackFallback(scenesSetup.storage))
     .extend(scenesSetup.plugin)
     // Wizard input whose wizard a concurrent update closed before the scene read it goes no further.
@@ -648,10 +659,25 @@ export function createBot(token: string, db: DatabaseService, aiConfig: AgentCon
         invitationService,
         eventRepo: db.events,
         chatHistoryRepo: db.chatHistory,
+        isAiQuestionActive: (userId, chatId, messageId) => agent.isQuestionActive(userId, chatId, messageId),
+        onAiQuestionCancel: async (userId, chatId, messageId) => {
+          if (!agent.isQuestionActive(userId, chatId, messageId)) return;
+          agent.cancelConversation(userId, chatId, db.chatHistory, undefined, imageDelivery);
+          db.workflowSessions.delete(chatId, userId);
+          await scenesSetup.storage.delete(`@gramio/scenes:${userId}`);
+          await scenePauseService.clear(userId);
+        },
         onAiButtonClick: async (userId: number, chatId: number, text: string) => {
           const user = db.users.findByTelegramId(userId);
           if (!user) return;
-          await agent.run(buildAgentContextFactory(msgDeps)(user, chatId, text));
+          await agent.run(
+            buildAgentContextFactory(msgDeps)(
+              user,
+              chatId,
+              text,
+              chatId === userId ? undefined : { isGroup: true, groupChatId: chatId },
+            ),
+          );
         },
         agentContinuation: { agent, buildContext: buildAgentContextFactory(msgDeps) },
         oauthDeps: googleDeps
@@ -848,81 +874,100 @@ export function createBot(token: string, db: DatabaseService, aiConfig: AgentCon
     .on('users_shared', async (ctx) => {
       const user = ctx.dbUser;
       if (!user) return;
-      const eventId = ctx.requestId;
-      const selected = ctx.users;
-      const lang = (user.language ?? 'en') as 'en' | 'ru';
-      const chatId = ctx.chatId;
-      // The deep-link fallback is a private invite link — it must reach the inviter's
-      // PRIVATE chat, never the group the picker was opened in (would leak to all members).
-      const fallbackChatId = user.telegram_id;
+      const external = beginPickerDelivery(user.telegram_id, ctx.chatId, ctx.requestId, db.chatHistory, agent);
+      if (!external) return;
+      const { eventId } = external;
+      const isCancelled = () => external.signal.aborted;
+      try {
+        const selected = ctx.users;
+        const lang = (user.language ?? 'en') as 'en' | 'ru';
+        const chatId = ctx.chatId;
+        // The deep-link fallback is a private invite link — it must reach the inviter's
+        // PRIVATE chat, never the group the picker was opened in (would leak to all members).
+        const fallbackChatId = user.telegram_id;
 
-      // Reply-fast: ack immediately with "sending…", then deliver to all selected invitees
-      // SERIALLY (an invitee who never started the bot gets it from the inviter's own Telegram
-      // session, one send-as-user.py spawn per invitee on that single account; serial also
-      // avoids a 429 burst on the shared 1-CPU host), then edit the ack in place with the
-      // per-invitee status. Per-invitee failures are isolated and the lines preserve input order.
-      const pickerIo = createPickerAckIo(
-        (text, params) => ctx.send(text, params),
-        (messageId, text, parseMode) =>
-          pickerInvitationDeps.sender.editMessageText(ctx.chatId, messageId, text, parseMode),
-      );
-      const { aiResultLines } = await runPickerBatchWithAck(
-        {
-          eventId,
-          inviter: user,
-          invitees: selected.map((s) => ({ userId: s.userId, firstName: s.firstName, username: s.username })),
-          lang,
-          fallbackChatId,
-        },
-        pickerInvitationDeps,
-        pickerIo,
-      );
-      // Trigger AI to acknowledge/continue with who was requested + what really happened.
-      // Telegram allows request_users only in private chats, so this is the inviter's own history.
-      if (chatId) {
-        continueWithAgent(user, buildPickerResultMessage(selected, aiResultLines), {
-          agent,
-          buildContext: buildAgentContextFactory(msgDeps),
-        }).catch((e) => botLogger.error({ err: e }, 'AI continuation after users_shared failed'));
+        // Reply-fast: ack immediately with "sending…", then deliver to all selected invitees
+        // SERIALLY (an invitee who never started the bot gets it from the inviter's own Telegram
+        // session, one send-as-user.py spawn per invitee on that single account; serial also
+        // avoids a 429 burst on the shared 1-CPU host), then edit the ack in place with the
+        // per-invitee status. Per-invitee failures are isolated and the lines preserve input order.
+        const pickerIo = createPickerAckIo(
+          (text, params) => ctx.send(text, params),
+          (messageId, text, parseMode) =>
+            pickerInvitationDeps.sender.editMessageText(ctx.chatId, messageId, text, parseMode),
+        );
+        const { aiResultLines, receipts } = await runPickerBatchWithAck(
+          {
+            eventId,
+            inviter: user,
+            invitees: selected.map((s) => ({ userId: s.userId, firstName: s.firstName, username: s.username })),
+            lang,
+            fallbackChatId,
+          },
+          { ...pickerInvitationDeps, isCancelled, signal: external.signal },
+          pickerIo,
+        );
+        // Trigger AI to acknowledge/continue with who was requested + what really happened.
+        // Telegram allows request_users only in private chats, so this is the inviter's own history.
+        if (chatId && !isCancelled()) {
+          await continueWithAgent(
+            user,
+            buildPickerResultMessage(selected, aiResultLines),
+            { agent, buildContext: buildAgentContextFactory(msgDeps) },
+            chatId,
+            undefined,
+            receipts,
+            external.signal,
+          ).catch((e) => botLogger.error({ err: e }, 'AI continuation after users_shared failed'));
+        }
+      } finally {
+        external.release();
       }
     })
     // Group chat shared from picker → send invitation to group chat
     .on('chat_shared', async (ctx) => {
       const user = ctx.dbUser;
       if (!user) return;
-      const eventId = ctx.requestId;
       const inviteeId = ctx.sharedChatId;
-      if (!eventId || !inviteeId) return;
-      const lang = (user.language ?? 'en') as 'en' | 'ru';
-      const event = eventService.getEvent(eventId, user.telegram_id);
-      // Reply-fast: ack immediately, deliver, then edit the ack in place with the final result.
-      // Both the ack and the edit use parse_mode HTML so the edit-failure fallback re-send renders
-      // identically; buildChatSharedResultText escapes the title and any error before interpolation.
-      const chatShareIo = createPickerAckIo(
-        (text, params) => ctx.send(text, params),
-        (messageId, text, parseMode) =>
-          pickerInvitationDeps.sender.editMessageText(ctx.chatId, messageId, text, parseMode),
-        'HTML',
-      );
-      // Groups receive the invitation via Bot API only — no send from the inviter's account, and no
-      // deep-link fallback: a forward invite link resolves only in a user's private /start and
-      // can't be accepted on behalf of a group, so a failed delivery reports honest failure.
-      await runChatShareWithAck(
-        {
-          invitation: {
-            eventId,
-            inviter: user,
-            inviteeId,
-            fallbackChatId: user.telegram_id,
-            allowInviterSession: false,
-            isGroupTarget: true,
+      if (!inviteeId) return;
+      const external = beginPickerDelivery(user.telegram_id, ctx.chatId, ctx.requestId, db.chatHistory, agent);
+      if (!external) return;
+      const { eventId } = external;
+      const isCancelled = () => external.signal.aborted;
+      try {
+        const lang = (user.language ?? 'en') as 'en' | 'ru';
+        const event = eventService.getEvent(eventId, user.telegram_id);
+        // Reply-fast: ack immediately, deliver, then edit the ack in place with the final result.
+        // Both the ack and the edit use parse_mode HTML so the edit-failure fallback re-send renders
+        // identically; buildChatSharedResultText escapes the title and any error before interpolation.
+        const chatShareIo = createPickerAckIo(
+          (text, params) => ctx.send(text, params),
+          (messageId, text, parseMode) =>
+            pickerInvitationDeps.sender.editMessageText(ctx.chatId, messageId, text, parseMode),
+          'HTML',
+        );
+        // Groups receive the invitation via Bot API only — no send from the inviter's account, and no
+        // deep-link fallback: a forward invite link resolves only in a user's private /start and
+        // can't be accepted on behalf of a group, so a failed delivery reports honest failure.
+        await runChatShareWithAck(
+          {
+            invitation: {
+              eventId,
+              inviter: user,
+              inviteeId,
+              fallbackChatId: user.telegram_id,
+              allowInviterSession: false,
+              isGroupTarget: true,
+            },
+            lang,
+            title: event?.title ?? `Event #${eventId}`,
           },
-          lang,
-          title: event?.title ?? `Event #${eventId}`,
-        },
-        pickerInvitationDeps,
-        chatShareIo,
-      );
+          { ...pickerInvitationDeps, isCancelled, signal: external.signal },
+          chatShareIo,
+        );
+      } finally {
+        external.release();
+      }
     })
     // Google Calendar commands (registered in main chain so derived context is available)
     .command('connect_google', (ctx) =>

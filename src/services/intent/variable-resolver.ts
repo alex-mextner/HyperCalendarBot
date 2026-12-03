@@ -48,6 +48,9 @@ export type EventSummary = {
   location?: string;
   /** RFC 5545 recurrence rule — present only for recurring events */
   recurrence_rule?: string;
+  /** Series and immutable original instant for an individual recurrence. */
+  parent_event_id?: number;
+  original_start_at?: string;
 };
 
 export interface UserContext {

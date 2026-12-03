@@ -14,7 +14,7 @@ import { SharingSettingsRepository } from '../../src/database/repositories/shari
 import { UserRepository } from '../../src/database/repositories/user.repository.ts';
 import { runMigrations } from '../../src/database/schema.ts';
 import type { User } from '../../src/database/types.ts';
-import { toolResultContent } from '../../src/services/ai/agent.ts';
+import { CalendarBotAgent, toolResultContent } from '../../src/services/ai/agent.ts';
 import { issueRecipientApproval } from '../../src/services/ai/recipient-confirmation.ts';
 import { _resetToolThrottleForTest, executeTool } from '../../src/services/ai/tool-executor.ts';
 import {
@@ -67,6 +67,18 @@ function groupCapability(
     groupChatRepo: new GroupChatRepository(db),
     groupMemberService: new GroupMemberService(groupMemberRepo, new UserRepository(db), disabledServiceTier),
   };
+}
+
+/** Script only the continuation body; cancellation ownership uses the real agent implementation. */
+function continuationAgent(run: CalendarBotAgent['run']): Pick<CalendarBotAgent, 'run' | 'trackExternalRun'> {
+  const agent = new CalendarBotAgent(
+    {},
+    {
+      sendMessage: async () => ({ message_id: 1 }),
+      editMessageText: async () => {},
+    },
+  );
+  return { run, trackExternalRun: agent.trackExternalRun.bind(agent) };
 }
 
 describe('recipient and contact tool boundaries', () => {
@@ -240,7 +252,7 @@ describe('recipient and contact tool boundaries', () => {
         return { responseText: '', toolCalls: [], toolResults: [] };
       };
       const agentContinuation = {
-        agent: { run: continueAi },
+        agent: continuationAgent(continueAi),
         buildContext: (user: User, chatId: number, messageText: string): AgentContext => ({
           ...ctx,
           user,
@@ -289,12 +301,10 @@ describe('recipient and contact tool boundaries', () => {
     const token = issueRecipientApproval(10, event.id, 5000000002, { ownerId });
     const texts: string[] = [];
     const agentContinuation = {
-      agent: {
-        run: async (continuation: AgentContext) => {
-          texts.push(continuation.messageText);
-          return { responseText: '', toolCalls: [], toolResults: [] };
-        },
-      },
+      agent: continuationAgent(async (continuation) => {
+        texts.push(continuation.messageText);
+        return { responseText: '', toolCalls: [], toolResults: [] };
+      }),
       buildContext: (user: User, chatId: number, messageText: string): AgentContext => ({
         ...ctx,
         user,
