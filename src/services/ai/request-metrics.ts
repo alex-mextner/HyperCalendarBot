@@ -1,7 +1,15 @@
 import type { DeliveryOutcome, DeliveryReport } from './delivery-report.ts';
 import type { StreamRoundMetrics } from './streaming.ts';
 
-export type AgentTermination = 'normal' | 'waiting' | 'stop' | 'limit' | 'error' | 'unverified' | 'silent';
+export type AgentTermination =
+  | 'normal'
+  | 'waiting'
+  | 'stop'
+  | 'limit'
+  | 'error'
+  | 'unverified'
+  | 'silent'
+  | 'cancelled';
 export type { DeliveryOutcome };
 
 export interface AgentRequestMetricSnapshot {
