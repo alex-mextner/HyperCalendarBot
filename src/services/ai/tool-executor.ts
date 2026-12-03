@@ -505,6 +505,14 @@ function resolveDisposition(result: ToolResult): ExecutorDisposition {
 }
 
 export async function executeTool(ctx: AgentContext, toolName: string, input: unknown): Promise<ExecutedToolResult> {
+  ctx.requestSignal?.throwIfAborted();
+  if (
+    ctx.retryCancellationId !== undefined &&
+    ctx.retryCancellationId !==
+      (ctx.chatHistory.latestCancellation(ctx.user.telegram_id, ctx.isGroup ? ctx.groupChatId : undefined)?.id ?? 0)
+  ) {
+    throw new DOMException('Conversation cancelled by user', 'AbortError');
+  }
   aiLogger.debug({ tool: toolName, input }, 'Executing tool');
 
   const validated = validateToolCall(ctx, toolName, input);

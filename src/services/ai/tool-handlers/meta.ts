@@ -116,7 +116,7 @@ export async function handleAskUser(
   if (!ctx.sender?.sendButtons) {
     return { success: false, error: 'Buttons not supported.' };
   }
-  const CANCEL = 'Отмена';
+  const CANCEL = t(ctx.user.language).addWizard.cancel;
   const cancelAdded = !askedOptions.some((o) => o === CANCEL);
   const options = cancelAdded ? [...askedOptions, CANCEL] : askedOptions;
   const userId = ctx.isGroup ? ctx.user.telegram_id : undefined;
@@ -128,7 +128,8 @@ export async function handleAskUser(
     };
   }
   try {
-    await ctx.sender.sendButtons(ctx.chatId, question, options, 'HTML', userId);
+    const sent = await ctx.sender.sendButtons(ctx.chatId, question, options, 'HTML', userId, options.indexOf(CANCEL));
+    ctx.onQuestionSent?.(sent.message_id);
   } catch (err) {
     metaLogger.error({ err }, 'Failed to send buttons');
     return { success: false, error: 'ASK_USER_DELIVERY_FAILED: failed to send the question to the user.' };
@@ -151,7 +152,9 @@ export async function handlePickUsers(
     return { success: false, error: 'User picker not supported.' };
   }
   try {
-    // Use event_id as request_id so we can match the response
+    // Persist before sending: a Cancel during Telegram delivery must keep this picker revoked.
+    ctx.userCancelSignal?.throwIfAborted();
+    ctx.chatHistory.recordPickerRequest(ctx.user.telegram_id, ctx.chatId, input.event_id);
     await ctx.sender.sendUserPicker(ctx.chatId, input.prompt, input.event_id);
   } catch (err) {
     metaLogger.error({ err }, 'Failed to send user picker');

@@ -201,6 +201,12 @@ export interface AgentContext {
   sender?: TelegramSender;
   /** This agent run's cancellation, also checked by queued personal-session operations. */
   requestSignal?: AbortSignal;
+  /** User cancellation, independent of provider/request deadlines. Guards deliveries and background work. */
+  userCancelSignal?: AbortSignal;
+  /** Durable boundary carried by a background retry, checked again before it can run tools. */
+  retryCancellationId?: number;
+  /** Registers the exact question message owned by this run. */
+  onQuestionSent?: (messageId: number) => void;
   /** Captured run instant for interpreting dates consistently across prompts, tools and replies. */
   turnStartedAt?: number;
   /** Called after any successful tool call that references an event (by ID or creation). */
@@ -465,6 +471,7 @@ export interface TelegramSender {
     buttons: string[],
     parseMode?: ParseMode,
     userId?: number,
+    cancelIndex?: number,
   ): Promise<{ message_id: number }>;
   sendUserPicker?(chatId: number, text: string, requestId: number): Promise<{ message_id: number }>;
   sendDocument?(chatId: number, document: File, caption: string): Promise<{ message_id: number }>;

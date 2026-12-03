@@ -85,6 +85,9 @@ export function pickerAiLine(name: string, userId: number, outcome: PickerDelive
 
 /** Explicit dependencies for picker invitation delivery — no createBot closure coupling. */
 export interface PickerInvitationDeps {
+  /** Rechecked between awaited deliveries; confirmed invitation receipts are retained. */
+  isCancelled?: () => boolean;
+  signal?: AbortSignal;
   sender: TelegramSender;
   invitationService?: InvitationService;
   eventService: EventService;
@@ -122,6 +125,7 @@ export async function deliverPickerInvitation(
   deps: PickerInvitationDeps,
 ): Promise<PickerDeliveryOutcome> {
   const { invitationService } = deps;
+  deps.signal?.throwIfAborted();
   if (!invitationService) return { kind: 'notConfigured' };
 
   let inv: ReturnType<InvitationService['sendInvitation']>;
@@ -151,6 +155,7 @@ export async function deliverPickerInvitation(
 
   const delivery = await deliverInvitation({
     invitationId: inv.invitation.id,
+    signal: deps.signal,
     eventId: params.eventId,
     inviteeId: params.inviteeId,
     inviteeUsername: params.inviteeUsername,
@@ -268,6 +273,7 @@ export async function deliverPickerInvitations(
 ): Promise<{ statusLines: string[]; aiResultLines: string[]; receipts: InvitationDeliveryReceipt[] }> {
   const lines: PickerBatchLine[] = [];
   for (const invitee of params.invitees) {
+    if (deps.isCancelled?.()) break;
     lines.push(await deliverOneForBatch(params, invitee, deps));
   }
   return {
@@ -376,10 +382,13 @@ export async function runPickerBatchWithAck(
   io: PickerAckIo,
 ): Promise<{ aiResultLines: string[]; receipts: InvitationDeliveryReceipt[] }> {
   const m = t(params.lang);
+  if (deps.isCancelled?.()) return { aiResultLines: [], receipts: [] };
   const ack = await io.sendAck(m.invite_picker_sending);
+  if (deps.isCancelled?.()) return { aiResultLines: [], receipts: [] };
   await clearPickerKeyboard(io);
   const { statusLines, aiResultLines, receipts } = await deliverPickerInvitations(params, deps);
-  await finalizeAck(io, ack.message_id, `${m.invite_picker_header}\n${statusLines.join('\n')}`);
+  if (!deps.isCancelled?.())
+    await finalizeAck(io, ack.message_id, `${m.invite_picker_header}\n${statusLines.join('\n')}`);
   return { aiResultLines, receipts };
 }
 
@@ -421,7 +430,9 @@ export async function runChatShareWithAck(
   deps: PickerInvitationDeps,
   io: PickerAckIo,
 ): Promise<{ outcome: PickerDeliveryOutcome }> {
+  if (deps.isCancelled?.()) return { outcome: { kind: 'failed' } };
   const ack = await io.sendAck(t(params.lang).invite_group_sending);
+  if (deps.isCancelled?.()) return { outcome: { kind: 'failed' } };
   await clearPickerKeyboard(io);
   let outcome: PickerDeliveryOutcome;
   try {
@@ -437,7 +448,8 @@ export async function runChatShareWithAck(
     );
     outcome = { kind: 'error', error: 'delivery error' };
   }
-  await finalizeAck(io, ack.message_id, buildChatSharedResultText(params.lang, params.title, outcome));
+  if (!deps.isCancelled?.())
+    await finalizeAck(io, ack.message_id, buildChatSharedResultText(params.lang, params.title, outcome));
   return { outcome };
 }
 

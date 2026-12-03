@@ -216,6 +216,32 @@ describe('deliverPickerInvitation', () => {
     eventId = event.id;
   });
 
+  test('Cancel after the first confirmed delivery keeps its receipt and never creates the second invitation', async () => {
+    let cancelled = false;
+    const secondId = INVITEE_ID + 10;
+    userRepo.create({ telegram_id: secondId, timezone: 'UTC' });
+    const sender: TelegramSender = {
+      ...SENDER_BASE,
+      sendInvitation: async () => {
+        cancelled = true;
+        return { message_id: 901 };
+      },
+    };
+    const result = await deliverPickerInvitations(
+      {
+        eventId,
+        inviter,
+        invitees: [{ userId: INVITEE_ID }, { userId: secondId }],
+        lang: 'en',
+        fallbackChatId: INVITER_ID,
+      },
+      makeDeps(sender, { isCancelled: () => cancelled }),
+    );
+    expect(invitationRepo.findActiveByEventAndInvitee(eventId, INVITEE_ID)?.message_id).toBe(901);
+    expect(invitationRepo.findActiveByEventAndInvitee(eventId, secondId)).toBeNull();
+    expect(result.receipts).toEqual([{ eventId, recipientId: INVITEE_ID, outcome: 'delivered' }]);
+  });
+
   test('no invitationService → notConfigured, nothing created or sent', async () => {
     let sent = false;
     const sender: TelegramSender = { ...SENDER_BASE, sendInvitation: async () => ({ message_id: 9 }) };
