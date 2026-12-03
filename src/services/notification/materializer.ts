@@ -229,12 +229,12 @@ export class ReminderMaterializer {
         if (occ.is_exception && occ.event.is_cancelled) continue;
 
         const inserted = this.materializeForOccurrence(
-          template.id,
+          occ.event.id,
           occ.occurrence_start,
-          template.user_id,
-          template.reminder_overrides,
-          template.all_day,
-          template.timezone,
+          occ.event.user_id,
+          occ.event.reminder_overrides,
+          occ.event.all_day,
+          occ.event.timezone,
           occ.occurrence_end,
         );
         totalInserted += inserted;

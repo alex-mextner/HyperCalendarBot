@@ -19,6 +19,17 @@ const POSITION_AT =
 const ORDER_ASC = 'position_at ASC, position ASC, id ASC';
 const ORDER_DESC = 'position_at DESC, position DESC, id DESC';
 
+/** A durable dialogue boundary. The replacement request may have been saved immediately before it. */
+export interface ConversationCancellation {
+  id: number;
+  resumeRowId: number | null;
+}
+
+export interface PickerRequest {
+  eventId: number;
+  originChatId: number;
+}
+
 export class ChatHistoryRepository {
   constructor(private db: Database) {}
 
@@ -27,6 +38,74 @@ export class ChatHistoryRepository {
       .prepare('INSERT INTO chat_history (user_id, role, content, chat_id) VALUES (?, ?, ?, ?)')
       .run(userId, role, content, chatId ?? null);
     return Number(result.lastInsertRowid);
+  }
+
+  recordCancellation(userId: number, chatId?: number, resumeRowId?: number): number {
+    return this.save(
+      userId,
+      'assistant',
+      JSON.stringify({ kind: 'conversation_cancelled', resumeRowId: resumeRowId ?? null }),
+      chatId,
+    );
+  }
+
+  latestCancellation(userId: number, chatId?: number): ConversationCancellation | null {
+    return this.db
+      .query<ConversationCancellation, [number, number | null]>(
+        `SELECT id, json_extract(content, '$.resumeRowId') AS resumeRowId
+         FROM chat_history WHERE user_id = ? AND chat_id IS ? AND role = 'assistant'
+           AND json_valid(content) AND json_extract(content, '$.kind') = 'conversation_cancelled'
+         ORDER BY id DESC LIMIT 1`,
+      )
+      .get(userId, chatId ?? null);
+  }
+
+  /** Negative signed-32-bit tokens cannot be confused with legacy positive event ids. */
+  recordPickerRequest(userId: number, chatId: number, eventId: number, originChatId = chatId): number {
+    return this.db.transaction(() => {
+      const id = this.save(
+        userId,
+        'assistant',
+        JSON.stringify({ kind: 'picker_request', eventId, originChatId, active: true }),
+        chatId === userId ? undefined : chatId,
+      );
+      if (id > 2 ** 31) throw new RangeError('Picker request exceeds Telegram signed 32-bit range');
+      const requestId = -id;
+      this.db
+        .prepare("UPDATE chat_history SET content = json_set(content, '$.requestId', ?) WHERE id = ?")
+        .run(requestId, id);
+      return requestId;
+    })();
+  }
+
+  /** Claim once after restart; Cancel in either the origin or delivery chat revokes the picker. */
+  takePickerRequest(userId: number, chatId: number, requestId: number): PickerRequest | null {
+    if (!Number.isInteger(requestId) || requestId >= 0 || requestId < -(2 ** 31)) return null;
+    const scope = chatId === userId ? undefined : chatId;
+    return this.db.transaction(() => {
+      const row = this.db
+        .query<PickerRequest & { id: number }, [number, number, number | null, number]>(
+          `SELECT id, json_extract(content, '$.eventId') AS eventId,
+             json_extract(content, '$.originChatId') AS originChatId FROM chat_history
+           WHERE id = ? AND user_id = ? AND chat_id IS ? AND role = 'assistant' AND json_valid(content)
+             AND json_extract(content, '$.kind') = 'picker_request' AND json_extract(content, '$.requestId') = ?
+             AND json_extract(content, '$.active') = 1
+             AND json_type(content, '$.eventId') = 'integer' AND json_extract(content, '$.eventId') > 0
+             AND json_type(content, '$.originChatId') = 'integer'`,
+        )
+        .get(-requestId, userId, scope ?? null, requestId);
+      if (!row) return null;
+      const originScope = row.originChatId === userId ? undefined : row.originChatId;
+      const boundary = Math.max(
+        this.latestCancellation(userId, scope)?.id ?? 0,
+        this.latestCancellation(userId, originScope)?.id ?? 0,
+      );
+      if (row.id < boundary) return null;
+      this.db
+        .prepare("UPDATE chat_history SET content = json_set(content, '$.active', json('false')) WHERE id = ?")
+        .run(row.id);
+      return { eventId: row.eventId, originChatId: row.originChatId };
+    })();
   }
 
   /**

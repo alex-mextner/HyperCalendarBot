@@ -174,3 +174,63 @@ describe('createSceneCommandEscape', () => {
     expect(ctx.send).toHaveBeenCalledWith('Отменено.', { reply_markup: { remove_keyboard: true } });
   });
 });
+
+describe('dialogue cancellation before scenes and intent routing', () => {
+  test.each([
+    'Отмена',
+    '/cancel',
+    '/cancel@CalendarBot',
+    'Cancel',
+  ])('%s cancels even without an active wizard', async (text) => {
+    const storage = createMockStorage();
+    const cancelDialogue = mock(() => {});
+    const clearPausedScene = mock(async () => {});
+    const middleware = createSceneCommandEscape(storage, {
+      cancelDialogue,
+      clearPausedScene,
+      isConnectWizardInput: () => false,
+    });
+    const ctx = createMockContext({ text });
+    const next = mock(async () => {});
+    const handling = middleware(ctx, next);
+    expect(cancelDialogue).toHaveBeenCalledWith(123, 123, undefined);
+    await handling;
+    expect(next).not.toHaveBeenCalled();
+    expect(clearPausedScene).toHaveBeenCalledWith(123);
+    expect(ctx.send).toHaveBeenCalledTimes(1);
+  });
+
+  test('new task clears the old wizard before routing the replacement once', async () => {
+    const storage = createMockStorage({ '@gramio/scenes:123': { name: 'add_event' } });
+    const cancelDialogue = mock(() => {});
+    const clearPausedScene = mock(async () => {});
+    const middleware = createSceneCommandEscape(storage, {
+      cancelDialogue,
+      clearPausedScene,
+      isConnectWizardInput: () => false,
+    });
+    const ctx = createMockContext({ text: 'Забей\nДругая задача\nCheck tomorrow' });
+    let routed = 0;
+    await middleware(ctx, async () => {
+      expect(await storage.get('@gramio/scenes:123')).toBeNull();
+      routed += 1;
+    });
+    expect(cancelDialogue).toHaveBeenCalledTimes(1);
+    expect(routed).toBe(1);
+    expect(ctx.send).not.toHaveBeenCalled();
+  });
+
+  test('cancel-like credentials stay owned by the connect wizard', async () => {
+    const storage = createMockStorage();
+    const cancelDialogue = mock(() => {});
+    const middleware = createSceneCommandEscape(storage, {
+      cancelDialogue,
+      clearPausedScene: async () => {},
+      isConnectWizardInput: () => true,
+    });
+    const next = mock(async () => {});
+    await middleware(createMockContext({ text: 'Cancel' }), next);
+    expect(cancelDialogue).not.toHaveBeenCalled();
+    expect(next).toHaveBeenCalledTimes(1);
+  });
+});

@@ -154,12 +154,14 @@ function queueImage(ctx: AgentContext, imageDelivery: ImageDelivery, image: Queu
   const { sender } = ctx;
   if (!sender?.sendPhoto) return { status: 'closed' };
   const sendPhoto = sender.sendPhoto.bind(sender);
+  ctx.userCancelSignal?.throwIfAborted();
   return imageDelivery.enqueue({
     chatId: ctx.chatId,
     language: imageLanguage(ctx),
     kind: image.kind,
     label: image.label,
-    slot: image.slot,
+    // Persist the actor in the slot so recovered jobs retain their cancellation owner.
+    slot: `dialogue:${ctx.user.telegram_id}:${image.slot}`,
     requestId: ctx.incomingMessageId,
     dataOwner: image.dataOwner,
     buildJob: image.buildJob,

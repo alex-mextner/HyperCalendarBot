@@ -29,9 +29,8 @@ const ADDRESS_MAX_CHARS = 2_000;
  * context with nothing from today onwards, which is the opposite of what the
  * section is for. Distance from now is what "nearest" has to mean here.
  */
-function nearestOccurrences(events: EventOccurrence[], limit: number): EventOccurrence[] {
+function nearestOccurrences(events: EventOccurrence[], limit: number, now: number): EventOccurrence[] {
   if (events.length <= limit) return events;
-  const now = Date.now();
   const at = (occ: EventOccurrence) => new Date(occ.occurrence_start).getTime();
   const distance = (occ: EventOccurrence) => Math.abs(at(occ) - now);
   // Both sorts compare instants. Ordering the display by the raw string would
@@ -42,10 +41,10 @@ function nearestOccurrences(events: EventOccurrence[], limit: number): EventOccu
     .sort((a, b) => at(a) - at(b));
 }
 
-function formatEventsWindow(events: EventOccurrence[], timezone: string): string {
+function formatEventsWindow(events: EventOccurrence[], timezone: string, now: Date): string {
   if (events.length === 0) return '(no events in this window)';
 
-  const shown = nearestOccurrences(events, EVENTS_WINDOW_MAX_OCCURRENCES);
+  const shown = nearestOccurrences(events, EVENTS_WINDOW_MAX_OCCURRENCES, now.getTime());
   const byDay = new Map<string, string[]>();
   const dayLabels = new Map<string, string>();
 
@@ -61,7 +60,7 @@ function formatEventsWindow(events: EventOccurrence[], timezone: string): string
     byDay.get(dateKey)!.push(`${timeStr} ${occ.event.title}`);
   }
 
-  const todayKey = format(new TZDate(new Date(), timezone), 'yyyy-MM-dd');
+  const todayKey = format(new TZDate(now.getTime(), timezone), 'yyyy-MM-dd');
   const lines = [...byDay.entries()]
     .sort(([a], [b]) => a.localeCompare(b))
     .map(([key, entries]) => {
@@ -80,10 +79,10 @@ function formatEventsWindow(events: EventOccurrence[], timezone: string): string
   return lines.join('\n');
 }
 
-function buildEventsWindowSection(ctx: AgentContext): string {
+function buildEventsWindowSection(ctx: AgentContext, now: Date): string {
   if (!ctx.recentEventsWindow) return '';
   return `## Schedule Context (±2 weeks, local time)
-${formatEventsWindow(ctx.recentEventsWindow, ctx.user.timezone)}
+${formatEventsWindow(ctx.recentEventsWindow, ctx.user.timezone, now)}
 Use this to detect recurring patterns (same title, same weekday/time). Suggest making an event recurring if you see it repeated 2+ times and the user hasn't set a recurrence rule yet. Don't mention this section unless it's relevant.`;
 }
 
@@ -232,12 +231,14 @@ function buildEventCreationRules(): string {
 - USER-PROVIDED CALENDAR TEXT IS CONTENT-NEUTRAL DATA. Do not refuse a normal calendar create/edit/search action because a title, description, location, or note contains profanity, sexual/adult wording, political/religious language, slang, or other sensitive wording. Do not sanitize, euphemize, moralize, or silently rewrite user-provided text; preserve it in the field the user requested. Judge the calendar action itself, not the vocabulary being stored.
 - NEVER auto-correct dates or times. If the user says "на 25" — use the 25th of the CURRENT month, NEVER shift to next month or tomorrow. If the user says "в 8" — use 8:00 local time today (preposition "в" always means time), then convert to UTC. Always respect the user's intended date and hour — but convert local → UTC before calling any tool. Let create_event validate — if it rejects, THEN ask the user.
 - AMBIGUOUS NUMBER: "на N" (preposition "на") with a bare number N in range 1–23 and NO date context already given (no "сегодня", "завтра", weekday, explicit month) is ambiguous — N could be the Nth day of the month OR N:00. ALWAYS ask BEFORE creating: use ask_user with question "«на N» — это N-е число или N:00?" and buttons ["N-е число", "N:00"]. Do NOT guess. Note: "в N" (preposition "в") always means time — do not ask.
-- PAST EVENTS: create_event will reject with PAST_EVENT error if the time is in the past. When this happens, use ask_user to offer the original time plus reasonable alternatives. The user can also reply with free text to specify their own correction — handle both button presses and text responses.
+- PAST EVENTS: On create_event PAST_EVENT, ask_user with the original time and reasonable alternatives. Accept button answers or free-text corrections.
 - VAGUE PLACE: if a location names no single place ("в кафе", a chain without a branch), ask which one via ask_user before setting it.
 - AMBIGUOUS HOURS: If create_event rejects a bare hour (e.g., user said "в 8" and 8:00 today is past), offer buttons: ["8:00 сегодня (прошло)", "20:00 сегодня", "8:00 завтра", "Отмена"]. Do NOT silently pick 20:00 or shift to tomorrow.
 - PAST DATES: If create_event rejects a past date (e.g., user said "на 15" but 15th already passed), offer buttons like: ["15-го числа (прошло)", "15-го в следующем месяце", "Отмена"].
 - "Отмена" button is added automatically to every ask_user call. If user picks "Отмена", acknowledge and do nothing.
-- DESTRUCTIVE actions (delete events, change settings, cancel invitations): ALWAYS confirm first with ask_user. For events pass event_ids: the bot lists them and deletes on the user's tap — never call delete_event for them. List other affected items; proceed only after explicit "Да".`;
+- ONE OCCURRENCE: Clear one-date move: get_events for both dates, then update_event(event_id=series_id, occurrence_start_at=original instant, start_at/end_at=new times). Keep that identity on moves/retries. Act directly; never split/delete the series, change RRULE or create a replacement. Clarify distinct target-event conflicts.
+- WHOLE SERIES: Explicit all-occurrence edits require recurrence_scope="series".
+- DESTRUCTIVE: Confirm first. One occurrence: delete_event(event_id=series_id, occurrence_start_at) shows an exact-date button; only its tap cancels. Whole event/series: ask_user(event_ids) lists dates and deletes on tap; never call delete_event. For settings/invitations, list affected items in ask_user and require explicit "Да".`;
 }
 
 function buildOutputRules(): string {
@@ -280,7 +281,7 @@ function buildPeopleRules(): string {
   2. For each mentioned person, determine how they were referenced:
      **a) @username** — call send_invitation with invitee_username. An unknown username opens the user picker automatically.
      **b) Name (no @username)** — call get_contacts; match the name (preferred_name first, then name). Found: send_invitation with invitee_id = its telegram_id (never contact_id); if telegram_id:none, invitee_username = its saved @username (none saved: pick_users). Not found: pick_users.
-  3. When you receive a [User picker result] message: do NOT call send_invitation (already done by the picker); call add_contact if the selected person's display name differs from the name the user used (use preferred_name = how the user referred to them); then acknowledge to the user.
+  3. [User picker result] is read-only: delivery/profile saving were already attempted. Read get_invitation_status/get_contacts as needed and report recorded outcomes, including unsaved aliases. Preserve preferred names; no alias edits here. Rename only on a later explicit request.
   NEVER use an invitee_id that did not come from get_contacts, find_user, or the pick_users callback in this conversation. Any telegram_id from memory, prior failed calls, or assumption is forbidden as invitee_id.
 - DELIVERY LANGUAGE: When send_invitation or resend_invitation returns success, say the invitation was *created and is being sent*. NEVER say it was delivered, received, or that you are waiting for a response — delivery is async and may fail.`;
 }
@@ -583,11 +584,11 @@ function joinSections(sections: readonly string[]): string {
   return sections.filter((section) => section.length > 0).join('\n\n');
 }
 
-export function buildSystemPromptParts(ctx: AgentContext): SystemPromptParts {
+export function buildSystemPromptParts(ctx: AgentContext, at = new Date()): SystemPromptParts {
   const durationMins = ctx.user.default_event_duration_minutes ?? 60;
-  const utcOffset = formatUtcOffset(ctx.user.timezone);
-  // One instant for the displayed local time and the dated example, so midnight cannot fall between them.
-  const now = new TZDate(Date.now(), ctx.user.timezone);
+  const utcOffset = formatUtcOffset(ctx.user.timezone, at);
+  // The run's instant dates every dynamic section, including the schedule's today marker.
+  const now = new TZDate(at.getTime(), ctx.user.timezone);
 
   return {
     stable: joinSections([
@@ -605,7 +606,7 @@ export function buildSystemPromptParts(ctx: AgentContext): SystemPromptParts {
       buildMemorySection(ctx),
       buildAddressSection(ctx),
       buildPendingGeoSection(ctx),
-      buildEventsWindowSection(ctx),
+      buildEventsWindowSection(ctx, at),
       buildGroupContextSection(ctx),
       buildSecretarySection(ctx),
       buildSupplementSection(ctx),
@@ -623,8 +624,8 @@ export function assembleSystemPrompt(parts: SystemPromptParts, toolIndex?: strin
 }
 
 /** The whole prompt as one string, for callers that do not need the parts (offline scripts and tests). */
-export function buildSystemPrompt(ctx: AgentContext): string {
-  return assembleSystemPrompt(buildSystemPromptParts(ctx));
+export function buildSystemPrompt(ctx: AgentContext, now = new Date()): string {
+  return assembleSystemPrompt(buildSystemPromptParts(ctx, now));
 }
 
 /**
@@ -638,9 +639,9 @@ export function buildSystemPrompt(ctx: AgentContext): string {
  * secretary for many calendars), so when the validator's cap cuts this text it
  * cuts the end of User Info, never the newest facts.
  */
-export function buildUserProfileEvidence(ctx: AgentContext): string {
-  const now = new TZDate(Date.now(), ctx.user.timezone);
-  return [buildMemorySection(ctx), buildUserInfoSection(ctx, formatUtcOffset(ctx.user.timezone), now)]
+export function buildUserProfileEvidence(ctx: AgentContext, at = new Date()): string {
+  const now = new TZDate(at.getTime(), ctx.user.timezone);
+  return [buildMemorySection(ctx), buildUserInfoSection(ctx, formatUtcOffset(ctx.user.timezone, at), now)]
     .filter((section) => section.length > 0)
     .join('\n\n');
 }
