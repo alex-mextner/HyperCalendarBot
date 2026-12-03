@@ -14,6 +14,8 @@ export interface DeleteTarget {
   scope: 'personal' | 'group';
   /** Set when a secretary deletes from the owner's calendar. */
   ownerId?: number;
+  /** Immutable original occurrence instant; absent only for whole-event deletion. */
+  occurrenceStartAt?: string;
   title: string;
   startAt: string;
   endAt: string | null;
@@ -74,6 +76,15 @@ export function dropDeleteConfirmation(token: string): void {
   pending.delete(token);
 }
 
+/** Cancelling a dialogue invalidates its unconsumed buttons and grants, never another chat's. */
+export function cancelDeleteConfirmations(actorId: number, chatId: number): void {
+  for (const [token, item] of pending) {
+    if (item.actorId === actorId && item.chatId === chatId) pending.delete(token);
+  }
+  const prefix = `${actorId}:${chatId}:`;
+  for (const key of approvals.keys()) if (key.startsWith(prefix)) approvals.delete(key);
+}
+
 /**
  * Single use, and only for the user who asked in the chat where it was asked. A tap by
  * anyone else leaves the confirmation in place for its owner.
@@ -95,14 +106,36 @@ export function chooseTargets(targets: DeleteTarget[], choice: DeleteChoice): De
   return choice === 'all' ? targets : targets.filter((target) => !target.past);
 }
 
-export function approveDeletes(actorId: number, chatId: number, eventIds: number[], now = Date.now()): void {
-  evictExpired(approvals, (expiresAt) => expiresAt, now);
-  for (const eventId of eventIds) approvals.set(`${actorId}:${chatId}:${eventId}`, now + APPROVAL_TTL_MS);
+type ApprovedTarget = Pick<DeleteTarget, 'eventId' | 'occurrenceStartAt'>;
+
+function approvalKey(actorId: number, chatId: number, target: ApprovedTarget): string {
+  const occurrence =
+    target.occurrenceStartAt === undefined ? 'event' : new Date(target.occurrenceStartAt).toISOString();
+  return `${actorId}:${chatId}:${target.eventId}:${occurrence}`;
 }
 
-/** True once per approved event; an expired or foreign approval is refused. */
-export function consumeDeleteApproval(actorId: number, chatId: number, eventId: number, now = Date.now()): boolean {
-  const key = `${actorId}:${chatId}:${eventId}`;
+export function approveDeletes(
+  actorId: number,
+  chatId: number,
+  targets: (number | ApprovedTarget)[],
+  now = Date.now(),
+): void {
+  evictExpired(approvals, (expiresAt) => expiresAt, now);
+  for (const target of targets) {
+    const identity = typeof target === 'number' ? { eventId: target } : target;
+    approvals.set(approvalKey(actorId, chatId, identity), now + APPROVAL_TTL_MS);
+  }
+}
+
+/** True once per approved exact target; occurrence grants never approve the series or another date. */
+export function consumeDeleteApproval(
+  actorId: number,
+  chatId: number,
+  eventId: number,
+  now = Date.now(),
+  occurrenceStartAt?: string,
+): boolean {
+  const key = approvalKey(actorId, chatId, { eventId, occurrenceStartAt });
   const expiresAt = approvals.get(key);
   if (expiresAt === undefined) return false;
   approvals.delete(key);
@@ -130,9 +163,11 @@ export function formatTargetWhen(target: DeleteTarget, timezone: string, lang: L
 export function renderDeleteConfirmation(targets: DeleteTarget[], timezone: string, lang: Lang, now: number): string {
   const tr = t(lang).aiTools.meta;
   const lines = targets.map((target) => {
-    const marks = [target.past ? tr.deletePastMark : null, target.recurring ? tr.deleteRecurringMark : null].filter(
-      (mark) => mark !== null,
-    );
+    const marks = [
+      target.past ? tr.deletePastMark : null,
+      target.recurring ? tr.deleteRecurringMark : null,
+      target.occurrenceStartAt ? tr.deleteOccurrenceMark : null,
+    ].filter((mark) => mark !== null);
     const suffix = marks.length > 0 ? ` · ${marks.join(', ')}` : '';
     return `• «${target.title}» — ${formatTargetWhen(target, timezone, lang, now)}${suffix}`;
   });
@@ -170,7 +205,7 @@ export function deleteReportForAgent(
       : targets
           .map(
             (target) =>
-              `#${target.eventId} «${target.title}» (${format(new TZDate(target.startAt, timezone), 'yyyy-MM-dd HH:mm')} local)`,
+              `#${target.eventId} «${target.title}» (${format(new TZDate(target.startAt, timezone), 'yyyy-MM-dd HH:mm')} local)${target.occurrenceStartAt ? `, only occurrence ${target.occurrenceStartAt}; series unchanged` : ''}`,
           )
           .join('; ');
   const upcoming = outcome.deleted.find((target) => !target.past);
