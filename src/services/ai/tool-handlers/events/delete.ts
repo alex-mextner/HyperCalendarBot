@@ -2,6 +2,7 @@
 // owns the buttons; a delete only runs after that confirmation (or for an event this run created).
 import { t, toLang } from '../../../../config/constants.ts';
 import type { CalendarEvent } from '../../../../database/types.ts';
+import { formatLocalEventSpan } from '../../../../utils/date.ts';
 import { logger } from '../../../../utils/logger.ts';
 import {
   consumeDeleteApproval,
@@ -28,7 +29,8 @@ import type { DeleteEventInput } from './types.ts';
 function resolveDeleteTarget(ctx: AgentContext, eventId: number, now: number): DeleteTarget | null {
   const actorId = ctx.user.telegram_id;
   const target = (event: CalendarEvent, scope: DeleteTarget['scope'], ownerId?: number): DeleteTarget => ({
-    eventId: event.id,
+    eventId: event.parent_event_id ?? event.id,
+    ...(event.parent_event_id !== null && event.original_start_at && { occurrenceStartAt: event.original_start_at }),
     scope,
     ...(ownerId !== undefined && { ownerId }),
     title: event.title,
@@ -73,6 +75,12 @@ export async function handleDeleteConfirmationRequest(ctx: AgentContext, eventId
   if (missing.length > 0) {
     return { success: false, mutationState: 'not_applied', error: tr.deleteTargetsNotFound(missing.join(', ')) };
   }
+  return sendDeleteConfirmation(ctx, targets, now);
+}
+
+async function sendDeleteConfirmation(ctx: AgentContext, targets: DeleteTarget[], now: number): Promise<ToolResult> {
+  const lang = toLang(ctx.user.language);
+  const tr = t(lang).aiTools.meta;
   const text = renderDeleteConfirmation(targets, ctx.user.timezone, lang, now);
   // A call has no buttons, and a spoken answer is only the model's reading of it. So the call
   // gets the same list in the private chat, and only a tap there deletes (ctx.chatId is the
@@ -236,6 +244,78 @@ async function deleteOwnEvent(
   return deletedEventResult(ctx, event);
 }
 
+async function cancelOneOccurrence(
+  ctx: AgentContext,
+  input: DeleteEventInput,
+  userId: number,
+  originalStartAt: string,
+): Promise<ToolResult> {
+  const tr = t(ctx.user.language).aiTools.events;
+  if (
+    resolveScope(input, ctx) === 'group' ||
+    ctx.participantRepo?.getByEvent(input.event_id).some((p) => p.user_id !== userId && p.status !== 'declined')
+  ) {
+    return notApplied(tr.occurrenceSharedUnsupported);
+  }
+  const occurrence = ctx.eventService.getOccurrence(input.event_id, originalStartAt, userId, true);
+  if (!occurrence) return notApplied(tr.occurrenceNotFound);
+  const event = occurrence.event;
+  const original = new Date(originalStartAt).toISOString();
+  const when = formatLocalEventSpan(
+    occurrence.occurrence_start,
+    occurrence.occurrence_end,
+    event.all_day === 1,
+    ctx.user.timezone,
+  );
+  if (event.is_cancelled) {
+    return {
+      success: true,
+      mutationState: 'not_applied',
+      output: tr.occurrenceAlreadyCancelled(event.title, when),
+      data: eventToSummary(event, ctx.user.timezone),
+    };
+  }
+  if (!consumeDeleteApproval(ctx.user.telegram_id, ctx.chatId, input.event_id, Date.now(), original)) {
+    return sendDeleteConfirmation(
+      ctx,
+      [
+        {
+          eventId: input.event_id,
+          scope: 'personal',
+          ownerId: input.owner_id,
+          occurrenceStartAt: original,
+          title: event.title,
+          startAt: occurrence.occurrence_start,
+          endAt: occurrence.occurrence_end,
+          allDay: event.all_day === 1,
+          recurring: false,
+          past: isPastEvent(
+            { start_at: occurrence.occurrence_start, end_at: occurrence.occurrence_end, recurrence_rule: null },
+            Date.now(),
+          ),
+        },
+      ],
+      Date.now(),
+    );
+  }
+  const cancelled = ctx.eventService.cancelOccurrence(input.event_id, userId, original);
+  if (!cancelled) return notApplied(tr.occurrenceNotFound);
+  if (ctx.google?.schedulePush) {
+    try {
+      await ctx.google.schedulePush(userId, cancelled.id, 'update');
+    } catch (err) {
+      logger.error({ err, eventId: cancelled.id }, 'schedulePush occurrence cancellation failed');
+    }
+  }
+  recordChangedDay(ctx, cancelled);
+  return {
+    success: true,
+    effect: { kind: 'event_deleted' },
+    output: tr.occurrenceCancelled(event.title, when),
+    data: eventToSummary(cancelled, ctx.user.timezone),
+  };
+}
+
 export async function handleDeleteEvent(ctx: AgentContext, input: DeleteEventInput): Promise<ToolResult> {
   const access = checkSecretaryAccess(
     ctx.user.telegram_id,
@@ -245,6 +325,8 @@ export async function handleDeleteEvent(ctx: AgentContext, input: DeleteEventInp
   );
   if (!access.ok) return notApplied(access.error);
   const userId = access.effectiveUserId;
+  if (input.occurrence_start_at !== undefined)
+    return cancelOneOccurrence(ctx, input, userId, input.occurrence_start_at);
 
   if (resolveScope(input, ctx) === 'group') {
     if (ctx.groupChatId === undefined) return notApplied(GROUP_CONTEXT_REQUIRED);
@@ -252,6 +334,9 @@ export async function handleDeleteEvent(ctx: AgentContext, input: DeleteEventInp
   }
 
   const event = ctx.eventService.getEvent(input.event_id, userId);
+  if (event && event.parent_event_id !== null && event.original_start_at) {
+    return cancelOneOccurrence(ctx, { ...input, event_id: event.parent_event_id }, userId, event.original_start_at);
+  }
   if (event) return deleteOwnEvent(ctx, input, userId, event);
   const declined = await declineAcceptedEvent(ctx, input.event_id, userId);
   return declined ?? notApplied(`Event ${input.event_id} not found or not owned by you.`);

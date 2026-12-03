@@ -589,6 +589,29 @@ export class EventRepository {
       .all(nowIso, userId, userId, userId, limit) as CalendarEvent[];
   }
 
+  /** Sync must retain cancelled exceptions until their tombstone reaches Google. */
+  findForSync(eventId: number, userId: number): CalendarEvent | null {
+    return (
+      this.db
+        .query<CalendarEvent, [number, number]>('SELECT * FROM events WHERE id = ? AND user_id = ? AND is_deleted = 0')
+        .get(eventId, userId) ?? null
+    );
+  }
+
+  /** Reattach an imported Google exception without changing its durable local id. */
+  setExceptionIdentity(eventId: number, parentId: number, originalStartAt: string, cancelled: boolean): void {
+    const result = this.db
+      .query(
+        `UPDATE events SET parent_event_id = ?, original_start_at = ?, is_cancelled = ?
+       WHERE id = ? AND id != ? AND recurrence_rule IS NULL AND is_deleted = 0
+       AND user_id = (SELECT user_id FROM events WHERE id = ?)`,
+      )
+      .run(parentId, originalStartAt, cancelled ? 1 : 0, eventId, parentId, parentId);
+    if (result.changes !== 1) throw new Error('Recurrence exception identity does not match its owner and series');
+    this.removeOccurrenceReminders(parentId, originalStartAt);
+    if (cancelled) this.cancelException(eventId);
+  }
+
   getExceptions(parentEventId: number): CalendarEvent[] {
     return this.db
       .prepare('SELECT * FROM events WHERE parent_event_id = ? AND is_deleted = 0')
@@ -783,6 +806,52 @@ export class EventRepository {
     parentId: number,
     data: CreateEventData & { original_start_at: string; is_cancelled?: boolean },
   ): CalendarEvent {
+    return this.db
+      .transaction(() => {
+        const original = new Date(data.original_start_at).toISOString();
+        const existing = this.getExceptions(parentId).find(
+          (event) => event.original_start_at !== null && Date.parse(event.original_start_at) === Date.parse(original),
+        );
+        this.removeOccurrenceReminders(parentId, original);
+        if (existing) {
+          if (data.is_cancelled) this.cancelException(existing.id);
+          return this.db.query<CalendarEvent, [number]>('SELECT * FROM events WHERE id = ?').get(existing.id)!;
+        }
+        return this.insertException(parentId, { ...data, original_start_at: original });
+      })
+      .immediate();
+  }
+
+  private removeOccurrenceReminders(parentId: number, originalStartAt: string): void {
+    this.db
+      .query(
+        `DELETE FROM event_reminders WHERE event_id = ? AND sent = 0
+       AND julianday(COALESCE(occurrence_start, (SELECT start_at FROM events WHERE id = ?))) = julianday(?)`,
+      )
+      .run(parentId, parentId, originalStartAt);
+  }
+
+  /** The exception and its edit either both persist or neither does. */
+  updateException(
+    parentId: number,
+    data: CreateEventData & { original_start_at: string },
+    updates: UpdateEventData,
+    afterWrite?: (event: CalendarEvent) => void,
+  ): CalendarEvent | null {
+    return this.db
+      .transaction(() => {
+        const exception = this.createException(parentId, data);
+        const updated = this.update(exception.id, data.user_id, updates);
+        if (updated) afterWrite?.(updated);
+        return updated;
+      })
+      .immediate();
+  }
+
+  private insertException(
+    parentId: number,
+    data: CreateEventData & { original_start_at: string; is_cancelled?: boolean },
+  ): CalendarEvent {
     const result = this.db
       .prepare(`
       INSERT INTO events (user_id, title, description, category, start_at, end_at, all_day, timezone, location,
@@ -803,8 +872,23 @@ export class EventRepository {
         data.original_start_at,
         data.is_cancelled ? 1 : 0,
       );
-    // Use raw query — findById filters out is_cancelled=1
-    return this.db.prepare('SELECT * FROM events WHERE id = ?').get(Number(result.lastInsertRowid)) as CalendarEvent;
+    const id = Number(result.lastInsertRowid);
+    this.db
+      .query(
+        `UPDATE events SET (reminder_overrides, google_calendar_id, owner_type, group_id, created_by, event_type,
+          resolved_address, latitude, longitude, google_maps_url, location_verified, venue_name) =
+        (SELECT reminder_overrides, google_calendar_id, owner_type, group_id, created_by, event_type,
+          resolved_address, latitude, longitude, google_maps_url, location_verified, venue_name FROM events WHERE id = ?)
+        WHERE id = ?`,
+      )
+      .run(parentId, id);
+    this.db
+      .query(
+        'INSERT INTO event_visibility (event_id, visibility) SELECT ?, visibility FROM event_visibility WHERE event_id = ?',
+      )
+      .run(id, parentId);
+    // Cancelled exceptions are retained as the series' tombstones.
+    return this.db.query<CalendarEvent, [number]>('SELECT * FROM events WHERE id = ?').get(id)!;
   }
 
   getExceptionsFrom(parentEventId: number, fromDate: string): CalendarEvent[] {

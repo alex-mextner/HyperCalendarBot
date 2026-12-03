@@ -80,11 +80,20 @@ export function createAiAgentLayer(deps: AgentLayerDeps) {
     ctx: BotCommandContext,
     user: User,
     currentAttempt: number,
+    agentContext: AgentContext,
   ): (msg: string) => Promise<boolean> {
     const jobStore = deps.retryJobStore;
     const lang = toLang(user.language);
+    const cancellationId = () =>
+      agentContext.chatHistory.latestCancellation(
+        user.telegram_id,
+        agentContext.isGroup ? agentContext.groupChatId : undefined,
+      )?.id ?? 0;
+    const originCancellationId = cancellationId();
+    const cancelled = () => agentContext.userCancelSignal?.aborted || cancellationId() !== originCancellationId;
 
     return async (msg) => {
+      if (cancelled()) return false;
       if (currentAttempt >= MAX_RETRY_ATTEMPTS) {
         // All retries exhausted — close the loop on whatever the bot promised
         // earlier, then clear Redis state.
@@ -98,9 +107,24 @@ export function createAiAgentLayer(deps: AgentLayerDeps) {
       }
       const delay = BACKOFF_DELAYS_MS[currentAttempt]!;
       const jobId = await queue.addDelayed(
-        { userId: user.telegram_id, message: msg, source: 'trigger', retryAttempt: currentAttempt + 1 },
+        {
+          userId: user.telegram_id,
+          message: msg,
+          source: 'trigger',
+          retryAttempt: currentAttempt + 1,
+          retryCancellationId: originCancellationId,
+          chatId: agentContext.chatId,
+        },
         delay,
       );
+      if (cancelled()) {
+        await queue
+          .removeJobById(jobId)
+          .catch((err: unknown) =>
+            cmdLogger.warn({ err, jobId }, 'Cancelled retry could not be removed; its boundary prevents execution'),
+          );
+        return false;
+      }
       // The job is stored and will run: the cancellation pointer is written in the background, so a
       // slow or lost pointer write can neither hold back nor turn this into "not scheduled".
       void jobStore?.set(user.telegram_id, jobId).catch((err: unknown) => {
@@ -186,7 +210,7 @@ export function createAiAgentLayer(deps: AgentLayerDeps) {
     agentContext.retryAttempt = currentAttempt;
 
     if (deps.retryQueue) {
-      agentContext.retryEnqueue = createRetryEnqueue(deps.retryQueue, ctx, user, currentAttempt);
+      agentContext.retryEnqueue = createRetryEnqueue(deps.retryQueue, ctx, user, currentAttempt, agentContext);
     }
 
     if (extra?.supplementMode) {

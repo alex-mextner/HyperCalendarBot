@@ -330,6 +330,10 @@ export async function handleGetUserInfo(ctx: AgentContext, input: { telegram_id:
   if (!isInspectionTargetVerified(ctx, input.telegram_id, contact))
     return { success: false, error: tr.recipientUnverified };
   const profile = await inspectRecipientProfile(ctx, input.telegram_id);
+  // Profile lookup may ignore abort; its late answer cannot mutate a cancelled turn's contact.
+  if (ctx.requestSignal?.aborted) {
+    return { success: false, mutationState: 'not_applied', error: t(ctx.user.language).cancelled };
+  }
   if (profile && profile.id !== input.telegram_id) return { success: false, error: tr.recipientIdentityConflict };
   if (profile && !profile.deleted)
     ctx.contactRepo.refreshProfile(ctx.user.telegram_id, input.telegram_id, {

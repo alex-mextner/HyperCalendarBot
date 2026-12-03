@@ -1,5 +1,8 @@
+import { t } from '../../config/constants.ts';
+import type { ChatHistoryRepository } from '../../database/repositories/chat-history.repository.ts';
 import type { ChatHistoryMessage } from '../../database/types.ts';
 import { logger } from '../../utils/logger.ts';
+import type { ImageDelivery } from '../image/image-delivery.ts';
 import { reportIfDatabaseBusy } from '../incident/database-busy.ts';
 import { reportTimeout } from '../incident/timeout-reporter.ts';
 import { hasPersistablePayload, withoutSkippedToolCalls } from './agent/assistant-turn.ts';
@@ -43,8 +46,11 @@ import { currentChatTurn } from './chat-turn-context.ts';
 import { cacheableSystemMessage } from './claude-cache-prefix.ts';
 import { resolveTurnDayReferences } from './day-reference-guard.ts';
 import type { AiDebugLogger, AiDebugRunContext } from './debug-logger.ts';
+import { cancelDeleteConfirmations } from './delete-confirmation.ts';
+import { readDialogueControl } from './dialogue-control.ts';
 import type { HistorySummarizer } from './history-summarizer.ts';
 import { waitForAbort } from './provider-deadline.ts';
+import { cancelRecipientApprovals } from './recipient-confirmation.ts';
 import { AgentRequestMetrics } from './request-metrics.ts';
 import { aiStreamRound } from './streaming.ts';
 import { assembleSystemPrompt, buildSystemPromptParts, type SystemPromptParts } from './system-prompt.ts';
@@ -84,6 +90,73 @@ export class CalendarBotAgent {
   private readonly inFlight = new Set<Promise<AgentRunResult>>();
   /** One run at a time per chat; queued runs are in `inFlight` too, so a drain waits for them. */
   private readonly chatRuns: ChatRunGate;
+  private readonly activeTurns = new Map<string, Set<AbortController>>();
+  private readonly latestTurns = new Map<string, AbortController>();
+  private readonly questions = new Map<string, { messageId: number; owner: AbortController }>();
+
+  /** Picker delivery uses the same cancellation owner as AI turns, without starting a model. */
+  trackExternalRun(userId: number, chatId: number): { signal: AbortSignal; release(): void } {
+    const key = `${chatId}:${userId}`;
+    const controller = new AbortController();
+    const active = this.activeTurns.get(key) ?? new Set<AbortController>();
+    this.activeTurns.set(key, active);
+    active.add(controller);
+    return {
+      signal: controller.signal,
+      release: () => {
+        active.delete(controller);
+        if (active.size === 0 && this.activeTurns.get(key) === active) this.activeTurns.delete(key);
+      },
+    };
+  }
+
+  isQuestionActive(userId: number, chatId: number, messageId: number): boolean {
+    const key = `${chatId}:${userId}`;
+    const question = this.questions.get(key);
+    return (
+      question?.messageId === messageId &&
+      !question.owner.signal.aborted &&
+      this.latestTurns.get(key) === question.owner
+    );
+  }
+
+  /** Revokes the dialogue synchronously, before any Telegram acknowledgement or queue lookup. */
+  cancelConversation(
+    userId: number,
+    chatId: number,
+    history: ChatHistoryRepository,
+    resumeRowId?: number,
+    imageDelivery?: ImageDelivery,
+  ): void {
+    const key = `${chatId}:${userId}`;
+    const reason = new DOMException('Conversation cancelled by user', 'AbortError');
+    for (const controller of this.activeTurns.get(key) ?? []) controller.abort(reason);
+    this.questions.get(key)?.owner.abort(reason);
+    this.questions.delete(key);
+    this.latestTurns.delete(key);
+    if (chatId === userId) cancelRecipientApprovals(userId);
+    cancelDeleteConfirmations(userId, chatId);
+    imageDelivery?.cancelDialogue(userId, chatId);
+    const groupChatId = chatId === userId ? undefined : chatId;
+    const previous = history.latestCancellation(userId, groupChatId);
+    if (resumeRowId === undefined || previous?.resumeRowId !== resumeRowId) {
+      history.recordCancellation(userId, groupChatId, resumeRowId);
+    }
+    aiFailureNotices.clear(userId);
+    this.debugLogger?.endSession(chatId);
+    aiLogger.info({ userId, chatId }, 'Conversation cancelled by user');
+  }
+
+  private async acknowledgeCancellation(ctx: AgentContext): Promise<AgentRunResult> {
+    const responseText = t(ctx.user.language).cancelled;
+    await (ctx.sender ?? this.sender).sendMessage(ctx.chatId, responseText);
+    ctx.conversationLogger.logBotResponse(
+      ctx.user.telegram_id,
+      responseText,
+      ctx.isGroup ? ctx.groupChatId : undefined,
+    );
+    return { responseText, toolCalls: [], toolResults: [] };
+  }
 
   constructor(
     config: AgentConfig,
@@ -119,11 +192,12 @@ export class CalendarBotAgent {
     history: ChatHistoryMessage[],
     measuredStream?: typeof aiStreamRound,
     signal?: AbortSignal,
+    now = new Date(),
   ): Promise<{ systemParts: SystemPromptParts; messages: MessageParam[] }> {
     // IMPORTANT: history must already contain the current user message.
     // The chat-logging middleware (bot/middleware/chat-logging.ts) saves it via ConversationLogger
     // before the pipeline runs, so by the time agent.run() is called, it is present.
-    const systemParts = buildSystemPromptParts(ctx);
+    const systemParts = buildSystemPromptParts(ctx, now);
     const rows = relevantHistoryRows(ctx, history, 50);
     const messages = await buildHistoryMessages(ctx, rows, { summarizer: this.summarizer, measuredStream, signal });
     // The retry question is judged against the newest saved row, before regrouping moved anything to the end.
@@ -179,7 +253,55 @@ export class CalendarBotAgent {
     }
   }
 
+  /** Reject an old retry or input row before it can cancel or continue a newer dialogue. */
+  private isCancelledTurn(ctx: AgentContext): boolean {
+    const currentCancellationId =
+      ctx.chatHistory.latestCancellation(ctx.user.telegram_id, ctx.isGroup ? ctx.groupChatId : undefined)?.id ?? 0;
+    if (ctx.retryCancellationId !== undefined && ctx.retryCancellationId !== currentCancellationId) {
+      return true;
+    }
+    const boundary = ctx.chatHistory.latestCancellation(
+      ctx.user.telegram_id,
+      ctx.isGroup ? ctx.groupChatId : undefined,
+    );
+    if (
+      !ctx.unprompted &&
+      ctx.chatHistoryId !== undefined &&
+      boundary &&
+      ctx.chatHistoryId < boundary.id &&
+      ctx.chatHistoryId !== boundary.resumeRowId
+    ) {
+      return true;
+    }
+    return false;
+  }
+
   run(ctx: AgentContext): Promise<AgentRunResult> {
+    if (this.isCancelledTurn(ctx)) return Promise.resolve({ responseText: '', toolCalls: [], toolResults: [] });
+    const control = ctx.unprompted ? undefined : readDialogueControl(ctx.messageText);
+    if (control) {
+      this.cancelConversation(
+        ctx.user.telegram_id,
+        ctx.chatId,
+        ctx.chatHistory,
+        control.remainder ? ctx.chatHistoryId : undefined,
+        ctx.imageDelivery,
+      );
+      if (!control.remainder) return this.acknowledgeCancellation(ctx);
+      ctx.messageText = control.remainder;
+    }
+    const key = `${ctx.chatId}:${ctx.user.telegram_id}`;
+    const controller = new AbortController();
+    const active = this.activeTurns.get(key) ?? new Set<AbortController>();
+    this.activeTurns.set(key, active);
+    active.add(controller);
+    this.latestTurns.set(key, controller);
+    this.questions.delete(key);
+    ctx.userCancelSignal = controller.signal;
+    ctx.onQuestionSent = (messageId) => {
+      if (!controller.signal.aborted && this.latestTurns.get(key) === controller)
+        this.questions.set(key, { messageId, owner: controller });
+    };
     // Registers the exact promise the caller holds, synchronously: the drain must wait for every turn.
     let dbg: AiDebugRunContext | null = null;
     try {
@@ -205,13 +327,17 @@ export class CalendarBotAgent {
         ctx.chatId,
         {
           reservation: currentChatTurn(),
-          abort: this.shutdown.signal,
+          abort: AbortSignal.any([this.shutdown.signal, controller.signal]),
+          releaseOnAbort: controller.signal,
           whileWaiting: () => showTypingWhileQueued(ctx, this.sender),
         },
         (slot) => this.runTurn(ctx, dbg, slot),
       )
       .finally(() => {
         this.inFlight.delete(turn);
+        active.delete(controller);
+        if (active.size === 0) this.activeTurns.delete(key);
+        if (this.latestTurns.get(key) === controller && !this.questions.has(key)) this.latestTurns.delete(key);
         // Every exit leaves the turn's evidence, including one that threw after its failure path.
         dbg?.flush();
       });
@@ -239,9 +365,10 @@ export class CalendarBotAgent {
     const history = ctx.chatHistory.getRecent(ctx.user.telegram_id, 30, ctx.deferredTurnRowIds?.());
     // A bare "Да" answers the ask_user of the conversation it was saved to: the group's own.
     const turnHistory = relevantHistoryRows(ctx, history, 30);
-    ctx.dayReferences = resolveTurnDayReferences(ctx.messageText, turnHistory, new Date(), ctx.user.timezone);
+    const now = new Date(env.startTime);
+    ctx.dayReferences = resolveTurnDayReferences(ctx.messageText, turnHistory, now, ctx.user.timezone);
     const { systemParts, messages: rawHistoryMessages } = await waitForAbort(
-      () => this.buildMessages(ctx, history, summaryStream, requestSignal),
+      () => this.buildMessages(ctx, history, summaryStream, requestSignal, now),
       requestSignal,
     );
     const summarizer = this.summarizer;
@@ -262,7 +389,11 @@ export class CalendarBotAgent {
     // The request budget below counts from the moment this turn is given the chat, not from arrival.
     prepareQueuedTurn(ctx, slot);
     const startTime = Date.now();
-    const requestSignal = AbortSignal.any([AbortSignal.timeout(this.requestTimeoutMs), this.shutdown.signal]);
+    ctx.turnStartedAt = startTime;
+    const cancellation = ctx.userCancelSignal;
+    const lifecycleSignal = AbortSignal.any([this.shutdown.signal, ...(cancellation ? [cancellation] : [])]);
+    const requestSignal = AbortSignal.any([AbortSignal.timeout(this.requestTimeoutMs), lifecycleSignal]);
+    ctx.requestSignal = requestSignal;
     const requestMetrics = new AgentRequestMetrics();
     const requestId = requestMetrics.requestId;
     aiLogger.info(
@@ -320,9 +451,9 @@ export class CalendarBotAgent {
       retryStream: streamFor('retry'),
       requestSignal,
       agentStream: streamFor('agent'),
-      // The validator runs on its own clock (validationTimeoutMs): only a shutdown cuts it short. The
+      // The validator runs on its own clock (validationTimeoutMs): shutdown and user cancellation cut it short. The
       // request deadline decides whether it may start (see judge in agent/response-validation.ts).
-      validatorStream: streamFor('validator', this.shutdown.signal),
+      validatorStream: streamFor('validator', lifecycleSignal),
       validationTimeoutMs: this.validationTimeoutMs,
     };
 
@@ -336,28 +467,30 @@ export class CalendarBotAgent {
       await runRoundLoop(env, state);
       await settleFinalResponse(env, state);
     } catch (error) {
-      aiLogger.error({ err: error, userId: ctx.user.telegram_id }, 'Agent error');
-      // This catch keeps the error from the bot's onError, so a locked database is forwarded here.
-      reportIfDatabaseBusy(error);
-      // The overall request deadline fired (not a shutdown): no fallback can recover this turn.
-      if (requestSignal.aborted && !this.shutdown.signal.aborted) {
-        reportTimeout({
-          kind: 'agent_request',
-          requestId,
-          elapsedMs: Date.now() - startTime,
-          limitMs: this.requestTimeoutMs,
-          recovered: false,
-        });
+      if (!cancellation?.aborted) {
+        aiLogger.error({ err: error, userId: ctx.user.telegram_id }, 'Agent error');
+        // This catch keeps the error from the bot's onError, so a locked database is forwarded here.
+        reportIfDatabaseBusy(error);
+        // The overall request deadline fired (not a shutdown): no fallback can recover this turn.
+        if (requestSignal.aborted && !this.shutdown.signal.aborted) {
+          reportTimeout({
+            kind: 'agent_request',
+            requestId,
+            elapsedMs: Date.now() - startTime,
+            limitMs: this.requestTimeoutMs,
+            recovered: false,
+          });
+        }
+        failure.failed = true;
+        failure.error = error;
+        state.termination = 'error';
+        failure.retry = await storeRetryAfterFailure(
+          ctx,
+          error,
+          { responseUnverified: state.responseUnverified, mayHaveMutated: ledger.writeOutcomes.mayHaveMutated },
+          this.retryStoreTimeoutMs,
+        );
       }
-      failure.failed = true;
-      failure.error = error;
-      state.termination = 'error';
-      failure.retry = await storeRetryAfterFailure(
-        ctx,
-        error,
-        { responseUnverified: state.responseUnverified, mayHaveMutated: ledger.writeOutcomes.mayHaveMutated },
-        this.retryStoreTimeoutMs,
-      );
     }
 
     return finishTurn(env, state, failure, {
