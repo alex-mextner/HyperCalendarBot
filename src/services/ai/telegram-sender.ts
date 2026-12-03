@@ -42,10 +42,17 @@ export function createTelegramSender(bot: Bot, options?: TelegramSenderOptions):
         ...(parseMode ? { parse_mode: parseMode } : {}),
       });
     },
-    async sendButtons(chatId: number, text: string, buttons: string[], parseMode?: ParseMode, userId?: number) {
+    async sendButtons(
+      chatId: number,
+      text: string,
+      buttons: string[],
+      parseMode?: ParseMode,
+      userId?: number,
+      cancelIndex?: number,
+    ) {
       const kb = new InlineKeyboard();
       for (const [index, btn] of buttons.entries()) {
-        kb.text(btn, askUserCallbackData(index, btn, userId)).row();
+        kb.text(btn, askUserCallbackData(index, btn, userId, index === cancelIndex)).row();
       }
       const result = await bot.api.sendMessage({
         chat_id: chatId,
