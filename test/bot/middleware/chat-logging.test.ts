@@ -150,10 +150,24 @@ describe('chat logging of an ask_user answer', () => {
   const ASKER = 2002;
   const GROUP_CHAT = -100200;
 
+  test('a stale Cancel tap is not saved as a new user turn', async () => {
+    expect(await logTap('ai_btn:Отмена', { group: false, active: false })).toEqual([]);
+  });
+
+  test('the Cancel acknowledgement does not reintroduce its old question after the boundary', async () => {
+    const rows = await logTap('ai_btn:Отмена', { group: false, cancel: true });
+    expect(rows.at(-1)?.content).not.toContain('OLD PENDING QUESTION');
+  });
+
   /** Runs one tap through the middleware and returns what chat_history stored. */
   async function logTap(
     data: string,
-    { group, keyboard }: { group: boolean; keyboard?: TelegramInlineKeyboardMarkup },
+    {
+      group,
+      keyboard,
+      active = true,
+      cancel = false,
+    }: { group: boolean; keyboard?: TelegramInlineKeyboardMarkup; active?: boolean; cancel?: boolean },
   ): Promise<{ role: string; content: string; chat_id: number | null }[]> {
     const db = new DatabaseService(':memory:');
     const user = db.users.create({ telegram_id: ASKER, language: 'ru', timezone: 'UTC' });
@@ -163,6 +177,7 @@ describe('chat logging of an ask_user answer', () => {
       chatHistoryIds: new Map<number, number>(),
       reserveChatTurn: (chatId, rowId) => ({ chatId, rowId, release() {} }),
       isConnectWizardInput: () => false,
+      isAiQuestionActive: () => active,
     });
     const update: TelegramUpdate = {
       update_id: 1,
@@ -180,7 +195,13 @@ describe('chat logging of an ask_user answer', () => {
         },
       },
     };
-    await logging({ dbUser: user, update }, async () => {});
+    const context = { dbUser: user, update, editText: async (_text: string) => {} };
+    await logging(context, async () => {
+      if (cancel) {
+        db.chatHistory.recordCancellation(ASKER);
+        await context.editText('OLD PENDING QUESTION\n\n✅ Отмена');
+      }
+    });
     const stored = db.db
       .query<{ role: string; content: string; chat_id: number | null }, []>(
         'SELECT role, content, chat_id FROM chat_history ORDER BY id',

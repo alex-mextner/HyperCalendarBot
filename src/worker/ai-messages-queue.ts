@@ -29,8 +29,19 @@ export class SyntheticPipelineRunner {
 
   async run(user: User, jobData: AiMessageJobData): Promise<void> {
     try {
-      const agentCtx = this.deps.contextBuilder(user, user.telegram_id, jobData.message);
+      const chatId = jobData.chatId ?? user.telegram_id;
+      const agentCtx =
+        chatId === user.telegram_id
+          ? this.deps.contextBuilder(user, chatId, jobData.message)
+          : this.deps.contextBuilder(user, chatId, jobData.message, { isGroup: true, groupChatId: chatId });
       const currentAttempt = jobData.retryAttempt ?? 0;
+      const cancellationId = () =>
+        agentCtx.chatHistory.latestCancellation(user.telegram_id, chatId === user.telegram_id ? undefined : chatId)
+          ?.id ?? 0;
+      const originCancellationId = jobData.retryCancellationId ?? 0;
+      if (currentAttempt > 0 && cancellationId() !== originCancellationId) return;
+      agentCtx.retryCancellationId = currentAttempt > 0 ? originCancellationId : cancellationId();
+      const cancelled = () => agentCtx.userCancelSignal?.aborted || cancellationId() !== agentCtx.retryCancellationId;
       agentCtx.retryAttempt = currentAttempt;
       // The schedule/trigger itself and its own retries answer no user message; only
       // retries of a user's message (enqueued by the chat pipeline) do.
@@ -43,6 +54,7 @@ export class SyntheticPipelineRunner {
         const lang = toLang(user.language);
 
         agentCtx.retryEnqueue = async (msg: string) => {
+          if (cancelled()) return false;
           if (currentAttempt >= MAX_RETRY_ATTEMPTS) {
             const giveUp = agentGiveUpMessage(user.telegram_id, lang);
             if (giveUp) {
@@ -68,10 +80,14 @@ export class SyntheticPipelineRunner {
               message: msg,
               source: 'trigger',
               retryAttempt: currentAttempt + 1,
+              retryCancellationId: agentCtx.retryCancellationId,
+              chatId,
               ...(unprompted ? { unprompted } : {}),
             },
             delay,
           );
+          // A cancellation while Redis was storing this job invalidates its durable boundary.
+          if (cancelled()) return false;
           // The job is stored and will run: the cancellation pointer is written in the background, so a
           // slow or lost pointer write can neither hold back nor turn this into "not scheduled".
           void jobStore?.set(user.telegram_id, jobId).catch((err: unknown) => {
@@ -85,7 +101,7 @@ export class SyntheticPipelineRunner {
       }
 
       const intentResult = await this.deps.intentRun(agentCtx, jobData.message);
-      if (!intentResult.handled) {
+      if (!intentResult.handled && !cancelled()) {
         await this.deps.agentRun(agentCtx);
       }
     } catch (err: unknown) {

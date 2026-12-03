@@ -58,7 +58,7 @@ function toOpenAITool(t: ToolDefinition): OpenAI.ChatCompletionTool {
 const scopeProperty = Object.freeze({
   type: 'string',
   enum: Object.freeze(['personal', 'group']),
-  description: 'Default: "group" in groups, "personal" in DMs.',
+  description: 'Default: group in groups; personal in DMs.',
 });
 
 /** Secretary delegation target shared by every event-facing tool. */
@@ -70,7 +70,7 @@ const ownerIdProperty = Object.freeze({
 const toolDefinitions: ToolDefinition[] = [
   {
     name: 'get_events',
-    description: 'Get events for a date range. Returns a list of events with their details.',
+    description: 'List events and details in a date range.',
     input_schema: {
       type: 'object' as const,
       properties: {
@@ -85,10 +85,8 @@ const toolDefinitions: ToolDefinition[] = [
   {
     name: 'create_event',
     description:
-      'Create a new calendar event. Returns the created event. ' +
-      'A just-saved repeat returns "already exists": do not repeat. SAME_DAY_EVENT: to change it use update_event. ' +
-      'If the event time is in the past, the tool will reject with PAST_EVENT error — ' +
-      'you must ask the user to confirm via ask_user, then retry with force: true.',
+      'Create an event. "already exists": stop. SAME_DAY_EVENT: use update_event to edit. ' +
+      'PAST_EVENT: ask_user, then force:true only after confirmation.',
     input_schema: {
       type: 'object' as const,
       properties: {
@@ -100,7 +98,7 @@ const toolDefinitions: ToolDefinition[] = [
         location_abstract: {
           type: 'boolean',
           description:
-            'True for relative locations ("дома", "У Иры"), stored as plain text without geocoding. False for venues/street addresses. Default false.',
+            'True: relative place ("дома", "У Иры"), plain text without geocoding. False (default): venue/address.',
         },
         all_day: { type: 'boolean', description: 'Whether this is an all-day event.' },
         recurrence_rule: {
@@ -114,7 +112,7 @@ const toolDefinitions: ToolDefinition[] = [
         },
         force: {
           type: 'boolean',
-          description: 'Set to true to create event in the past after user confirmed. Do NOT set without asking first.',
+          description: 'Only after the user confirms this past event.',
         },
         allow_duplicate: {
           type: 'boolean',
@@ -129,11 +127,21 @@ const toolDefinitions: ToolDefinition[] = [
   {
     name: 'update_event',
     description:
-      'Update an existing calendar event. Omitted fields stay unchanged; explicit null clears nullable fields. Only pass intended changes.',
+      'Change only supplied fields; null clears nullable fields. One occurrence: event_id=series_id with original occurrence_start_at; ' +
+      'omitted end keeps its duration.',
     input_schema: {
       type: 'object' as const,
       properties: {
-        event_id: { type: 'number', description: 'ID of the event to update' },
+        event_id: { type: 'number', description: 'Event ID; series_id for an occurrence.' },
+        occurrence_start_at: {
+          type: 'string',
+          description: 'Original get_events instant (Z/offset); unchanged by moves/retries.',
+        },
+        recurrence_scope: {
+          type: 'string',
+          enum: ['series'],
+          description: 'Explicit entire-series edit only; omit for one occurrence.',
+        },
         title: { type: 'string', description: 'New title.' },
         start_at: { type: 'string', description: 'New start, ISO 8601 UTC.' },
         end_at: { type: ['string', 'null'], description: 'New end, ISO 8601 UTC. null removes it.' },
@@ -143,11 +151,11 @@ const toolDefinitions: ToolDefinition[] = [
         },
         location: {
           type: ['string', 'null'],
-          description: 'New place or address for the event. null removes it.',
+          description: 'New location; null removes it.',
         },
         location_abstract: {
           type: 'boolean',
-          description: 'True when the new location is relative (see create_event). Skips geocoding. Default false.',
+          description: 'Relative place (see create_event): no geocoding. Default false.',
         },
         recurrence_rule: { type: ['string', 'null'], description: 'New RRULE. null removes recurrence.' },
         scope: scopeProperty,
@@ -171,11 +179,17 @@ const toolDefinitions: ToolDefinition[] = [
   },
   {
     name: 'delete_event',
-    description: 'Delete an event by ID. For a participant it declines instead; the event stays for the others.',
+    description:
+      'Cancel one occurrence on its exact-date confirmation tap. Whole event/series: ask_user(event_ids). ' +
+      'Participants only decline.',
     input_schema: {
       type: 'object' as const,
       properties: {
-        event_id: { type: 'number', description: 'ID of the event to delete' },
+        event_id: { type: 'number', description: 'Event ID; series_id for an occurrence.' },
+        occurrence_start_at: {
+          type: 'string',
+          description: 'Original get_events instant (Z/offset); unchanged by moves/retries.',
+        },
         scope: scopeProperty,
         owner_id: ownerIdProperty,
       },
@@ -353,7 +367,7 @@ const toolDefinitions: ToolDefinition[] = [
   },
   {
     name: 'get_event',
-    description: 'Get details of a single event by its ID.',
+    description: 'Read one event by ID.',
     input_schema: {
       type: 'object' as const,
       properties: {
@@ -541,8 +555,7 @@ const toolDefinitions: ToolDefinition[] = [
   },
   {
     name: 'ask_user',
-    description:
-      'Send a question to the user with clickable button options. Use when you need a yes/no or choice answer. After calling, STOP and wait for the user to respond.',
+    description: 'Ask a yes/no or choice question with buttons; STOP until the user answers.',
     input_schema: {
       type: 'object' as const,
       properties: {
@@ -550,12 +563,12 @@ const toolDefinitions: ToolDefinition[] = [
         options: {
           type: 'array',
           items: { type: 'string' },
-          description: 'Short button labels (e.g., ["Да", "Нет"])',
+          description: 'Short button labels.',
         },
         event_ids: {
           type: 'array',
           items: { type: 'number' },
-          description: 'Events to delete: the bot lists them with dates, deletes the tapped ones, reports back.',
+          description: 'IDs to delete: bot lists dates, deletes only tapped selections, and reports.',
         },
       },
       required: ['question', 'options'],
