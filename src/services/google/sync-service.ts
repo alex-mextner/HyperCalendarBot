@@ -1,17 +1,23 @@
 // src/services/google/sync-service.ts
 import type { Database } from 'bun:sqlite';
+import { randomBytes, randomUUID } from 'node:crypto';
 import type { calendar_v3 } from 'googleapis';
 import { type Lang, t } from '../../config/constants.ts';
 import { GOOGLE_CALENDAR_WEBHOOK_PATH, publicUrl } from '../../config/public-url.ts';
 import type { EventRepository } from '../../database/repositories/event.repository.ts';
 import type { GoogleCalendarRepository } from '../../database/repositories/google-calendar.repository.ts';
-import type { GoogleSyncRepository } from '../../database/repositories/google-sync.repository.ts';
+import type {
+  GoogleSyncRepository,
+  OccurrencePushAttempt,
+  OccurrencePushIdentity,
+} from '../../database/repositories/google-sync.repository.ts';
 import type { ParticipantGoogleSyncRepository } from '../../database/repositories/participant-google-sync.repository.ts';
 import type { CalendarEvent, ParticipantGoogleSync } from '../../database/types.ts';
 import { storedInstantMs } from '../../utils/date.ts';
 import { syncLogger } from '../../utils/logger.ts';
 import type { EventChangeNotifier } from '../event/event-change-notifier.ts';
 import { expandRecurrence } from '../event/recurrence.ts';
+import type { ReminderMaterializer } from '../notification/materializer.ts';
 import { type GoogleCalendarApi, googleGoneStatus } from './calendar-api.ts';
 import { computeEventDiff, snapshotFromCalendarEvent, snapshotFromGoogleLocal } from './change-detection.ts';
 import {
@@ -22,6 +28,13 @@ import {
   localToGoogle,
 } from './event-mapper.ts';
 import {
+  matchesOccurrenceContent,
+  matchesOccurrenceFingerprint,
+  occurrenceContentSnapshot,
+  readOccurrenceFingerprint,
+  withOccurrenceFingerprint,
+} from './occurrence-content.ts';
+import {
   handleParticipantChange,
   handleParticipantDelete,
   type ParticipantHandlerDeps,
@@ -29,6 +42,12 @@ import {
 
 /** Side effect to run after the pull's transaction committed; null when nothing is to be sent. */
 type PendingNotification = (() => Promise<void>) | null;
+
+/** Whether an occurrence changed, kept local state, or had no owned live series. */
+type OccurrencePullOutcome = 'applied' | 'unchanged' | 'unmatched';
+
+/** A proven older remote version is stale data, not evidence of a successful bot write. */
+type OccurrencePullEvidence = 'owned_echo' | 'stale_remote' | 'unchanged_precondition' | 'other';
 
 /** How a Google copy of a bot event got linked: inserted now, or found by its marker (made by an earlier attempt). */
 type CopyOrigin = 'inserted' | 'adopted_by_marker';
@@ -175,6 +194,166 @@ function occurrenceOriginalStart(series: CalendarEvent, time: GoogleEvent['origi
   return onDay ? new Date(onDay.occurrence_start).toISOString() : null;
 }
 
+/** Overlay local content while retaining native recurrence identity and other applications' metadata. */
+function occurrenceUpdatePayload(event: CalendarEvent, instance: GoogleEvent): GoogleEvent {
+  const local = localToGoogle(event);
+  return {
+    ...instance,
+    ...local,
+    extendedProperties: {
+      ...instance.extendedProperties,
+      ...local.extendedProperties,
+      private: { ...instance.extendedProperties?.private, ...local.extendedProperties?.private },
+      shared: { ...instance.extendedProperties?.shared, ...local.extendedProperties?.shared },
+    },
+    status: event.is_cancelled ? 'cancelled' : 'confirmed',
+    recurringEventId: instance.recurringEventId,
+    originalStartTime: instance.originalStartTime,
+  };
+}
+
+/** A late response may only acknowledge the same occurrence and Google link it read. */
+function sameOccurrencePushTarget(current: CalendarEvent, sent: CalendarEvent): boolean {
+  return (
+    current.parent_event_id === sent.parent_event_id &&
+    current.original_start_at === sent.original_start_at &&
+    current.google_event_id === sent.google_event_id &&
+    current.google_calendar_id === sent.google_calendar_id &&
+    current.google_etag === sent.google_etag
+  );
+}
+
+/** Compare the actual Google payload, including cancellation; second-precision timestamps are not a generation. */
+function sameOccurrencePushContent(current: CalendarEvent, sent: CalendarEvent): boolean {
+  return (
+    current.is_cancelled === sent.is_cancelled &&
+    JSON.stringify(localToGoogle(current)) === JSON.stringify(localToGoogle(sent))
+  );
+}
+
+/** Every component of the durable attempt identity must agree with the owned occurrence being read. */
+function sameOccurrenceAttemptIdentity(
+  attempt: OccurrencePushIdentity,
+  existing: CalendarEvent,
+  series: CalendarEvent,
+  calendarId: string,
+  original: string,
+  event: GoogleEvent,
+): boolean {
+  return (
+    attempt.event_id === existing.id &&
+    attempt.user_id === series.user_id &&
+    attempt.parent_event_id === series.id &&
+    attempt.google_calendar_id === calendarId &&
+    attempt.google_event_id === event.id &&
+    attempt.google_series_id === series.google_event_id &&
+    attempt.original_start_at === original
+  );
+}
+
+/** Once a conditional generation has a known winner, another explicit version cannot be its echo. */
+function knownOccurrenceVersionSuperseded(attempt: OccurrencePushAttempt, event: GoogleEvent): boolean {
+  return (
+    attempt.known_etag !== null &&
+    attempt.known_precondition_etag === attempt.precondition_etag &&
+    Boolean(event.etag) &&
+    event.etag !== attempt.precondition_etag &&
+    event.etag !== attempt.known_etag
+  );
+}
+
+/** A known completed version proves its exact pre-write ETag is older, regardless of timestamp precision. */
+function isKnownPreconditionRead(attempt: OccurrencePushAttempt, event: GoogleEvent): boolean {
+  return (
+    attempt.known_etag !== null && event.etag === attempt.known_precondition_etag && event.etag !== attempt.known_etag
+  );
+}
+
+function storedRemoteUpdatedMs(value: string | null): number | null {
+  if (value === null) return null;
+  const ms = Date.parse(value);
+  if (!Number.isFinite(ms)) throw new Error('Stored occurrence remote timestamp is invalid');
+  return ms;
+}
+
+/** Only Google's actual modification timestamp advances this watermark; local receipt clocks never do. */
+function remoteUpdatedWatermark(previous: string | null, updated: string | null | undefined): string | null {
+  const before = storedRemoteUpdatedMs(previous);
+  const after = Date.parse(updated ?? '');
+  return Number.isFinite(after) && (before === null || after > before) ? new Date(after).toISOString() : previous;
+}
+
+function withRemoteWatermark(
+  attempt: OccurrencePushAttempt,
+  updated: string | null | undefined,
+): OccurrencePushAttempt {
+  const watermark = remoteUpdatedWatermark(attempt.remote_updated_at, updated);
+  return watermark === attempt.remote_updated_at ? attempt : { ...attempt, remote_updated_at: watermark };
+}
+
+/** Version evidence is independent of the latest attempt and survives conditional-generation replacement. */
+function retainedOccurrenceVersion(attempt: OccurrencePushAttempt | null, updated: string | null | undefined) {
+  return {
+    known_content_json: attempt?.known_content_json ?? null,
+    known_etag: attempt?.known_etag ?? null,
+    known_precondition_etag: attempt?.known_precondition_etag ?? null,
+    remote_updated_at: remoteUpdatedWatermark(attempt?.remote_updated_at ?? null, updated),
+  };
+}
+
+function isOlderRemoteRead(attempt: OccurrencePushAttempt, event: GoogleEvent): boolean {
+  const known = storedRemoteUpdatedMs(attempt.remote_updated_at);
+  const incoming = Date.parse(event.updated ?? '');
+  return known !== null && Number.isFinite(incoming) && incoming < known;
+}
+
+function clearCancellationEvidence(attempt: OccurrencePushAttempt): OccurrencePushAttempt {
+  return { ...attempt, cancelled_content_json: null, cancelled_precondition_etag: null };
+}
+
+function retireOccurrenceEvidence(attempt: OccurrencePushAttempt): OccurrencePushAttempt {
+  return {
+    ...clearCancellationEvidence(attempt),
+    retired: 1,
+    signing_key: randomBytes(32).toString('hex'),
+    known_content_json: null,
+    known_etag: null,
+    known_precondition_etag: null,
+  };
+}
+
+/** Keep one completed owned version independently of later attempted writes. */
+function knownOccurrenceEvidence(
+  attempt: OccurrencePushAttempt,
+  snapshot: string,
+  etag: string | undefined,
+  cancelled: boolean,
+): OccurrencePushAttempt {
+  if (!etag || etag === attempt.precondition_etag) return attempt;
+  return {
+    ...(cancelled ? attempt : clearCancellationEvidence(attempt)),
+    known_content_json: snapshot,
+    known_etag: etag,
+    known_precondition_etag: attempt.precondition_etag,
+  };
+}
+
+function matchesKnownOccurrence(attempt: OccurrencePushAttempt, event: GoogleEvent): boolean {
+  if (attempt.known_content_json === null) return false;
+  const matches = matchesOccurrenceContent(attempt.known_content_json, event);
+  return matches && (!event.etag || event.etag === attempt.known_etag);
+}
+
+function acknowledgedOccurrenceEvidence(
+  attempt: OccurrencePushAttempt,
+  cancelled: boolean,
+  etag: string | undefined,
+  updated: string | undefined,
+): OccurrencePushAttempt {
+  const acknowledged = withRemoteWatermark({ ...attempt, acknowledged: 1 }, updated);
+  return knownOccurrenceEvidence(acknowledged, attempt.content_json, etag, cancelled);
+}
+
 /** Why a reconcile must keep a row (counted), or null when the read proves its Google copy gone. */
 function reconcileKeepReason(event: CalendarEvent, readStartedAt: number): 'pending' | 'fresh' | null {
   if (event.sync_status === 'pending_push') return 'pending';
@@ -222,6 +401,7 @@ export class SyncService {
     private participantSyncRepo?: ParticipantGoogleSyncRepository,
     private changeNotifier?: EventChangeNotifier,
     private participantHandlerDeps?: ParticipantHandlerDeps,
+    private materializer?: ReminderMaterializer,
   ) {}
 
   /**
@@ -249,7 +429,7 @@ export class SyncService {
         for (const gEvent of result.events) {
           if (gEvent.status === 'cancelled') continue;
           if (gEvent.id) live.add(gEvent.id);
-          if (gEvent.extendedProperties?.private?.[BOT_EVENT_MARKER]) continue;
+          if (gEvent.recurringEventId || gEvent.extendedProperties?.private?.[BOT_EVENT_MARKER]) continue;
 
           const local = googleToLocal(gEvent as GoogleEvent, userId, calendarId);
           this.eventRepo.insertSyncedEvent({
@@ -271,6 +451,11 @@ export class SyncService {
         }
       });
       insertBatch();
+      for (const gEvent of result.events) {
+        if (!gEvent.recurringEventId) continue;
+        await this.pullOccurrence(api, userId, calendarId, gEvent);
+        if (gEvent.status !== 'cancelled') totalImported++;
+      }
 
       pageToken = result.nextPageToken ?? undefined;
       nextSyncToken = result.nextSyncToken;
@@ -330,13 +515,7 @@ export class SyncService {
         stats.items += result.events.length;
 
         for (const gEvent of result.events) {
-          if (gEvent.status === 'cancelled') {
-            await this.handleDeletedEvent(userId, calendarId, gEvent as GoogleEvent, primaryCalendar, stats);
-          } else if (gEvent.extendedProperties?.private?.[BOT_EVENT_MARKER]) {
-            stats.botCopiesSkipped++;
-          } else {
-            await this.handleUpdatedOrNewEvent(userId, calendarId, gEvent as GoogleEvent);
-          }
+          await this.applyPullEvent(api, userId, calendarId, gEvent, primaryCalendar, stats);
         }
 
         pageToken = result.nextPageToken ?? undefined;
@@ -362,6 +541,33 @@ export class SyncService {
     syncLogger.info(stats, 'Google pull applied');
   }
 
+  private async applyPullEvent(
+    api: GoogleCalendarApi,
+    userId: number,
+    calendarId: string,
+    gEvent: GoogleEvent,
+    primaryCalendar: boolean,
+    stats: PullStats,
+  ): Promise<void> {
+    if (gEvent.recurringEventId) {
+      const outcome = await this.pullOccurrence(api, userId, calendarId, gEvent);
+      if (gEvent.status === 'cancelled') {
+        if (outcome === 'applied') stats.occurrencesCancelled++;
+        else if (outcome === 'unmatched') stats.unmatchedTombstones++;
+      }
+      return;
+    }
+    if (gEvent.status === 'cancelled') {
+      await this.handleDeletedEvent(userId, calendarId, gEvent, primaryCalendar, stats);
+      return;
+    }
+    if (gEvent.extendedProperties?.private?.[BOT_EVENT_MARKER]) {
+      stats.botCopiesSkipped++;
+      return;
+    }
+    await this.handleUpdatedOrNewEvent(userId, calendarId, gEvent);
+  }
+
   /**
    * Pushes one event's change to Google. The scheduled `action` is a hint: a row that has a Google
    * id is updated, one that has none gets its copy created, because the row can have changed since
@@ -374,10 +580,14 @@ export class SyncService {
     eventId: number,
     action: 'create' | 'update' | 'delete',
   ): Promise<void> {
-    const event = this.eventRepo.findById(eventId, userId);
+    const event = this.eventRepo.findForSync(eventId, userId);
     if (!event || event.sync_status !== 'pending_push') return;
 
     const calendarId = event.google_calendar_id ?? 'primary';
+    if (event.parent_event_id !== null) {
+      await this.pushOccurrence(api, userId, event);
+      return;
+    }
 
     if (action === 'delete') {
       if (event.google_event_id) {
@@ -409,6 +619,182 @@ export class SyncService {
       const duplicates = copy.duplicates > 0 ? { duplicates: copy.duplicates } : {};
       this.logPush(userId, eventId, 'create', copy.id, JSON.stringify({ via: copy.origin, ...duplicates }));
     });
+  }
+
+  /** Every retry addresses the same native instance; an occurrence is never inserted as a standalone. */
+  private async pushOccurrence(api: GoogleCalendarApi, userId: number, event: CalendarEvent): Promise<void> {
+    if (event.parent_event_id === null || !event.original_start_at) throw new Error('Missing occurrence identity');
+    const parent = this.eventRepo.findById(event.parent_event_id, userId);
+    if (!parent?.recurrence_rule || !parent.google_event_id) {
+      throw new Error('The recurring series must be synced before its occurrence');
+    }
+    const calendarId = parent.google_calendar_id ?? 'primary';
+    const instance = event.google_event_id
+      ? await api.getEvent(calendarId, event.google_event_id)
+      : await api.getOccurrence(calendarId, parent.google_event_id, event.original_start_at, parent.all_day === 1);
+    const original = instance ? occurrenceOriginalStart(parent, instance.originalStartTime) : null;
+    if (
+      !instance?.id ||
+      instance.recurringEventId !== parent.google_event_id ||
+      original === null ||
+      Date.parse(original) !== Date.parse(event.original_start_at)
+    ) {
+      throw new Error('Google recurrence instance identity did not match; nothing was inserted');
+    }
+    const previous = this.ownedOccurrenceAttempt(event, parent, calendarId, original, instance);
+    if (this.adoptUnversionedCancellation(userId, event, calendarId, instance, previous)) return;
+    const etag = instance.etag;
+    if (!etag) throw new Error('Google occurrence version is missing; change remains pending');
+    const payload = occurrenceUpdatePayload(event, instance);
+    const identity: OccurrencePushIdentity = {
+      event_id: event.id,
+      user_id: userId,
+      parent_event_id: parent.id,
+      google_calendar_id: this.occurrenceCalendarKey(userId, calendarId),
+      google_event_id: instance.id,
+      google_series_id: parent.google_event_id,
+      original_start_at: original,
+    };
+    const attempt = this.prepareOccurrenceAttempt(
+      identity,
+      event.is_cancelled === 1,
+      instance,
+      payload,
+      etag,
+      previous,
+    );
+    this.syncRepo.recordOccurrencePushAttempt(attempt);
+    const updated = await api.updateEvent(calendarId, instance.id, withOccurrenceFingerprint(payload, attempt), etag);
+    this.acknowledgeOccurrencePush(
+      userId,
+      event,
+      calendarId,
+      instance.id,
+      updated.etag ?? undefined,
+      updated.updated ?? undefined,
+      attempt.attempt_id,
+    );
+  }
+
+  private prepareOccurrenceAttempt(
+    identity: OccurrencePushIdentity,
+    cancelled: boolean,
+    instance: GoogleEvent,
+    payload: GoogleEvent,
+    etag: string,
+    previous: OccurrencePushAttempt | null,
+  ): OccurrencePushAttempt {
+    const observed = previous ? this.observeOccurrenceAttempt(previous, instance).attempt : null;
+    // Unknown writes may share a key only while they compete against the same If-Match version.
+    const continued = observed?.retired === 0 && observed.precondition_etag === etag ? observed : null;
+    const snapshot = occurrenceContentSnapshot(payload);
+    return {
+      ...identity,
+      attempt_id: randomUUID(),
+      content_json: snapshot,
+      generation_content_json: continued?.generation_content_json ?? snapshot,
+      signing_key: continued?.signing_key ?? randomBytes(32).toString('hex'),
+      precondition_etag: etag,
+      precondition_content_json: occurrenceContentSnapshot(instance),
+      acknowledged: 0,
+      retired: 0,
+      cancelled_content_json: cancelled ? snapshot : (continued?.cancelled_content_json ?? null),
+      cancelled_precondition_etag: cancelled ? etag : (continued?.cancelled_precondition_etag ?? null),
+      ...retainedOccurrenceVersion(observed, instance.updated),
+    };
+  }
+
+  /** A sparse read can satisfy a cancellation, but never fabricate a native-write success or replay an unresolved write. */
+  private adoptUnversionedCancellation(
+    userId: number,
+    sent: CalendarEvent,
+    calendarId: string,
+    instance: GoogleEvent,
+    previous: OccurrencePushAttempt | null,
+  ): boolean {
+    if (instance.etag) return false;
+    const unresolved =
+      previous?.retired === 0 &&
+      previous.acknowledged === 0 &&
+      matchesOccurrenceContent(previous.precondition_content_json, instance);
+    if (!sent.is_cancelled || instance.status !== 'cancelled' || unresolved)
+      throw new Error('Google occurrence version is missing; change remains pending');
+    this.db
+      .transaction(() => {
+        const current = this.eventRepo.findForSync(sent.id, userId);
+        if (!current || !sameOccurrencePushTarget(current, sent) || !sameOccurrencePushContent(current, sent)) return;
+        this.eventRepo.updateSyncFields(sent.id, {
+          google_event_id: instance.id ?? undefined,
+          google_calendar_id: calendarId,
+          sync_status: 'synced',
+          last_synced_at: new Date().toISOString(),
+        });
+        this.syncRepo.logSync({
+          user_id: userId,
+          event_id: sent.id,
+          google_event_id: instance.id ?? undefined,
+          direction: 'pull',
+          action: 'delete',
+          details: JSON.stringify({ reason: 'observed_occurrence_cancellation' }),
+        });
+      })
+      .immediate();
+    return true;
+  }
+
+  /** The primary alias is meaningful only within the authenticated owner's calendar list. */
+  private occurrenceCalendarKey(userId: number, calendarId: string): string {
+    if (calendarId !== 'primary') return calendarId;
+    return (
+      this.calendarRepo
+        .getCalendars(userId)
+        .find((calendar) => calendar.is_primary === 1 && calendar.google_calendar_id !== 'primary')
+        ?.google_calendar_id ?? 'primary'
+    );
+  }
+
+  private acknowledgeOccurrencePush(
+    userId: number,
+    sent: CalendarEvent,
+    calendarId: string,
+    googleEventId: string,
+    etag: string | undefined,
+    updated: string | undefined,
+    attemptId: string,
+  ): void {
+    this.db
+      .transaction(() => {
+        const current = this.eventRepo.findForSync(sent.id, userId);
+        const attempt = this.syncRepo.getOccurrencePushAttempt(sent.id, userId);
+        if (attempt?.attempt_id === attemptId && attempt.retired === 0) {
+          this.syncRepo.updateOccurrencePushEvidence(
+            acknowledgedOccurrenceEvidence(attempt, sent.is_cancelled === 1, etag, updated),
+          );
+        }
+        if (
+          attempt?.attempt_id === attemptId &&
+          attempt.retired === 0 &&
+          current &&
+          sameOccurrencePushTarget(current, sent)
+        ) {
+          this.eventRepo.updateSyncFields(sent.id, {
+            google_event_id: googleEventId,
+            google_calendar_id: calendarId,
+            google_etag: etag,
+            // Keep the next queued push and pull protection when the user edited during the request.
+            sync_status: sameOccurrencePushContent(current, sent) ? 'synced' : 'pending_push',
+            last_synced_at: new Date().toISOString(),
+          });
+        }
+        this.logPush(
+          userId,
+          sent.id,
+          sent.is_cancelled ? 'delete' : 'update',
+          googleEventId,
+          JSON.stringify({ original_start_at: sent.original_start_at, parent_event_id: sent.parent_event_id }),
+        );
+      })
+      .immediate();
   }
 
   private logPush(
@@ -711,6 +1097,7 @@ export class SyncService {
       const result = await api.listEvents(calendarId, { pageToken });
       for (const gEvent of result.events) {
         if (gEvent.id && gEvent.status !== 'cancelled') live.add(gEvent.id);
+        if (gEvent.recurringEventId) await this.pullOccurrence(api, userId, calendarId, gEvent);
       }
       pageToken = result.nextPageToken ?? undefined;
     } while (pageToken);
@@ -768,6 +1155,272 @@ export class SyncService {
     }
     syncLogger.info({ ...result, source }, 'Google reconcile applied');
     return result;
+  }
+
+  /** Manual moves and tombstones share the original instance key, even when imported as a standalone before. */
+  private async pullOccurrence(
+    api: GoogleCalendarApi,
+    userId: number,
+    calendarId: string,
+    gEvent: GoogleEvent,
+  ): Promise<OccurrencePullOutcome> {
+    if (!gEvent.id || !gEvent.recurringEventId) throw new Error('Google exception has no identity');
+    const primaryCalendar = this.calendarRepo.getCalendarByGoogleId(userId, calendarId)?.is_primary === 1;
+    const series = await this.resolveOccurrenceSeries(
+      api,
+      userId,
+      calendarId,
+      gEvent.recurringEventId,
+      primaryCalendar,
+    );
+    if (!series) return 'unmatched';
+    if (!series.recurrence_rule) throw new Error('Google exception parent is not a recurring series');
+    const original = occurrenceOriginalStart(series, gEvent.originalStartTime);
+    if (!original) throw new Error('Google exception has no valid original start');
+    return this.db.transaction(() =>
+      this.applyPulledOccurrence(userId, calendarId, gEvent, series, original, primaryCalendar),
+    )();
+  }
+
+  /** An exception may precede its master in a paginated list; only a live owned series can be imported. */
+  private async resolveOccurrenceSeries(
+    api: GoogleCalendarApi,
+    userId: number,
+    calendarId: string,
+    googleSeriesId: string,
+    primaryCalendar: boolean,
+  ): Promise<CalendarEvent | null> {
+    const existing = this.eventRepo.findByGoogleEventId(userId, calendarId, googleSeriesId, { primaryCalendar });
+    if (existing) return existing;
+    let master: GoogleEvent;
+    try {
+      master = await api.getEvent(calendarId, googleSeriesId);
+    } catch (err) {
+      if (googleGoneStatus(err) !== null) return null;
+      throw err;
+    }
+    // A removed master and another user's bot copy are not this calendar's live owned series.
+    if (master.status === 'cancelled' || master.extendedProperties?.private?.[BOT_EVENT_MARKER]) return null;
+    if (!master.recurrence || master.recurringEventId)
+      throw new Error('Cannot resolve the Google exception series safely');
+    await this.handleUpdatedOrNewEvent(userId, calendarId, master);
+    const imported = this.eventRepo.findByGoogleEventId(userId, calendarId, googleSeriesId, { primaryCalendar });
+    if (!imported) throw new Error('Google exception parent is not a recurring series');
+    return imported;
+  }
+
+  private findPulledOccurrence(
+    userId: number,
+    calendarId: string,
+    googleEventId: string,
+    seriesId: number,
+    original: string,
+    primaryCalendar: boolean,
+  ): CalendarEvent | null {
+    const linked = this.eventRepo.findByGoogleEventId(userId, calendarId, googleEventId, { primaryCalendar });
+    const known = this.eventRepo
+      .getExceptions(seriesId)
+      .find(
+        (event) => event.original_start_at !== null && Date.parse(event.original_start_at) === Date.parse(original),
+      );
+    if (linked && known && linked.id !== known.id) throw new Error('Conflicting local recurrence exception identities');
+    return linked ?? known ?? null;
+  }
+
+  private createPulledOccurrence(
+    userId: number,
+    series: CalendarEvent,
+    original: string,
+    local: LocalEventFromGoogle | null,
+  ): CalendarEvent {
+    return this.eventRepo.createException(series.id, {
+      user_id: userId,
+      title: local?.title ?? series.title,
+      start_at: local?.start_at ?? original,
+      end_at: local?.end_at ?? undefined,
+      all_day: local?.all_day ?? series.all_day === 1,
+      timezone: local?.timezone ?? series.timezone,
+      original_start_at: original,
+      is_cancelled: local === null,
+    });
+  }
+
+  /** A last attempt is evidence only for the exact owned native occurrence. */
+  private ownedOccurrenceAttempt(
+    existing: CalendarEvent | null,
+    series: CalendarEvent,
+    calendarId: string,
+    original: string,
+    gEvent: GoogleEvent,
+  ): OccurrencePushAttempt | null {
+    if (!existing || existing.parent_event_id !== series.id || existing.user_id !== series.user_id) return null;
+    if (Date.parse(existing.original_start_at ?? '') !== Date.parse(original)) return null;
+    if (existing.google_event_id && existing.google_event_id !== gEvent.id) return null;
+    const calendarKey = this.occurrenceCalendarKey(existing.user_id, calendarId);
+    if (
+      existing.google_calendar_id &&
+      this.occurrenceCalendarKey(existing.user_id, existing.google_calendar_id) !== calendarKey
+    )
+      return null;
+    const attempt = this.syncRepo.getOccurrencePushAttempt(existing.id, existing.user_id);
+    if (!attempt) return null;
+    const attemptedIdentity = {
+      ...attempt,
+      google_calendar_id: this.occurrenceCalendarKey(existing.user_id, attempt.google_calendar_id),
+    };
+    return sameOccurrenceAttemptIdentity(attemptedIdentity, existing, series, calendarKey, original, gEvent)
+      ? attempt
+      : null;
+  }
+
+  private ownsOccurrenceFingerprint(attempt: OccurrencePushAttempt, event: GoogleEvent): boolean {
+    const marker = readOccurrenceFingerprint(event);
+    return marker !== null && matchesOccurrenceFingerprint(event, marker, attempt);
+  }
+
+  private attemptedOccurrenceContent(attempt: OccurrencePushAttempt, event: GoogleEvent): string | null {
+    if (
+      event.status === 'cancelled' &&
+      attempt.cancelled_content_json !== null &&
+      attempt.cancelled_precondition_etag === attempt.precondition_etag &&
+      matchesOccurrenceContent(attempt.cancelled_content_json, event)
+    )
+      return attempt.cancelled_content_json;
+    return this.ownsOccurrenceFingerprint(attempt, event) ? occurrenceContentSnapshot(event) : null;
+  }
+
+  private observeOccurrenceAttempt(
+    attempt: OccurrencePushAttempt,
+    event: GoogleEvent,
+  ): { attempt: OccurrencePushAttempt; evidence: OccurrencePullEvidence } {
+    // Validate durable JSON even when a marker matches; malformed evidence cannot authorize a pull.
+    matchesOccurrenceContent(attempt.content_json, event);
+    matchesOccurrenceContent(attempt.generation_content_json, event);
+    const known = matchesKnownOccurrence(attempt, event);
+    if (isKnownPreconditionRead(attempt, event) || isOlderRemoteRead(attempt, event))
+      return { attempt, evidence: 'stale_remote' };
+    const current = withRemoteWatermark(attempt, event.updated);
+    if (current.retired) return { attempt: current, evidence: 'other' };
+    if (knownOccurrenceVersionSuperseded(current, event))
+      return { attempt: retireOccurrenceEvidence(current), evidence: 'other' };
+    if (known) return { attempt: current, evidence: 'owned_echo' };
+    if (event.etag === current.precondition_etag) return { attempt: current, evidence: 'unchanged_precondition' };
+    const snapshot = this.attemptedOccurrenceContent(current, event);
+    if (snapshot !== null) {
+      return {
+        attempt: knownOccurrenceEvidence(current, snapshot, event.etag ?? undefined, event.status === 'cancelled'),
+        evidence: 'owned_echo',
+      };
+    }
+    if (event.etag && event.etag !== attempt.precondition_etag)
+      return { attempt: retireOccurrenceEvidence(current), evidence: 'other' };
+    // The same pre-write version (or absent ETag) cannot prove a timed-out conditional update is finished.
+    return { attempt: current, evidence: 'other' };
+  }
+
+  private occurrencePullEvidence(
+    existing: CalendarEvent | null,
+    series: CalendarEvent,
+    calendarId: string,
+    original: string,
+    event: GoogleEvent,
+  ): OccurrencePullEvidence {
+    const attempt = this.ownedOccurrenceAttempt(existing, series, calendarId, original, event);
+    if (!attempt || !existing) return 'other';
+    const observed = this.observeOccurrenceAttempt(attempt, event);
+    if (observed.attempt !== attempt) this.syncRepo.updateOccurrencePushEvidence(observed.attempt);
+    // The unchanged precondition predates a different local intent since this generation began, including retries.
+    if (
+      observed.evidence === 'unchanged_precondition' &&
+      matchesOccurrenceContent(attempt.generation_content_json, occurrenceUpdatePayload(existing, event))
+    )
+      return 'other';
+    return observed.evidence;
+  }
+
+  /** A pending edit supersedes its prior content and the unchanged version its conditional write already targeted. */
+  private keepPendingOccurrence(
+    existing: CalendarEvent | null,
+    gEvent: GoogleEvent,
+    evidence: OccurrencePullEvidence,
+    calendarId: string,
+  ): boolean {
+    if (existing?.sync_status !== 'pending_push') return false;
+    if (evidence === 'owned_echo' || evidence === 'unchanged_precondition') return true;
+    const sameCalendar =
+      this.occurrenceCalendarKey(existing.user_id, existing.google_calendar_id ?? 'primary') ===
+      this.occurrenceCalendarKey(existing.user_id, calendarId);
+    if (sameCalendar && gEvent.etag && existing.google_event_id === gEvent.id && existing.google_etag === gEvent.etag)
+      return true;
+    return this.resolveConflict(existing, gEvent.updated ?? '') === 'keep_local';
+  }
+
+  /** Runs inside pullOccurrence's transaction, including the reminder and receipt changes. */
+  private applyPulledOccurrence(
+    userId: number,
+    calendarId: string,
+    gEvent: GoogleEvent,
+    series: CalendarEvent,
+    original: string,
+    primaryCalendar: boolean,
+  ): OccurrencePullOutcome {
+    const existing = this.findPulledOccurrence(userId, calendarId, gEvent.id!, series.id, original, primaryCalendar);
+    const evidence = this.occurrencePullEvidence(existing, series, calendarId, original, gEvent);
+    if (evidence === 'stale_remote') return 'unchanged';
+    if (this.keepPendingOccurrence(existing, gEvent, evidence, calendarId)) return 'unchanged';
+    const cancelled = gEvent.status === 'cancelled';
+    const local = cancelled ? null : googleToLocal(gEvent, userId, calendarId);
+    const exception = existing ?? this.createPulledOccurrence(userId, series, original, local);
+    this.eventRepo.setExceptionIdentity(exception.id, series.id, original, cancelled);
+    if (local)
+      this.eventRepo.update(exception.id, userId, {
+        title: local.title,
+        description: local.description,
+        start_at: local.start_at,
+        end_at: local.end_at,
+        all_day: local.all_day,
+        timezone: local.timezone,
+        location: local.location,
+      });
+    this.eventRepo.updateSyncFields(exception.id, {
+      google_event_id: gEvent.id!,
+      google_calendar_id: calendarId,
+      google_etag: gEvent.etag ?? undefined,
+      sync_status: 'synced',
+      last_synced_at: new Date().toISOString(),
+    });
+    this.materializePulledOccurrence(exception, local, userId);
+    this.syncRepo.logSync({
+      user_id: userId,
+      event_id: exception.id,
+      google_event_id: gEvent.id!,
+      direction: 'pull',
+      action: cancelled ? 'delete' : existing ? 'update' : 'create',
+      details: JSON.stringify({ reason: 'recurrence_exception', original_start_at: original }),
+    });
+    return cancelled && existing?.is_cancelled ? 'unchanged' : 'applied';
+  }
+
+  private materializePulledOccurrence(
+    exception: CalendarEvent,
+    local: LocalEventFromGoogle | null,
+    userId: number,
+  ): void {
+    if (!this.materializer) return;
+    if (!local) {
+      this.materializer.deleteForEvent(exception.id);
+      return;
+    }
+    this.materializer.materialize(
+      {
+        id: exception.id,
+        start_at: local.start_at,
+        all_day: local.all_day ? 1 : 0,
+        user_timezone: local.timezone,
+        reminder_overrides: exception.reminder_overrides,
+      },
+      userId,
+    );
   }
 
   private async handleUpdatedOrNewEvent(userId: number, calendarId: string, gEvent: GoogleEvent): Promise<void> {

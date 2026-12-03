@@ -200,6 +200,26 @@ describe('contacts handlers: update_contact and get_user_info branches', () => {
       });
     });
 
+    test('a profile lookup completed after cancellation cannot refresh the saved contact', async () => {
+      const row = contacts.upsert(OWNER, 'Original synthetic name', 'originalhandle', 777);
+      const before = contacts.findById(OWNER, row.id);
+      const started = Promise.withResolvers<void>();
+      const late = Promise.withResolvers<Awaited<ReturnType<NonNullable<AgentContext['lookupTelegramUser']>>>>();
+      const cancellation = new AbortController();
+      ctx.requestSignal = cancellation.signal;
+      ctx.lookupTelegramUser = () => {
+        started.resolve();
+        return late.promise;
+      };
+      const pending = handleGetUserInfo(ctx, { telegram_id: 777 });
+      await started.promise;
+      cancellation.abort(new DOMException('Cancelled by user', 'AbortError'));
+      late.resolve({ id: 777, username: 'latehandle', firstName: 'Late synthetic name' });
+      const result = await pending;
+      expect(contacts.findById(OWNER, row.id)).toEqual(before);
+      expect(result).toMatchObject({ success: false, mutationState: 'not_applied' });
+    });
+
     test('a live profile wins and refreshes the saved contact', async () => {
       const row = contacts.upsert(OWNER, 'Alex', 'oldhandle', 777);
       ctx.lookupTelegramUser = async (id) => ({ id, username: 'newhandle', firstName: 'Alexander' });

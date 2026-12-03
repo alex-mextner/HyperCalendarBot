@@ -64,6 +64,8 @@ export interface ChatTurn {
   reservation?: ChatTurnReservation;
   /** Aborts the wait: used at shutdown, when every queued run should fail fast rather than queue. */
   abort?: AbortSignal;
+  /** User cancellation releases this run's place even while an external operation is still settling. */
+  releaseOnAbort?: AbortSignal;
   /** Called when this run has to wait; the function it returns is called when the wait ends (typing, say). */
   whileWaiting?: () => () => void;
 }
@@ -202,6 +204,9 @@ export class ChatRunGate {
         : undefined;
     if (own) this.claimedReservations.add(own);
     const ownRowId = own?.rowId;
+    const releaseCancelled = () => this.release(chatId, entry);
+    if (turn.releaseOnAbort?.aborted) releaseCancelled();
+    else turn.releaseOnAbort?.addEventListener('abort', releaseCancelled, { once: true });
     const hasAhead = line.indexOf(entry) > 0;
     const enqueuedAt = this.now();
 
@@ -227,7 +232,10 @@ export class ChatRunGate {
       } catch (err) {
         running = Promise.reject(err);
       }
-      return running.finally(() => this.release(chatId, entry));
+      return running.finally(() => {
+        turn.releaseOnAbort?.removeEventListener('abort', releaseCancelled);
+        this.release(chatId, entry);
+      });
     };
 
     // With nothing ahead the task starts on the caller's stack, as an ungated run always did.

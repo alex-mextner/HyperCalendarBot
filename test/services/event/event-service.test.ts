@@ -178,7 +178,7 @@ describe('EventService', () => {
       const exception = service.editOccurrence(template.id, '2026-03-08T10:00:00Z', USER_ID);
       expect(exception).not.toBeNull();
       expect(exception!.parent_event_id).toBe(template.id);
-      expect(exception!.original_start_at).toBe('2026-03-08T10:00:00Z');
+      expect(exception!.original_start_at).toBe('2026-03-08T10:00:00.000Z');
       expect(exception!.title).toBe('Weekly Standup');
     });
 

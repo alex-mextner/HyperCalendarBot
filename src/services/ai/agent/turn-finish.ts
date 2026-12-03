@@ -296,6 +296,12 @@ export async function finishTurn(
   deps: FinishDeps,
 ): Promise<AgentRunResult> {
   const { ctx, writer, ledger } = env;
+  if (ctx.userCancelSignal?.aborted) {
+    state.termination = 'cancelled';
+    writer.resetForGuard();
+    recordTurnEnd(env, state, deps);
+    return discardTurn(env, state, ledger);
+  }
   const { writeOutcomes } = ledger;
   if (state.responseUnverified && !failure.failed && state.termination !== 'waiting') state.termination = 'unverified';
 
