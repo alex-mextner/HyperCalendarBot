@@ -1,5 +1,5 @@
 import { Database } from 'bun:sqlite';
-import { beforeEach, describe, expect, mock, test } from 'bun:test';
+import { beforeEach, describe, expect, mock, spyOn, test } from 'bun:test';
 import type OpenAI from 'openai';
 import { migrations } from '../../../src/database/migrations.ts';
 import { ChatHistoryRepository } from '../../../src/database/repositories/chat-history.repository.ts';
@@ -8,7 +8,6 @@ import { EventReminderRepository } from '../../../src/database/repositories/even
 import { HolidayRepository } from '../../../src/database/repositories/holiday.repository.ts';
 import { UserRepository } from '../../../src/database/repositories/user.repository.ts';
 import { runMigrations } from '../../../src/database/schema.ts';
-import type { ChatHistoryMessage } from '../../../src/database/types.ts';
 import { CalendarBotAgent, toolCallKey } from '../../../src/services/ai/agent.ts';
 import { assembleSystemPrompt } from '../../../src/services/ai/system-prompt.ts';
 import type { AgentConfig, AgentContext, TelegramSender } from '../../../src/services/ai/types.ts';
@@ -465,19 +464,12 @@ describe('CalendarBotAgent', () => {
   });
 
   test('buildMessages fetches 50 entries for group chats', async () => {
-    const calls: { chatId: number; limit: number }[] = [];
-    const mockChatHistory = {
-      ...ctx.chatHistory,
-      getRecentByChat: (chatId: number, limit: number) => {
-        calls.push({ chatId, limit });
-        return [];
-      },
-    } as unknown as ChatHistoryRepository;
-    const groupCtx: AgentContext = { ...ctx, isGroup: true, groupChatId: 456, chatHistory: mockChatHistory };
+    const getRecentByChat = spyOn(ctx.chatHistory, 'getRecentByChat');
+    const groupCtx: AgentContext = { ...ctx, chatId: 456, isGroup: true, groupChatId: 456 };
 
     const agent = new CalendarBotAgent(config, sender);
     await agent.buildMessages(groupCtx, []);
-    expect(calls[0]).toMatchObject({ chatId: 456, limit: 50 });
+    expect(getRecentByChat).toHaveBeenCalledWith(456, 50, undefined);
   });
 
   test('user message is saved before bot response in history', () => {
@@ -508,31 +500,11 @@ describe('CalendarBotAgent', () => {
   });
 
   describe('sanitizeMessages', () => {
-    function makeGroupCtx(chatHistory: Partial<ChatHistoryRepository>): AgentContext {
-      return {
-        ...ctx,
-        isGroup: true,
-        groupChatId: 456,
-        chatHistory: chatHistory as ChatHistoryRepository,
-      };
-    }
-
-    function fakeMsg(
-      id: number,
-      userId: number,
-      role: 'user' | 'assistant' | 'tool',
-      content: string,
-    ): ChatHistoryMessage {
-      return { id, user_id: userId, role, content, chat_id: 456, created_at: '2026-01-01 10:00:00' };
-    }
-
     test('passes consecutive user messages through unchanged (OpenAI-permissive)', async () => {
-      const history: ChatHistoryMessage[] = [
-        fakeMsg(1, USER_ID, 'user', 'Hello'),
-        fakeMsg(2, USER_ID, 'user', 'Anyone there?'),
-        fakeMsg(3, USER_ID, 'user', 'Буду завтра'),
-      ];
-      const groupCtx = makeGroupCtx({ getRecentByChat: () => history });
+      for (const content of ['Hello', 'Anyone there?', 'Буду завтра']) {
+        ctx.chatHistory.save(USER_ID, 'user', content, 456);
+      }
+      const groupCtx: AgentContext = { ...ctx, chatId: 456, isGroup: true, groupChatId: 456 };
       const agent = new CalendarBotAgent(config, sender);
       const { messages } = await agent.buildMessages(groupCtx, []);
       // OpenAI allows consecutive user turns — no synthetic assistant placeholder.
@@ -616,23 +588,9 @@ describe('CalendarBotAgent', () => {
   });
 
   describe('group sender info', () => {
-    function fakeMsg(
-      id: number,
-      userId: number,
-      role: 'user' | 'assistant' | 'tool',
-      content: string,
-    ): ChatHistoryMessage {
-      return { id, user_id: userId, role, content, chat_id: 456, created_at: '2026-01-01 10:00:00' };
-    }
-
     test('injects sender name and id for group user messages', async () => {
-      const history: ChatHistoryMessage[] = [fakeMsg(1, USER_ID, 'user', 'Test message')];
-      const groupCtx: AgentContext = {
-        ...ctx,
-        isGroup: true,
-        groupChatId: 456,
-        chatHistory: { getRecentByChat: () => history } as Partial<ChatHistoryRepository> as ChatHistoryRepository,
-      };
+      ctx.chatHistory.save(USER_ID, 'user', 'Test message', 456);
+      const groupCtx: AgentContext = { ...ctx, chatId: 456, isGroup: true, groupChatId: 456 };
       const agent = new CalendarBotAgent(config, sender);
       const { messages } = await agent.buildMessages(groupCtx, []);
       const content = messages[0]!.content as string;

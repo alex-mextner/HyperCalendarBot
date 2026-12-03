@@ -69,3 +69,13 @@ export function finishRecipientApproval(token: string, retry: boolean): void {
   if (retry && item.expiresAt > Date.now()) item.confirmed = false;
   else approvals.delete(token);
 }
+
+/** User cancellation revokes pending and confirmed-but-unconsumed approvals. */
+export function cancelRecipientApprovals(actorId: number): void {
+  for (const [token, item] of approvals) if (item.actorId === actorId) approvals.delete(token);
+}
+
+export function isRecipientApprovalActive(token: string): boolean {
+  const item = approvals.get(token);
+  return item !== undefined && item.expiresAt > Date.now();
+}
