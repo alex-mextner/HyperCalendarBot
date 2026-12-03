@@ -8,7 +8,7 @@ Read `CLAUDE.md` and the deployment runbook before changing runtime behavior.
 - Fix incidents systematically: reproduce with anonymized regression tests, fix the production path, run tests, obtain independent review, fix findings, rerun checks, commit atomically, merge through normal `gh ship`, then verify the exact deployed revision.
 - Calendar data repair is not proof that the bot is fixed. Check authoritative tool results, database changes, synchronization and actual delivery separately. Never report a created invitation as delivered or a declined attendance as event deletion.
 - Never rerun completed writes merely to repair an explanation. Preserve durable execution evidence across provider changes and retries. Unknown completion is not failure and must not trigger blind replay.
-- Validate the exact pull-request head with `bun test` (on the server — § Heavy work runs on the server), typecheck and `bun run lint`. Preserve disclosed skips. Use normal local CI fallback when hosted CI is unavailable; do not bypass real failures or manufacture successful checks.
+- Validate the exact pull-request head with `bun test` (on hosted CI or RunPod — § Heavy work runs on CI or RunPod), typecheck and `bun run lint`. Preserve disclosed skips. Use normal local CI fallback when hosted CI is unavailable; do not bypass real failures or manufacture successful checks.
 - Install dependencies with the system Bun, which matches the CI pin: `bun install --frozen-lockfile`. Its postinstall (`scripts/install-git-hooks.sh`) installs lefthook only into this repository's own hooks directory, never into a global `core.hooksPath`, and lefthook's own dependency postinstall is not trusted. `trustedDependencies` replaces Bun's default allowlist, so a new dependency that needs its install script must be added there. Do not use `bun x bun@<version>`: Bun before 1.3.14 ignores the shared global store and copies about 0.5 GB into every worktree.
 - Never symlink `node_modules` to another checkout (Bun writes through the link; it corrupted the main checkout on 2026-09-09) and never clear the Bun cache (`bun pm cache rm`, `~/.bun/install/cache`).
 - Verify version/review requirements and the selected worktree before `gh ship`. Distinguish implemented, reviewed, merged, deployed and live-tested in reports.
@@ -24,35 +24,51 @@ Every analysis of a reported problem (a wrong or silent bot answer, an error, a 
 
 Match the deployed revision (`docker ps` image tag) to the code you read. Raw logs stay out of the repository, issues, pull requests and commit messages; quote short anonymized excerpts only (no names, titles, ids or chat text). The tool result is the truth, not the model's explanation of it: a model text that blames "the system" must be checked against the actual result before it becomes a finding.
 
-## Heavy work runs on the server
+## Heavy work runs on CI or RunPod
 
-This workstation is shared by many agent sessions, the review queue and the owner's own
-desktop; a full suite here starves all of them (it froze the machine twice on 2026-10-10).
-**Rule: locally, a single test file at most; the full suite, coverage, whole-repo typecheck,
-benchmarks and docker go to the owner's server** (`ultra@65.21.40.51`, x86_64, 16 cores) via
-`server-run`. Never use the production host (`bananapi-m4`) for heavy work.
+This workstation is shared by agent sessions, the review queue and the owner's desktop.
+**Rule: full suites, coverage, whole-repository typecheck, benchmarks and adversarial
+filesystem/CLI checks run on hosted CI or an owned `runpod-run` pod.** Keep them off the
+workstation, the shared QA/review server (`65.21.40.51`) and production (`bananapi-m4`).
+Local checks are limited to one bounded non-adversarial test file or changed-file lint.
 
-Heavy here: `bun test` (~1700 tests), `bun test --coverage`, whole-repo `tsc`, the
-intent/benchmark runs. The release image is a linux/arm64 `container build` on Apple Silicon
-(see the deploy runbook) and stays where it is; everything else that keeps several cores busy
-for more than a minute goes to the server.
+Release images keep their normal linux/arm64 GitHub-hosted build or the approved Apple
+Silicon fallback described in the deployment runbook; this does not authorize ad hoc
+heavy work on a shared host.
+
+Run from the exact candidate checkout, retain its source tree and command with the
+result, and keep the committed coverage settings. The installed `runpod-run` syncs
+tracked and non-ignored untracked files, runs the command as the pod's `runner` user,
+streams output and returns the remote exit code. This reproduces the current Bun 1.4.2
+CI setup without installing the optional Python dependency tree:
 
 ```bash
-# `server-run` rsyncs this git checkout (tracked + untracked-not-ignored files) to
-# ~/work/sr/<repo>-<hash> on the server, runs the command there under `nice -n 10 bash -lc`,
-# streams the output and returns its exit code. The server already has bun and uv. It runs
-# Ubuntu 26.04, so Playwright needs the 24.04 platform override to download its
-# chromium-headless-shell for test/worker/playwright-pool.test.ts (which refuses skipped
-# browser tests). The install is CI's `bun install --frozen-lockfile` (the committed bun.lock
-# installs frozen on linux, so a stale lock fails here too; see docs/reference/deploy-runbook.md).
-HCB='export PLAYWRIGHT_HOST_PLATFORM_OVERRIDE=ubuntu24.04-x64; bun install --frozen-lockfile && bunx playwright install chromium-headless-shell'
-server-run -- bash -c "$HCB && bun test"              # full suite
-server-run -- bash -c "$HCB && bun test --coverage"   # coverage report
-bun test test/services/intent/intent-learner.test.ts   # local: one file, that's the limit
+HCB_BOOTSTRAP='curl -fsSL https://bun.sh/install | BUN_INSTALL=/opt/bun bash -s -- bun-v1.4.2 && chmod -R a+rX /opt/bun && /opt/bun/bin/bun install --frozen-lockfile && /opt/bun/bin/bunx playwright install-deps chromium-headless-shell && chown -R runner:runner node_modules'
+runpod-run --no-python --apt nodejs,ffmpeg --timeout 1800 --bootstrap "$HCB_BOOTSTRAP" -- bash -c '
+  set -eu
+  export PATH="/opt/bun/bin:$PATH"
+  test "$(bun --version)" = 1.4.2
+  bun install --frozen-lockfile
+  bunx playwright install chromium-headless-shell
+  ./node_modules/.bin/tsc --noEmit
+  bun run lint
+  bun test
+'
 ```
 
-`server-run --status` lists the remote checkouts and `server-run --clean` removes them —
-clean up when a task is finished.
+Install the browser as `runner`, so its cache is visible to the tests. `bun test` uses
+the committed `bunfig.toml` coverage settings; do not disable coverage for a full gate.
+For a single adversarial test file, keep its supported bootstrap and add a truthful
+`--remote-reason`; the runner otherwise refuses a small local-suitable job. Resource,
+budget, queue and timeout guards remain enabled.
+
+By default the runner terminates its pod when the command finishes. `runpod-run --status`
+shows pods and slots; after reconciling an interrupted run, `runpod-run --stop POD_ID`
+terminates only the recorded pod owned by that task (replace `POD_ID` with its actual id).
+Use `--ttl 2` only for imminent reuse, and stop that owned pod when finished. Preserve
+the actual exit code, log and termination receipt, including failures. Check
+`runpod-run --help` before using changed options. Remote pre-commit validation does not
+replace exact-head hosted CI, native review, Stage QA or the normal `gh ship` gates.
 
 ## Branch and worktree cleanup
 

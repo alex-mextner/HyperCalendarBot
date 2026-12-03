@@ -2,6 +2,7 @@ import { Database } from 'bun:sqlite';
 import { beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import {
   buildChatSharedResultText,
+  buildPickerResultMessage,
   createPickerAckIo,
   deliverPickerInvitation,
   deliverPickerInvitations,
@@ -98,13 +99,13 @@ describe('pickerStatusLine', () => {
     const outcome = ALL_KINDS.find((o) => o.kind === kind)!;
     const line = pickerStatusLine('en', 'Bob', outcome);
     expect(line).toContain('Bob');
-    expect(line).toMatch(/[✅🔗❌]/u);
+    expect(line).toMatch(/✅|🔗|❌|⚠️/u);
   });
 
   test('EN routes each kind to its distinct localized string', () => {
     expect(pickerStatusLine('en', 'Bob', { kind: 'delivered' })).toBe('✅ Bob');
     expect(pickerStatusLine('en', 'Bob', { kind: 'deeplink' })).toContain('link sent to you to forward');
-    expect(pickerStatusLine('en', 'Bob', { kind: 'failed' })).toContain('not delivered');
+    expect(pickerStatusLine('en', 'Bob', { kind: 'failed' })).toContain('direct delivery unconfirmed');
     expect(pickerStatusLine('en', 'Bob', { kind: 'notConfigured' })).toContain('invitations not configured');
     expect(pickerStatusLine('en', 'Bob', { kind: 'error', error: 'boom' })).toBe('❌ Bob: boom');
   });
@@ -112,7 +113,7 @@ describe('pickerStatusLine', () => {
   test('RU routes each kind to its distinct localized string', () => {
     expect(pickerStatusLine('ru', 'Боб', { kind: 'delivered' })).toBe('✅ Боб');
     expect(pickerStatusLine('ru', 'Боб', { kind: 'deeplink' })).toContain('ссылку отправил тебе');
-    expect(pickerStatusLine('ru', 'Боб', { kind: 'failed' })).toContain('не доставлено');
+    expect(pickerStatusLine('ru', 'Боб', { kind: 'failed' })).toContain('прямая доставка не подтверждена');
     expect(pickerStatusLine('ru', 'Боб', { kind: 'notConfigured' })).toContain('приглашения не настроены');
     expect(pickerStatusLine('ru', 'Боб', { kind: 'error', error: 'boom' })).toBe('❌ Боб: boom');
   });
@@ -123,21 +124,34 @@ describe('pickerStatusLine', () => {
   });
 });
 
+describe('picker continuation retry guidance', () => {
+  test('an unconfirmed result does not authorize an automatic resend', () => {
+    const message = buildPickerResultMessage(
+      [{ userId: 201, firstName: 'Alice' }],
+      [pickerAiLine('Alice', 201, { kind: 'error', error: 'delivery error' })],
+    );
+    expect(message).not.toContain('MAY retry');
+    expect(message).toContain('Do not automatically resend');
+    expect(message).toContain('existing invitation status');
+    expect(message).toContain('explicit retry request');
+  });
+});
+
 describe('pickerAiLine', () => {
   test('delivered', () => {
     expect(pickerAiLine('Bob', 42, { kind: 'delivered' })).toBe('"Bob" (id:42): delivered to the invitee');
   });
   test('deeplink', () => {
     expect(pickerAiLine('Bob', 42, { kind: 'deeplink' })).toBe(
-      '"Bob" (id:42): could not reach the invitee — a forward link was sent to the inviter',
+      '"Bob" (id:42): direct delivery unconfirmed — a forward link was sent to the inviter',
     );
   });
   test('failed', () => {
-    expect(pickerAiLine('Bob', 42, { kind: 'failed' })).toBe('"Bob" (id:42): delivery failed');
+    expect(pickerAiLine('Bob', 42, { kind: 'failed' })).toBe('"Bob" (id:42): direct delivery unconfirmed');
   });
   test('error includes the reason', () => {
     expect(pickerAiLine('Bob', 42, { kind: 'error', error: 'Cannot invite yourself' })).toBe(
-      '"Bob" (id:42): invitation not created (Cannot invite yourself)',
+      '"Bob" (id:42): invitation outcome unconfirmed (Cannot invite yourself)',
     );
   });
   test('notConfigured', () => {
@@ -200,6 +214,32 @@ describe('deliverPickerInvitation', () => {
       timezone: 'UTC',
     });
     eventId = event.id;
+  });
+
+  test('Cancel after the first confirmed delivery keeps its receipt and never creates the second invitation', async () => {
+    let cancelled = false;
+    const secondId = INVITEE_ID + 10;
+    userRepo.create({ telegram_id: secondId, timezone: 'UTC' });
+    const sender: TelegramSender = {
+      ...SENDER_BASE,
+      sendInvitation: async () => {
+        cancelled = true;
+        return { message_id: 901 };
+      },
+    };
+    const result = await deliverPickerInvitations(
+      {
+        eventId,
+        inviter,
+        invitees: [{ userId: INVITEE_ID }, { userId: secondId }],
+        lang: 'en',
+        fallbackChatId: INVITER_ID,
+      },
+      makeDeps(sender, { isCancelled: () => cancelled }),
+    );
+    expect(invitationRepo.findActiveByEventAndInvitee(eventId, INVITEE_ID)?.message_id).toBe(901);
+    expect(invitationRepo.findActiveByEventAndInvitee(eventId, secondId)).toBeNull();
+    expect(result.receipts).toEqual([{ eventId, recipientId: INVITEE_ID, outcome: 'delivered' }]);
   });
 
   test('no invitationService → notConfigured, nothing created or sent', async () => {
@@ -434,6 +474,60 @@ describe('deliverPickerInvitations (batch)', () => {
     expect(result.aiResultLines[0]).toContain('Alice');
     expect(result.aiResultLines[1]).toContain('Bob');
     expect(result.aiResultLines[2]).toContain('Carol');
+    expect(result.receipts).toEqual(
+      [201, 202, 203].map((recipientId) => ({ eventId, recipientId, outcome: 'delivered' })),
+    );
+  });
+
+  test.each([
+    { lang: 'en' as const, withLink: false },
+    { lang: 'ru' as const, withLink: false },
+    { lang: 'en' as const, withLink: true },
+    { lang: 'ru' as const, withLink: true },
+  ])('lost acknowledgement stays uncertain ($lang, link: $withLink)', async ({ lang, withLink }) => {
+    const acceptedByRemote: number[] = [];
+    const sentToInviter: string[] = [];
+    const sender: TelegramSender = {
+      ...SENDER_BASE,
+      sendInvitation: async (recipientId) => {
+        // Telegram accepted the invitation, but the client never received its acknowledgement.
+        acceptedByRemote.push(recipientId);
+        throw new Error('Connection reset before acknowledgement');
+      },
+      sendMessage: async (chatId, text) => {
+        expect(chatId).toBe(INVITER_ID);
+        sentToInviter.push(text);
+        return { message_id: 1 };
+      },
+    };
+    const result = await deliverPickerInvitations(
+      {
+        eventId,
+        inviter: { ...inviter, language: lang },
+        lang,
+        fallbackChatId: INVITER_ID,
+        invitees: [{ userId: 201, firstName: 'Alice' }],
+      },
+      makeDeps(sender, withLink ? {} : { deepLinkService: undefined, botUsername: undefined }),
+    );
+    expect(acceptedByRemote).toEqual([201]);
+    expect(invitationRepo.getByEvent(eventId)).toHaveLength(1);
+    expect(result.receipts).toEqual([
+      { eventId, recipientId: 201, outcome: withLink ? 'manual_forward' : 'unconfirmed' },
+    ]);
+    expect(result.aiResultLines[0]).toContain('direct delivery unconfirmed');
+    expect(result.statusLines[0]).toContain(
+      lang === 'en' ? 'direct delivery unconfirmed' : 'прямая доставка не подтверждена',
+    );
+    expect(sentToInviter).toHaveLength(1);
+    expect(sentToInviter[0]).toContain(
+      lang === 'en' ? 'Could not confirm direct delivery' : 'Не удалось подтвердить прямую доставку',
+    );
+    if (withLink) {
+      expect(sentToInviter[0]).toContain(
+        lang === 'en' ? 'If the invitation did not arrive' : 'Если приглашение не пришло',
+      );
+    }
   });
 
   test('one invitee throwing in the invitation pipeline does not abort the batch (#96)', async () => {
@@ -462,7 +556,8 @@ describe('deliverPickerInvitations (batch)', () => {
     expect(result.statusLines[2]).toBe('✅ Carol');
     // The failing invitee still produces a (failure) line — its error did not abort the batch.
     expect(result.statusLines[1]).toContain('Bob');
-    expect(result.aiResultLines[1]).toContain('invitation not created');
+    expect(result.aiResultLines[1]).toContain('invitation outcome unconfirmed');
+    expect(result.receipts[1]).toEqual({ eventId, recipientId: 202, outcome: 'unconfirmed' });
   });
 
   test('a throwing contact upsert does NOT cancel that invitee delivery (side effect is isolated)', async () => {
@@ -648,6 +743,93 @@ describe('runPickerBatchWithAck (reply-fast ack)', () => {
       timezone: 'UTC',
     });
     eventId = event.id;
+  });
+
+  test('Cancel after one delivery finalizes only the owned ack with that durable result', async () => {
+    const controller = new AbortController();
+    const chat = makeTelegramChat();
+    const delivered: number[] = [];
+    const sender: TelegramSender = {
+      ...SENDER_BASE,
+      sendInvitation: async (recipientId) => {
+        delivered.push(recipientId);
+        controller.abort();
+        return { message_id: 901 };
+      },
+    };
+    const result = await runPickerBatchWithAck(
+      {
+        eventId,
+        inviter,
+        lang: 'en',
+        fallbackChatId: INVITER_ID,
+        invitees: [
+          { userId: 201, firstName: 'Alice' },
+          { userId: 202, firstName: 'Bob' },
+        ],
+      },
+      makeDeps(sender, { signal: controller.signal, isCancelled: () => controller.signal.aborted }),
+      createPickerAckIo(chat.send, chat.edit),
+    );
+    expect(delivered).toEqual([201]);
+    expect(invitationRepo.findActiveByEventAndInvitee(eventId, 201)?.message_id).toBe(901);
+    expect(invitationRepo.findActiveByEventAndInvitee(eventId, 202)).toBeNull();
+    expect(result.receipts).toEqual([{ eventId, recipientId: 201, outcome: 'delivered' }]);
+    expect(result.aiResultLines).toEqual([pickerAiLine('Alice', 201, { kind: 'delivered' })]);
+    expect(chat.messages).toHaveLength(1);
+    expect(chat.edits).toHaveLength(1);
+    expect(chat.edits[0]?.messageId).toBe(7849);
+    expect(chat.messages[0]?.text).toContain(t('en').cancelled);
+    expect(chat.messages[0]?.text).toContain('✅ Alice');
+    expect(chat.messages[0]?.text).not.toContain('Bob');
+    expect(chat.sent).toHaveLength(2); // The original ack plus the removed keyboard message.
+  });
+
+  test('Cancel during a failed final ack edit prevents a new fallback message and preserves delivery', async () => {
+    const controller = new AbortController();
+    const editEntered = Promise.withResolvers<void>();
+    const releaseEdit = Promise.withResolvers<void>();
+    const sends: string[] = [];
+    const edits: number[] = [];
+    let deliveries = 0;
+    const sender: TelegramSender = {
+      ...SENDER_BASE,
+      sendInvitation: async () => {
+        deliveries += 1;
+        return { message_id: 902 };
+      },
+    };
+    const pending = runPickerBatchWithAck(
+      { eventId, inviter, lang: 'en', fallbackChatId: INVITER_ID, invitees: [{ userId: 201, firstName: 'Alice' }] },
+      makeDeps(sender, { signal: controller.signal, isCancelled: () => controller.signal.aborted }),
+      {
+        sendAck: async (text) => {
+          sends.push(text);
+          return { message_id: 555 };
+        },
+        editAck: async (messageId) => {
+          edits.push(messageId);
+          editEntered.resolve();
+          await releaseEdit.promise;
+          throw new Error('Synthetic ack edit failure');
+        },
+        clearKeyboard: async () => {},
+      },
+    );
+    try {
+      await editEntered.promise;
+      controller.abort();
+      releaseEdit.resolve();
+      const result = await pending;
+      expect(edits).toEqual([555]);
+      expect(sends).toEqual([t('en').invite_picker_sending]);
+      expect(deliveries).toBe(1);
+      expect(invitationRepo.findActiveByEventAndInvitee(eventId, 201)?.message_id).toBe(902);
+      expect(result.receipts).toEqual([{ eventId, recipientId: 201, outcome: 'delivered' }]);
+    } finally {
+      releaseEdit.resolve();
+      await pending;
+    }
   });
 
   test('acks immediately, then delivers, then edits the ack in place with the final status', async () => {
@@ -866,6 +1048,99 @@ describe('runChatShareWithAck (reply-fast group invite)', () => {
       timezone: 'UTC',
     });
     eventId = event.id;
+  });
+
+  test('Cancel while the group ack is pending clears only that ack and starts no delivery', async () => {
+    const controller = new AbortController();
+    const chat = makeTelegramChat();
+    const io = createPickerAckIo(chat.send, chat.edit, 'HTML');
+    const entered = Promise.withResolvers<void>();
+    const releaseAck = Promise.withResolvers<void>();
+    let deliveries = 0;
+    const sender: TelegramSender = {
+      ...SENDER_BASE,
+      sendInvitation: async () => {
+        deliveries += 1;
+        return { message_id: 42 };
+      },
+    };
+    const pending = runChatShareWithAck(
+      {
+        invitation: {
+          eventId,
+          inviter,
+          inviteeId: GROUP_ID,
+          fallbackChatId: INVITER_ID,
+          allowInviterSession: false,
+          isGroupTarget: true,
+        },
+        lang: 'en',
+        title: 'Launch Party',
+      },
+      makeDeps(sender, { signal: controller.signal, isCancelled: () => controller.signal.aborted }),
+      {
+        ...io,
+        sendAck: async (text) => {
+          const ack = await io.sendAck(text);
+          entered.resolve();
+          await releaseAck.promise;
+          return ack;
+        },
+      },
+    );
+    try {
+      await entered.promise;
+      controller.abort();
+      releaseAck.resolve();
+      await pending;
+      expect(deliveries).toBe(0);
+      expect(invitationRepo.getByEvent(eventId)).toEqual([]);
+      expect(chat.sent).toHaveLength(1);
+      expect(chat.messages).toEqual([{ id: 7849, text: t('en').cancelled, params: { parse_mode: 'HTML' } }]);
+      expect(chat.edits).toEqual([{ messageId: 7849, text: t('en').cancelled, parseMode: 'HTML' }]);
+    } finally {
+      releaseAck.resolve();
+      await pending;
+    }
+  });
+
+  test('Cancel after a confirmed group delivery keeps its durable result in the existing ack', async () => {
+    const controller = new AbortController();
+    const chat = makeTelegramChat();
+    let deliveries = 0;
+    const sender: TelegramSender = {
+      ...SENDER_BASE,
+      sendInvitation: async () => {
+        deliveries += 1;
+        controller.abort();
+        return { message_id: 42 };
+      },
+    };
+    const result = await runChatShareWithAck(
+      {
+        invitation: {
+          eventId,
+          inviter,
+          inviteeId: GROUP_ID,
+          fallbackChatId: INVITER_ID,
+          allowInviterSession: false,
+          isGroupTarget: true,
+        },
+        lang: 'en',
+        title: 'Launch Party',
+      },
+      makeDeps(sender, { signal: controller.signal, isCancelled: () => controller.signal.aborted }),
+      createPickerAckIo(chat.send, chat.edit, 'HTML'),
+    );
+    expect(deliveries).toBe(1);
+    expect(result.outcome).toEqual({ kind: 'delivered' });
+    expect(invitationRepo.findActiveByEventAndInvitee(eventId, GROUP_ID)?.message_id).toBe(42);
+    expect(chat.sent).toHaveLength(2);
+    expect(chat.messages).toHaveLength(1);
+    expect(chat.edits).toHaveLength(1);
+    expect(chat.edits[0]?.messageId).toBe(7849);
+    expect(chat.messages[0]?.text).toContain(t('en').cancelled);
+    expect(chat.messages[0]?.text).toContain(t('en').invite_delivered('Launch Party'));
   });
 
   test('acks immediately, delivers, then edits with the localized group result', async () => {

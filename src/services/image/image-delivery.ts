@@ -373,6 +373,23 @@ export class ImageDelivery {
     return { status: 'queued' };
   }
 
+  /** End unsent AI pictures durably so neither a late render nor restart can deliver the cancelled request. */
+  cancelDialogue(userId: number, chatId: number): void {
+    const prefix = `dialogue:${userId}:`;
+    for (const entry of this.pending) {
+      if (
+        entry.request.chatId !== chatId ||
+        !entry.request.slot.startsWith(prefix) ||
+        entry.phase !== 'rendering' ||
+        entry.settled
+      )
+        continue;
+      entry.cancelled = 'superseded';
+      this.settle(entry, 'superseded', {});
+      entry.abort.abort();
+    }
+  }
+
   /**
    * The same request again after its row exists, asked before the limits so a redelivered update whose picture
    * already ended is never told "too many pictures". A live row is a picture on its way (this or the previous
