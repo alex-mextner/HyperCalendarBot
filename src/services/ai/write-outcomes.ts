@@ -27,8 +27,8 @@ import {
 } from './write-receipt.ts';
 
 const targets = {
-  delete_event: ['event_id', 'scope', 'owner_id'],
-  update_event: ['event_id', 'scope', 'owner_id'],
+  delete_event: ['event_id', 'scope', 'owner_id', 'occurrence_start_at'],
+  update_event: ['event_id', 'scope', 'owner_id', 'occurrence_start_at'],
   // No owner_id: event ids are global, so a retry that adds the calendar owner is the same invitation.
   send_invitation: ['event_id', 'invitee_id', 'invitee_username'],
 } satisfies { [operation: string]: string[] };
@@ -60,6 +60,9 @@ function attemptIdentity(operation: string, fields: object, attempt: number): nu
   }
   return targets[operation].map((field) => {
     const value: unknown = Reflect.get(fields, field);
+    if (field === 'occurrence_start_at' && typeof value === 'string' && eventTimestampSchema.safeParse(value).success) {
+      return [field, Date.parse(value)];
+    }
     return [field, field.endsWith('_id') ? normalizeNumericId(value) : value];
   });
 }

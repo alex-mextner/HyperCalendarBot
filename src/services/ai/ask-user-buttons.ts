@@ -14,6 +14,7 @@
 
 export const AI_BUTTON_ACTION = 'ai_btn';
 export const AI_OPTION_ACTION = 'ai_opt';
+export const AI_CANCEL_ACTION = 'ai_cancel';
 
 const CALLBACK_DATA_MAX_BYTES = 64;
 
@@ -24,8 +25,14 @@ const CALLBACK_DATA_MAX_BYTES = 64;
 export const MAX_ASK_USER_OPTIONS = 100;
 
 /** Callback data for option `index`; the group form restricts the answer to `restrictedToUserId`. */
-export function askUserCallbackData(index: number, option: string, restrictedToUserId?: number): string {
+export function askUserCallbackData(
+  index: number,
+  option: string,
+  restrictedToUserId?: number,
+  cancel = false,
+): string {
   const restriction = restrictedToUserId ? `${restrictedToUserId}:` : '';
+  if (cancel) return `${AI_CANCEL_ACTION}:${restriction}${index}`;
   const direct = `${AI_BUTTON_ACTION}:${restriction}${option}`;
   if (Buffer.byteLength(direct, 'utf8') <= CALLBACK_DATA_MAX_BYTES) return direct;
   return `${AI_OPTION_ACTION}:${restriction}${index}`;

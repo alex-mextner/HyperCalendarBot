@@ -427,7 +427,7 @@ To roll back: stop the bot on the odroid first. If the odroid wrote anything aft
 
 Apt is bounded in `pr-ci.yml`. On 2026-10-27 the azure Ubuntu mirror was slow, not down: the unbounded `apt-get update && install ffmpeg` step took 12 minutes 24 seconds in PR CI run 40573146944 (normally about 20 seconds) and was still running after 15 minutes in run 40573388213, with no log output; a first 300-second ceiling (run 40576298443) was exceeded while the log still showed ffmpeg's dependencies downloading one by one (about 14 MB in the last 17 seconds, a 5.8 MB package in 28), so the ceilings now sit above the slow case. The job has `timeout-minutes: 75`, a step writes `Acquire::Retries`/`Timeout` settings into `/etc/apt/apt.conf.d/99-ci-bounded` (which also bounds Playwright's own apt calls, each 25 minutes), ffmpeg is installed only when `ffmpeg -version` fails (`apt-get update` 300 s, install 1200 s, step 25 minutes), and the step then runs `ffmpeg -version` again: an unusable ffmpeg fails the job, tests are never skipped or stubbed. `deploy.yml`'s `test` job still has the old unbounded step because it did not stall.
 
-This is the hosted check only. Agents still validate the exact PR head with the full suite on the owner's server (`server-run`, AGENTS.md § Heavy work runs on the server), never a full `bun test` on the shared workstation.
+This is the hosted check only. Agents also validate the exact candidate with the established `runpod-run` route, pinned to Bun 1.4.2 with the committed coverage settings. Full suites, typecheck and adversarial checks stay off the shared workstation; local checks are limited to one bounded test file or changed-file lint.
 
 ## Stage QA (per pull request, #840)
 
@@ -637,9 +637,13 @@ Enabled, it resolves @usernames, looks profiles up, lists group members, syncs b
 `birthday-sync-tick`) and places voice-call reminders (`call-reminders` queue; `DEEPGRAM_API_KEY` for live
 calls, `DISABLE_VOICE=true` to opt out). It never sends messages: invitations go Bot API → the inviter's own
 `/connect_telegram` session → a deep link to the inviter; proposals and secretary DMs go Bot API → a deep
-link to the initiator. Disabled,
-`find_user` / `send_invitation` use the local `users` table and otherwise the picker, group members come
-from `group_members`, and birthday sync and voice calls are off.
+link to the initiator. When the service tier is disabled, an explicitly requested username is resolved
+through the requesting user's own active `/connect_telegram` session. The lookup verifies the session
+owner and current recipient identity, then saves the verified person in that owner's contacts; an
+unambiguous direct invitation does not open a picker. Local bot users remain available when no personal
+session is connected. Missing or confirmed invalid authentication offers the private reconnect
+control; transient lookup errors keep the credential active and do not trust a stale username match.
+Group members still come from `group_members`, and birthday sync and voice calls are off.
 
 **Prod:** `MTPROTO_SERVICE_USER_ID` was never set, so the tier is off. To turn it on the owner designates a
 service account (Telegram may block such accounts), runs `venv/bin/python scripts/pyrogram-auth.py`

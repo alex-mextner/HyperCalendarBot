@@ -67,8 +67,77 @@ function dataOfButton(keyboard: TelegramInlineKeyboardMarkup, index: number): st
 
 function setup() {
   const onAiButtonClick = mock<ButtonClick>(() => Promise.resolve());
-  return { onAiButtonClick, handler: makeCallbackHandler({ onAiButtonClick }) };
+  return { onAiButtonClick, handler: makeCallbackHandler({ onAiButtonClick, isAiQuestionActive: () => true }) };
 }
+
+describe('cancelling an ask_user question', () => {
+  test('the dedicated Cancel action does not depend on its visible language or emoji', async () => {
+    const { sender, sent } = fakeTelegram();
+    await sender.sendButtons!(ASKER, QUESTION, ['Да', '❌ Annuler'], 'HTML', undefined, 1);
+    const keyboard = sent[0]!;
+    const data = dataOfButton(keyboard, 1);
+    expect(data).toBe('ai_cancel:1');
+    expect(Buffer.byteLength(data)).toBeLessThanOrEqual(64);
+    let cancelled = false;
+    const onAiButtonClick = mock<ButtonClick>(() => Promise.resolve());
+    const handler = makeCallbackHandler({
+      onAiButtonClick,
+      isAiQuestionActive: () => true,
+      onAiQuestionCancel: () => {
+        cancelled = true;
+      },
+    });
+    await handler(tap(data, { keyboard }).ctx);
+    expect(cancelled).toBe(true);
+    expect(onAiButtonClick).not.toHaveBeenCalled();
+  });
+
+  test('an old question cannot continue a newer dialogue', async () => {
+    const onAiButtonClick = mock<ButtonClick>(() => Promise.resolve());
+    const handler = makeCallbackHandler({ onAiButtonClick, isAiQuestionActive: () => false });
+    const { ctx, editText } = tap('ai_btn:Да');
+    await handler(ctx);
+    expect(onAiButtonClick).not.toHaveBeenCalled();
+    expect(editText).not.toHaveBeenCalled();
+  });
+
+  test('cancellation takes effect before an acknowledgement edit finishes', async () => {
+    let cancelled = false;
+    const acknowledged = Promise.withResolvers<void>();
+    const onAiButtonClick = mock<ButtonClick>(() => Promise.resolve());
+    const handler = makeCallbackHandler({
+      onAiButtonClick,
+      isAiQuestionActive: () => true,
+      onAiQuestionCancel: () => {
+        cancelled = true;
+      },
+    });
+    const { ctx, editText } = tap('ai_btn:Отмена');
+    editText.mockImplementation(async () => {
+      await acknowledged.promise;
+      return true;
+    });
+    const handling = handler(ctx);
+    try {
+      expect(cancelled).toBe(true);
+    } finally {
+      acknowledged.resolve();
+      await handling;
+    }
+    expect(onAiButtonClick).not.toHaveBeenCalled();
+  });
+
+  test('acknowledges Cancel without starting a model or validator continuation', async () => {
+    const keyboard = await ask(INCIDENT_OPTIONS, false);
+    const { onAiButtonClick, handler } = setup();
+    const { ctx, editText } = tap(dataOfButton(keyboard, 2), { keyboard });
+
+    await handler(ctx);
+
+    expect(editText).toHaveBeenCalledWith(`${QUESTION}\n\n✅ Отмена`, { entities: [] });
+    expect(onAiButtonClick).not.toHaveBeenCalled();
+  });
+});
 
 describe('an ask_user option of any length reaches the AI unchanged', () => {
   for (const group of [false, true]) {
@@ -99,7 +168,7 @@ describe('an ask_user option of any length reaches the AI unchanged', () => {
   }
 
   test.each(
-    INCIDENT_OPTIONS.map((option, index) => [option, index] as const),
+    INCIDENT_OPTIONS.slice(0, 2).map((option, index) => [option, index] as const),
   )('incident question: "%s" is delivered and answered verbatim', async (option, index) => {
     const keyboard = await ask(INCIDENT_OPTIONS, false);
     const { onAiButtonClick, handler } = setup();
@@ -294,10 +363,10 @@ describe('an answer is recorded once across handlers built per update', () => {
     const first = tap(dataOfButton(keyboard, 0), { keyboard, messageId });
     first.editText.mockImplementationOnce(() => Promise.reject(new Error('network down')));
 
-    await makeCallbackHandler({ onAiButtonClick })(first.ctx);
+    await makeCallbackHandler({ onAiButtonClick, isAiQuestionActive: () => true })(first.ctx);
     // The client still shows the unanswered message and its buttons.
     const second = tap(dataOfButton(keyboard, 1), { keyboard, messageId });
-    await makeCallbackHandler({ onAiButtonClick })(second.ctx);
+    await makeCallbackHandler({ onAiButtonClick, isAiQuestionActive: () => true })(second.ctx);
 
     expect(onAiButtonClick).toHaveBeenCalledTimes(1);
     expect(second.editText).not.toHaveBeenCalled();
@@ -309,8 +378,10 @@ describe('an answer is recorded once across handlers built per update', () => {
     const onAiButtonClick = mock<ButtonClick>(() => Promise.resolve());
     const messageId = nextMessageId();
 
-    await makeCallbackHandler({ onAiButtonClick })(tap(dataOfButton(keyboard, 0), { keyboard, messageId }).ctx);
-    await makeCallbackHandler({ onAiButtonClick })(
+    await makeCallbackHandler({ onAiButtonClick, isAiQuestionActive: () => true })(
+      tap(dataOfButton(keyboard, 0), { keyboard, messageId }).ctx,
+    );
+    await makeCallbackHandler({ onAiButtonClick, isAiQuestionActive: () => true })(
       tap(dataOfButton(keyboard, 0), { keyboard, messageId, by: OTHER_MEMBER }).ctx,
     );
 
@@ -340,7 +411,7 @@ describe('a tap that fails before the AI continuation does not swallow the retap
     onAiButtonClick.mockImplementationOnce(() => {
       throw new Error('agent factory failed');
     });
-    const handler = makeCallbackHandler({ onAiButtonClick });
+    const handler = makeCallbackHandler({ onAiButtonClick, isAiQuestionActive: () => true });
     const messageId = nextMessageId();
 
     // The dispatcher answers a handler failure itself, so the handler's own rejection is not visible here.
@@ -353,7 +424,7 @@ describe('a tap that fails before the AI continuation does not swallow the retap
   test('a continuation that started and then failed keeps the claim: the AI is not run twice', async () => {
     const keyboard = await ask([cyrillicOption(60), 'Нет'], false);
     const onAiButtonClick = mock<ButtonClick>(() => Promise.reject(new Error('provider down')));
-    const handler = makeCallbackHandler({ onAiButtonClick });
+    const handler = makeCallbackHandler({ onAiButtonClick, isAiQuestionActive: () => true });
     const messageId = nextMessageId();
 
     await handler(tap(dataOfButton(keyboard, 0), { keyboard, messageId }).ctx);
