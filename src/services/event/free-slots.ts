@@ -75,6 +75,70 @@ export function movedExceptionOccurrences(
     }));
 }
 
+interface BusyOccurrenceTiming {
+  start: string;
+  end: string | null;
+  allDay: CalendarEvent['all_day'];
+}
+
+function unplaceableBusyTiming(
+  startUtc: string,
+  endUtc: string,
+  membership: GroupMember | null,
+): BusyOccurrenceTiming | null {
+  // With no readable start, block only the requested portion this recipient is allowed to observe.
+  const from = Math.max(Date.parse(startUtc), membership ? storedInstantMs(membership.joined_at) : -Infinity);
+  const to = Math.min(Date.parse(endUtc), membership?.left_at ? storedInstantMs(membership.left_at) : Infinity);
+  if (!Number.isFinite(from) || !Number.isFinite(to) || to <= from) return null;
+  return { start: new Date(from).toISOString(), end: new Date(to).toISOString(), allDay: 0 };
+}
+
+function malformedOriginBusyTiming(
+  exception: CalendarEvent,
+  durationMs: number | null,
+  startUtc: string,
+  endUtc: string,
+  membership: GroupMember | null,
+): BusyOccurrenceTiming | null {
+  const start = exception.start_at;
+  if (!Number.isFinite(Date.parse(start))) return unplaceableBusyTiming(startUtc, endUtc, membership);
+  if (membership && !isWithinMembership(start, membership)) return null;
+  return {
+    start,
+    end: exception.end_at ?? (durationMs !== null ? new Date(Date.parse(start) + durationMs).toISOString() : null),
+    allDay: exception.all_day,
+  };
+}
+
+/** Unplaceable exception origins cannot certify free time. These placeholders are for availability only. */
+export function malformedOriginBusyOccurrences(
+  template: CalendarEvent,
+  exceptions: CalendarEvent[],
+  startUtc: string,
+  endUtc: string,
+  membership: GroupMember | null,
+): EventOccurrence[] {
+  const durationMs = templateDurationMs(template);
+  const busy: EventOccurrence[] = [];
+  for (const exception of exceptions) {
+    if (exception.is_cancelled || Number.isFinite(Date.parse(exception.original_start_at ?? ''))) continue;
+    const timing = malformedOriginBusyTiming(exception, durationMs, startUtc, endUtc, membership);
+    if (!timing) continue;
+    freeSlotsLogger.warn(
+      { eventId: exception.id, templateId: template.id },
+      'Malformed recurrence origin treated conservatively as busy for availability',
+    );
+    busy.push({
+      // No unattributable exception title or description can escape through these internal placeholders.
+      event: { ...template, id: exception.id, title: '', description: null, location: null, all_day: timing.allDay },
+      occurrence_start: timing.start,
+      occurrence_end: timing.end,
+      is_exception: true,
+    });
+  }
+  return busy;
+}
+
 function nextCalendarDate(dateIso: string): string {
   const next = new Date(`${dateIso}T12:00:00Z`);
   next.setUTCDate(next.getUTCDate() + 1);

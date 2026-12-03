@@ -274,13 +274,47 @@ Rollback (the odroid's `/opt/hypercal` and redis volume stay untouched until the
 
 ## Normal ship deployment
 
-`gh ship <PR>` first delegates to the shared review, acceptance, merge and local-CI gates. The post-merge step loads its own code from the exact merged Git commit, so removing a PR worktree cannot remove the deployment runner. It reuses the local prebuilt-image fallback and repeats its exact-source tests; no `--skip-tests` is passed automatically.
+`gh ship <PR>` first delegates to the shared review, acceptance, merge and local-CI gates. The post-merge step loads its own code from the exact merged Git commit, so removing a PR worktree cannot remove the deployment runner. By default, it reuses the local prebuilt-image fallback and repeats its exact-source tests; no `--skip-tests` is passed automatically.
 
 The post-merge runner uses a nonblocking local release lock, then compares the production receipt, actual running image/revision, health and readiness. An already verified target is a no-op. A newer main is reported as superseded. An active hosted deployment remains its owner; an actual executed failing hosted step is not bypassed. A failed platform run with zero executable steps/runner or a bounded absence of a run may use the local gate. API errors are not treated as proof CI is down.
 
 Since 2026-11-20 the `deploy` job runs on the Banana's self-hosted runner `bananapi-hcb` (from 2026-10-09 to then on the odroid's). While that runner is offline the job stays queued and the run is `in_progress`, so post-ship reports `hosted_pending` (exit 75) and the queued job deploys when the runner returns. A run that was cancelled, or whose build ran, is never treated as runner unavailability; deploy such a commit with `scripts/deploy-local-fallback.sh` directly.
 
-Set the existing `HYPERCAL_BUN_BIN` operator variable before shipping when the default `bun` differs from the pinned local toolchain. `HYPERCAL_DOCKER_BIN`/`HYPERCAL_DOCKER_CONTEXT` are only for building with a real Docker Engine instead of Apple `container`: setting `HYPERCAL_DOCKER_CONTEXT` alone switches the builder to Docker, so do not leave a stale value (e.g. `colima`) exported — the post-merge runner inherits the environment. Status is recorded under the common Git directory as `post-ship-release.json`. `hosted_pending`, `busy` and `superseded` return exit 75, not a false deployment success. `ok (unverified)` remains runtime-only verification.
+Set the existing `HYPERCAL_BUN_BIN` operator variable before shipping when the default `bun` differs from the pinned local toolchain. `HYPERCAL_DOCKER_BIN`/`HYPERCAL_DOCKER_CONTEXT` are only for building with a real Docker Engine instead of Apple `container`: setting `HYPERCAL_DOCKER_CONTEXT` alone switches the builder to Docker, so do not leave a stale value (e.g. `colima`) exported — the post-merge runner inherits the environment. Status is recorded under the common Git directory as `post-ship-release.json`. `hosted_pending`, `hosted_required`, `busy` and `superseded` return exit 75, not a false deployment success. `ok (unverified)` remains runtime-only verification.
+
+### Hosted deployment only
+
+Use `gh ship 42 --task '#1026' --hosted-deploy-only` with the actual PR and task when deployment must use hosted CI. After this repository's `--hosted-deploy-only` flag is removed, the first remaining argument must be the numeric PR; other shared ship options follow it. The flag may appear before or after the PR. An invalid or missing PR exits 2 before Stage QA or shared ship runs.
+
+This option changes only the post-merge deployment choice. Review, acceptance, Stage QA and merge gates remain in place, including the shared pre-merge local-CI fallback. When local test/build fallback is forbidden, obtain actual successful hosted PR tests and Stage QA for the exact reviewed head before invoking ship; the option does not disable that pre-merge fallback. Without the option, the default behavior above is unchanged.
+
+| Post-merge state | Meaning and next action |
+|---|---|
+| `hosted_pending` (75) | An actual queued or running hosted run owns deployment. Monitor that run. |
+| `hosted_required` (75) | Bounded discovery found no run, or a completed platform failure proved runner unavailability, and local fallback is disabled. Start or retry hosted CI for the exact merged SHA; no active deployment is implied. |
+
+An executed failing step, cancellation, API error or invalid metadata remains a refusal. Hosted success still requires matching live revision, image, receipt, health and readiness.
+
+After the PR is merged, `gh ship` refuses to ship it again. To resume the post-merge verification after hosted deployment finishes, use the script from that exact merge commit in the stable canonical repository. Replace the example path and PR number with the observed values:
+
+```bash
+release_repo=/path/to/canonical/HyperCalendarBot
+release_pr=42
+(
+  set -eu
+  cd "$release_repo"
+  release_sha="$(gh pr view "$release_pr" --json mergeCommit --jq '.mergeCommit.oid // empty')"
+  [[ "$release_sha" =~ ^[a-f0-9]{40}$ ]] || exit 1
+  git fetch origin main
+  release_runner="$(mktemp /tmp/hcb-post-ship.XXXXXX)"
+  trap 'rm -f "$release_runner"' EXIT
+  git show "$release_sha:scripts/post-ship-deploy.py" >"$release_runner"
+  python3 -B "$release_runner" --repo "$release_repo" --pr "$release_pr" \
+    --sha "$release_sha" --hosted-deploy-only
+)
+```
+
+The native runner rechecks the merged PR, exact SHA, current main and live evidence, retaining its release lock and refusing local fallback. Only `verified` or `already_deployed` returns success; pending, required, busy and superseded states remain exit 75.
 
 ## Local deploy fallback
 

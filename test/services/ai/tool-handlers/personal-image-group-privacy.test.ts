@@ -138,11 +138,16 @@ describe.each(handlers)('%s image destination privacy', (_kind, run) => {
     return rows(rendered[0]!);
   }
 
-  test('a personal image sent to a group withholds every description and roster, preserving titles and locations', async () => {
+  test.each([
+    'present',
+    'false',
+    'missing',
+  ] as const)('a personal image sent to a group withholds every description and roster when the group flag is %s', async (groupFlag) => {
     const { ctx } = fixture;
     ctx.chatId = GROUP;
     ctx.groupChatId = GROUP;
-    ctx.isGroup = true;
+    ctx.isGroup = groupFlag === 'present';
+    if (groupFlag === 'missing') Reflect.deleteProperty(ctx, 'isGroup');
     ctx.messageText = 'Show my personal calendar here';
     const events = await render('personal');
     expect(events.map((event) => event.title).sort()).toEqual([
@@ -160,6 +165,11 @@ describe.each(handlers)('%s image destination privacy', (_kind, run) => {
       expect(event.description).toBeUndefined();
       expect(event.displayMetadata).toBeUndefined();
     }
+    const data = JSON.stringify(rendered[0]!.data);
+    for (const description of Object.values(descriptions)) {
+      expect(data).not.toContain(description);
+    }
+    expect(data).not.toContain('Other owner');
     // Presentation redaction must not erase the actual invitation's stored details.
     expect(repository.findById(foreignId, FOREIGN_OWNER)?.description).toBe(descriptions.foreign);
   });

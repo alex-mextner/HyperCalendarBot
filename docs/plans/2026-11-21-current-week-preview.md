@@ -10,6 +10,8 @@ After a creation batch, send the current Monday–Sunday week to the same recipi
 
 Capture the clock once per batch. The week is local Monday midnight through next Monday midnight. Timed overlap uses start < weekEnd and end > weekStart; zero or missing duration uses the start. Missing-end display and ended-state styling retain the existing 60-minute fallback without creating another day segment; explicit zero duration remains a point. All-day dates retain floating-date and exclusive-end conventions. Expand actual recurring occurrences and exceptions. Preserve existing recipient/calendar visibility and group scope without adding recipients. Personal-calendar images sent into group chats preserve the established title/location-only disclosure envelope; descriptions and invitation rosters remain private. Private group previews use recipient-visible queries; actual negative chat IDs enforce group privacy even if optional context flags are absent. Separate owner calendars remain separate pictures, and only the target containing the newest eligible creation is pinned.
 
+Availability-only placeholders leave the existing recurrence-origin guard, ordinary weekly image queries, direct event-by-ID reads and sharing authorization unchanged. Availability alone may conservatively block authorized time for a missing or unparseable recurrence origin: apply existing visibility and membership checks first, keep a readable moved start's normal duration, and constrain an unreadable start to the requested day and known membership window. Deny unreadable membership bounds; strip titles, descriptions and locations from these placeholders. Parseable retired or stale origins remain excluded.
+
 When a rebuild produces identical pixels, adopt its freshly validated upload snapshot and recovery policy without another render. Keep exact occurrence-key checks and the conservative refusal when no safe rebuild budget remains.
 
 Queue one preview per affected calendar after an agent or intent batch finishes, including a turn whose later step failed after a real create. Reuse the entry in the add-event wizard and caller-initiated import batches. The wizard starts its one preview after the receipt attempt and does not wait for a slow picture note. Coalesce creation-related day/week renders within the current week; preserve explicit outside-week day reads even when a new event crosses the boundary. Duplicate-create receipts do not replay creation previews. Pass the captured batch clock into every initial read and rebuild, and queue the selected pin target before other calendars under the existing per-chat capacity limit.
@@ -19,7 +21,7 @@ Keep asynchronous rendering, durable delivery claims and unknown-upload behavior
 ## Ordered work
 
 - [x] Reproduce ordinary-preview pinning with a failing production-path test.
-- [x] Protect personal descriptions at group destinations and ignore malformed stored recurrence origins during reads.
+- [x] Protect personal descriptions at group destinations; preserve strict weekly recurrence eligibility and keep authorized availability conservative.
 - [x] Add timezone, overlap and recurrence regressions and the batch preview path.
 - [x] Add durable pin ownership, restart, failure and out-of-order regressions.
 - [x] Implement temporal styling and outlines; render synthetic before/after production-renderer proof.

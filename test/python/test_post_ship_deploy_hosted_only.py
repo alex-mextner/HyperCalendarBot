@@ -65,12 +65,12 @@ class HostedOnlyDeployTests(unittest.TestCase):
             .on(("bash",), AssertionError("local fallback was launched"))
         )
 
-    def test_absent_hosted_run_returns_pending_after_bounded_discovery_without_local_work(self):
+    def test_absent_hosted_run_requires_hosted_release_after_bounded_discovery_without_local_work(self):
         fake = self.forbid_local(FakeCommands(self.root))
         code, stdout, stderr = self.invoke(fake)
         self.assertEqual(code, 75, stderr)
         outcome = json.loads(stdout)
-        self.assertEqual((outcome["state"], outcome["target"]), ("hosted_pending", SHA))
+        self.assertEqual((outcome["state"], outcome["target"]), ("hosted_required", SHA))
         self.assertIn("local fallback disabled", outcome["reason"].lower())
         self.assertEqual(outcome, self.recorded())
         self.assertEqual(self.sleeps, [5, 5])
@@ -79,14 +79,14 @@ class HostedOnlyDeployTests(unittest.TestCase):
         for query in queries:
             self.assertEqual(query[query.index("--commit") + 1], SHA)
 
-    def test_proven_runner_unavailability_remains_pending_without_local_work(self):
+    def test_proven_runner_unavailability_requires_hosted_release_without_local_work(self):
         for mode in ("unavailable", "unavailable-with-skipped"):
             with self.subTest(mode=mode):
                 fake = self.forbid_local(FakeCommands(self.root, mode))
                 code, stdout, stderr = self.invoke(fake)
                 self.assertEqual(code, 75, stderr)
                 outcome = json.loads(stdout)
-                self.assertEqual(outcome["state"], "hosted_pending")
+                self.assertEqual(outcome["state"], "hosted_required")
                 self.assertIn("local fallback disabled", outcome["reason"].lower())
                 self.assertEqual(self.recorded(), outcome)
 
@@ -312,6 +312,30 @@ class HostedOnlyWrapperTests(unittest.TestCase):
         self.assertEqual(outcome.returncode, 0, outcome.stderr)
         self.assertEqual(events[2]["args"], ["42"])
         self.assertEqual(events[-1]["args"], ["--repo", str(root), "--pr", "42", "--sha", SHA])
+
+    def test_empty_and_help_invocations_delegate_exact_arguments_without_post_deploy(self):
+        for arguments, expected in (
+            ([], []),
+            (["--help"], ["--help"]),
+            (["--help", "argument with spaces", ""], ["--help", "argument with spaces", ""]),
+        ):
+            with self.subTest(arguments=arguments):
+                outcome, events, _, _ = self.run_wrapper(arguments)
+                self.assertEqual(outcome.returncode, 0, outcome.stderr)
+                self.assertEqual(events, [{"phase": "shared", "args": expected}])
+
+    def test_hosted_only_requires_numeric_pr_before_shared_options(self):
+        for arguments in (
+            ["--hosted-deploy-only"],
+            ["--task", "GH-1026", "42", "--hosted-deploy-only"],
+            ["--help", "--hosted-deploy-only"],
+        ):
+            with self.subTest(arguments=arguments):
+                outcome, events, _, work = self.run_wrapper(arguments)
+                self.assertEqual(outcome.returncode, 2, outcome.stderr)
+                self.assertEqual(events, [])
+                self.assertTrue(work.exists(), "invalid invocation cannot start shared shipping")
+                self.assertIn("--hosted-deploy-only requires a PR number", outcome.stderr)
 
     def test_stage_or_shared_refusal_prevents_post_deploy(self):
         for mode, code, phases in (

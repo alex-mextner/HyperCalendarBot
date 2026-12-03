@@ -387,8 +387,8 @@ def run_release(
             return result("superseded")
         if hosted_deploy_only:
             return result(
-                "hosted_pending",
-                reason="Hosted deployment required; local fallback disabled",
+                "hosted_required",
+                reason="Hosted deployment required; start or retry hosted CI; local fallback disabled",
             )
         result("local_verifying_and_deploying")
         run_local_fallback(repo, sha, acquired, call)
@@ -425,7 +425,7 @@ def main():
     parser.add_argument(
         "--hosted-deploy-only",
         action="store_true",
-        help="Wait for hosted deployment; never run the local build/deploy fallback",
+        help="Require hosted deployment; never run the local build/deploy fallback",
     )
     args = parser.parse_args()
     try:

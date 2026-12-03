@@ -109,7 +109,7 @@ function agendaForImage(
   occurrences: EventOccurrence[],
   lang: 'ru' | 'en',
 ): EventOccurrence[] {
-  const personalInGroup = ctx.isGroup && target.scope !== 'group';
+  const personalInGroup = (ctx.chatId < 0 || ctx.isGroup) && target.scope !== 'group';
   const agenda = enrichAgenda(
     occurrences,
     { userId: target.userId, language: lang, groupId: target.scope === 'group' ? ctx.groupChatId : undefined },
