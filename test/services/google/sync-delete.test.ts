@@ -61,6 +61,11 @@ function makeGoogle(pageSize = 250): GoogleDouble {
   };
 
   const api = {
+    getEvent: async (_calendarId: string, eventId: string): Promise<calendar_v3.Schema$Event> => {
+      const event = events.get(eventId);
+      if (!event) throw Object.assign(new Error('Not found'), { code: 404 });
+      return structuredClone(event);
+    },
     insertEvent: async (_calendarId: string, event: calendar_v3.Schema$Event) => touch(`g${events.size + 1}`, event),
     updateEvent: async (_calendarId: string, eventId: string, event: calendar_v3.Schema$Event) => touch(eventId, event),
     deleteEvent: async (_calendarId: string, eventId: string) => {
