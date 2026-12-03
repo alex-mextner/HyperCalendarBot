@@ -1209,4 +1209,31 @@ export const migrations: Migration[] = [
       db.exec('ALTER TABLE ai_usage_events ADD COLUMN credential_id TEXT');
     },
   },
+  {
+    name: '072_google_occurrence_push_attempts',
+    up(db) {
+      // One durable last attempt per native occurrence, including unknown responses. It is not a success log.
+      db.exec(`
+        CREATE TABLE google_occurrence_push_attempts (
+          event_id INTEGER PRIMARY KEY REFERENCES events(id) ON DELETE CASCADE,
+          user_id INTEGER NOT NULL REFERENCES users(telegram_id) ON DELETE CASCADE,
+          parent_event_id INTEGER NOT NULL REFERENCES events(id) ON DELETE CASCADE,
+          google_calendar_id TEXT NOT NULL,
+          google_event_id TEXT NOT NULL,
+          google_series_id TEXT NOT NULL,
+          original_start_at TEXT NOT NULL,
+          attempt_id TEXT NOT NULL,
+          content_json TEXT NOT NULL,
+          signing_key TEXT NOT NULL,
+          precondition_etag TEXT NOT NULL,
+          precondition_content_json TEXT NOT NULL,
+          acknowledged INTEGER NOT NULL CHECK (acknowledged IN (0, 1)),
+          retired INTEGER NOT NULL CHECK (retired IN (0, 1)),
+          cancelled_content_json TEXT,
+          cancelled_precondition_etag TEXT,
+          attempted_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+        )
+      `);
+    },
+  },
 ];

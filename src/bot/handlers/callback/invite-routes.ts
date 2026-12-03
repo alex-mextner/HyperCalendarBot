@@ -59,18 +59,29 @@ export function registerInviteRoutes(dispatch: CallbackDispatch, deps: CallbackR
     eventId: number,
     target: 'picker' | 'chat',
   ): Promise<void> {
+    const scope = ctx.chatId === user.telegram_id ? undefined : ctx.chatId;
+    const cancellationId = () => deps.opts.chatHistoryRepo?.latestCancellation(user.telegram_id, scope)?.id ?? 0;
+    const originCancellationId = cancellationId();
     const event = eventService.getEvent(eventId, user.telegram_id);
     if (!event) {
       await ctx.answer({ text: t(lang).callbackErrors.notFound });
       return;
     }
     await ctx.answer();
+    if (cancellationId() !== originCancellationId) return;
     await ctx.editText(t(lang).callbackErrors.invitePickContact(event.title), { parse_mode: 'HTML' });
     const { Keyboard } = await import('gramio');
+    if (cancellationId() !== originCancellationId) return;
+    const requestId = deps.opts.chatHistoryRepo?.recordPickerRequest(
+      user.telegram_id,
+      ctx.chatId ?? user.telegram_id,
+      eventId,
+    );
+    if (requestId === undefined) return;
     const kb =
       target === 'picker'
         ? new Keyboard()
-            .requestUsers(t(lang).callbackErrors.inviteSelectUser, eventId, {
+            .requestUsers(t(lang).callbackErrors.inviteSelectUser, requestId, {
               user_is_bot: false,
               max_quantity: 10,
               request_name: true,
@@ -79,7 +90,7 @@ export function registerInviteRoutes(dispatch: CallbackDispatch, deps: CallbackR
             .resized()
             .oneTime()
         : new Keyboard()
-            .requestChat(t(lang).callbackErrors.inviteSelectGroup, eventId, { chat_is_channel: false })
+            .requestChat(t(lang).callbackErrors.inviteSelectGroup, requestId, { chat_is_channel: false })
             .resized()
             .oneTime();
     await ctx.send(t(lang).callbackErrors.inviteTapButton, { reply_markup: kb });
