@@ -77,6 +77,10 @@ export function occurrenceToSummary(occ: EventOccurrence, timezone: string): Eve
   if (e.description) summary.description = e.description;
   if (e.location) summary.location = e.location;
   if (e.recurrence_rule) summary.recurrence_rule = e.recurrence_rule;
+  if (e.recurrence_rule || e.parent_event_id !== null) {
+    summary.parent_event_id = e.parent_event_id ?? e.id;
+    summary.original_start_at = e.original_start_at ?? occ.occurrence_start;
+  }
   return summary;
 }
 
@@ -93,7 +97,19 @@ export function eventToSummary(event: CalendarEvent, timezone: string): EventSum
   if (event.description) summary.description = event.description;
   if (event.location) summary.location = event.location;
   if (event.recurrence_rule) summary.recurrence_rule = event.recurrence_rule;
+  if (event.parent_event_id !== null && event.original_start_at) {
+    summary.parent_event_id = event.parent_event_id;
+    summary.original_start_at = event.original_start_at;
+  }
   return summary;
+}
+
+/** Tool arguments for one recurrence, including a move whose displayed date is different. */
+export function occurrenceIdentityParts(event: CalendarEvent, occurrenceStart?: string): string[] {
+  if (!event.recurrence_rule && event.parent_event_id === null) return [];
+  const original = event.original_start_at ?? occurrenceStart;
+  if (!original) return [];
+  return [`series_id: ${event.parent_event_id ?? event.id}`, `occurrence_start_at: ${original}`];
 }
 
 /**

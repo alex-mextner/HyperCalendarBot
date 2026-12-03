@@ -7,6 +7,7 @@ import { DatabaseService } from '../../../src/database/index.ts';
 import { currentChatTurn } from '../../../src/services/ai/chat-turn-context.ts';
 import { ConversationLogger } from '../../../src/services/conversation-logger.ts';
 import { cyrillicOption, fakeTelegram } from '../../helpers/ask-user-keyboard.ts';
+import { makeCallbackHandler, makeCallbackTap } from '../../helpers/callback-handler.ts';
 
 describe('chat logging when the connect-wizard state cannot be read (GH-519)', () => {
   test('the text is stored as the connect-wizard marker, stays in the chat and still reaches the next handler', async () => {
@@ -150,10 +151,107 @@ describe('chat logging of an ask_user answer', () => {
   const ASKER = 2002;
   const GROUP_CHAT = -100200;
 
+  test.each([true, false])('a rejected ask_user tap is audit-only (message present: %s)', async (hasMessage) => {
+    const db = new DatabaseService(':memory:');
+    const user = db.users.create({ telegram_id: ASKER, language: 'en', timezone: 'UTC' });
+    const logger = new ConversationLogger(db.chatHistory);
+    const oldRow = logger.logUserMessage(ASKER, 'Current request remains untouched');
+    const chatHistoryIds = new Map([[ASKER, oldRow]]);
+    let reservations = 0;
+    let continuations = 0;
+    const data = 'ai_btn:STALE ANSWER MUST NOT REENTER HISTORY';
+    const update: TelegramUpdate = {
+      update_id: 1,
+      callback_query: {
+        id: 'rejected-tap',
+        chat_instance: 'synthetic',
+        from: { id: ASKER, is_bot: false, first_name: 'Synthetic' },
+        data,
+        ...(hasMessage
+          ? {
+              message: {
+                message_id: 7,
+                date: 1,
+                chat: { id: ASKER, type: 'private' },
+                text: 'Old synthetic question',
+              },
+            }
+          : { inline_message_id: 'synthetic-inaccessible-message' }),
+      },
+    };
+    const logging = createChatLogging({
+      conversationLogger: logger,
+      actionLog: db.actionLog,
+      chatHistoryIds,
+      reserveChatTurn: (chatId, rowId) => {
+        reservations += 1;
+        return { chatId, rowId, release() {} };
+      },
+      isConnectWizardInput: () => false,
+      isAiQuestionActive: () => !hasMessage,
+    });
+    const handler = makeCallbackHandler({
+      isAiQuestionActive: () => !hasMessage,
+      onAiButtonClick: async () => {
+        continuations += 1;
+      },
+    });
+    const tap = makeCallbackTap(data, user);
+    Object.assign(tap.ctx, {
+      chatId: ASKER,
+      from: { id: ASKER },
+      message: hasMessage ? { id: 7, text: 'Old synthetic question', chat: { id: ASKER, type: 'private' } } : undefined,
+    });
+    const context = { dbUser: user, update };
+    const historyBefore = db.chatHistory.getRecent(ASKER, 30);
+    try {
+      await logging(context, async () => {
+        expect(currentChatTurn()).toBeUndefined();
+        await handler(tap.ctx);
+      });
+      expect(db.chatHistory.getRecent(ASKER, 30)).toEqual(historyBefore);
+      expect(chatHistoryIds.get(ASKER)).toBe(oldRow);
+      expect(Object.hasOwn(context, 'chatHistoryId')).toBe(false);
+      expect(reservations).toBe(0);
+      expect(continuations).toBe(0);
+      expect(tap.answer).toHaveBeenCalledTimes(1);
+      expect(tap.editText).not.toHaveBeenCalled();
+      const audit = db.actionLog.query({ user_id: ASKER, action_type: 'callback' });
+      expect(audit).toHaveLength(1);
+      expect(audit[0]).toMatchObject({
+        user_id: ASKER,
+        chat_id: ASKER,
+        action_name: 'ai_btn',
+        message_id: hasMessage ? 7 : null,
+        success: 0,
+        input_summary: null,
+        result_summary: 'Ignored inactive or inaccessible ask_user question',
+      });
+      expect(JSON.stringify(audit)).not.toContain('STALE ANSWER');
+      expect(update.callback_query?.data).toBe(data);
+    } finally {
+      db.db.close();
+    }
+  });
+
+  test('a stale Cancel tap is not saved as a new user turn', async () => {
+    expect(await logTap('ai_btn:Отмена', { group: false, active: false })).toEqual([]);
+  });
+
+  test('the Cancel acknowledgement does not reintroduce its old question after the boundary', async () => {
+    const rows = await logTap('ai_btn:Отмена', { group: false, cancel: true });
+    expect(rows.at(-1)?.content).not.toContain('OLD PENDING QUESTION');
+  });
+
   /** Runs one tap through the middleware and returns what chat_history stored. */
   async function logTap(
     data: string,
-    { group, keyboard }: { group: boolean; keyboard?: TelegramInlineKeyboardMarkup },
+    {
+      group,
+      keyboard,
+      active = true,
+      cancel = false,
+    }: { group: boolean; keyboard?: TelegramInlineKeyboardMarkup; active?: boolean; cancel?: boolean },
   ): Promise<{ role: string; content: string; chat_id: number | null }[]> {
     const db = new DatabaseService(':memory:');
     const user = db.users.create({ telegram_id: ASKER, language: 'ru', timezone: 'UTC' });
@@ -163,6 +261,7 @@ describe('chat logging of an ask_user answer', () => {
       chatHistoryIds: new Map<number, number>(),
       reserveChatTurn: (chatId, rowId) => ({ chatId, rowId, release() {} }),
       isConnectWizardInput: () => false,
+      isAiQuestionActive: () => active,
     });
     const update: TelegramUpdate = {
       update_id: 1,
@@ -180,7 +279,13 @@ describe('chat logging of an ask_user answer', () => {
         },
       },
     };
-    await logging({ dbUser: user, update }, async () => {});
+    const context = { dbUser: user, update, editText: async (_text: string) => {} };
+    await logging(context, async () => {
+      if (cancel) {
+        db.chatHistory.recordCancellation(ASKER);
+        await context.editText('OLD PENDING QUESTION\n\n✅ Отмена');
+      }
+    });
     const stored = db.db
       .query<{ role: string; content: string; chat_id: number | null }, []>(
         'SELECT role, content, chat_id FROM chat_history ORDER BY id',

@@ -5,6 +5,7 @@ import { format } from 'date-fns';
 import type { GroupChatRepository } from '../../database/repositories/group-chat.repository.ts';
 import type { UserRepository } from '../../database/repositories/user.repository.ts';
 import type { CalendarEvent, User } from '../../database/types.ts';
+import { readDialogueControl } from '../../services/ai/dialogue-control.ts';
 import { type EventMentionStore, InMemoryEventMentionStore } from '../../services/intent/event-mention-store.ts';
 import type { EventSummary } from '../../services/intent/variable-resolver.ts';
 import { resolveCity } from '../../services/timezone/city-resolver.ts';
@@ -242,12 +243,12 @@ async function admitGroupMessage(
   if (deps.groupChatRepo && (await tryHandleGroupTzInput(ctx, user.telegram_id, text, deps.groupChatRepo))) return null;
 
   const isReplyToBot = deps.botId !== undefined && ctx.replyMessage?.from?.id === deps.botId;
-  const botMention = deps.botUsername ? `@${deps.botUsername}` : '';
+  const botUsername = deps.botUsername ?? '';
   trackGroupSender(chatId, user, deps);
   const hasSession = deps.groupSessions?.hasActiveSession(chatId) ?? false;
 
   let isGroupSessionMessage = false;
-  if (!isReplyToBot && !isGroupRelevant(text, botMention)) {
+  if (!isReplyToBot && !isGroupRelevant(text, botUsername)) {
     if (!hasSession) return null; // No trigger, no session — skip
     // Session active but no keyword — tick and keep typing indicator running
     deps.groupSessions?.tick(chatId);
@@ -257,7 +258,7 @@ async function admitGroupMessage(
   // Only keyword-matched messages are checked (not reply/session).
   if (!isGroupSessionMessage && !isReplyToBot && (await rejectedByNli(text, chatId, deps))) return null;
 
-  const isExplicitMention = Boolean(botMention && text.includes(botMention));
+  const isExplicitMention = Boolean(botUsername && text.includes(`@${botUsername}`));
   return {
     isGroupSessionMessage,
     wasExplicitInvocation: isReplyToBot || isExplicitMention || startsWithCalendarAddress(text) || mentionsBot(text),
@@ -325,7 +326,8 @@ async function admitTextMessage(
   user: User,
   deps: MessageHandlerDeps,
 ): Promise<TextTurn | null> {
-  const text = ctx.text as string | undefined;
+  const rawText = ctx.text;
+  const text = (rawText && readDialogueControl(rawText)?.remainder) || rawText;
   // Don't handle commands
   if (!text || text.startsWith('/')) return null;
 

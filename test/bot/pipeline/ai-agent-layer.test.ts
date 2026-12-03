@@ -57,7 +57,12 @@ function makeAgent(toolCalls: AgentToolCallRecord[] = []): MockAgentLayerDeps['a
 
 function makeContextBuilder(): MockAgentLayerDeps['agentContextBuilder'] {
   return (_user: User, chatId: number, messageText: string): AgentContext =>
-    ({ user: makeUser(), chatId, messageText }) as AgentContext;
+    ({
+      user: makeUser(),
+      chatId,
+      messageText,
+      chatHistory: { latestCancellation: () => null },
+    }) as unknown as AgentContext;
 }
 
 function makeAnalyzeMock(): ReturnType<typeof mock<AnalyzeFn>> {
