@@ -22,6 +22,7 @@ import type { AgentContext } from '../../../../src/services/ai/types.ts';
 import { ConversationLogger } from '../../../../src/services/conversation-logger.ts';
 import { EventService } from '../../../../src/services/event/event-service.ts';
 import { HolidayService } from '../../../../src/services/holiday/holiday-service.ts';
+import { flushCreationPreviews } from '../../../../src/services/image/creation-preview.ts';
 import type { ImageRenderJob } from '../../../../src/worker/image-render.queue.ts';
 import { makeImageDelivery } from '../../../fixtures/image-delivery.ts';
 import { png } from '../../../fixtures/png.ts';
@@ -53,6 +54,7 @@ function setup(timezone = TIMEZONE, messageText = 'cancel all my English lessons
   const lesson = (startAt: string) =>
     eventService.createEvent({ user_id: USER_ID, title: 'English lesson', start_at: startAt, timezone });
   const renderedDates: string[] = [];
+  const renderedJobs: ImageRenderJob[] = [];
   const chatHistory = new ChatHistoryRepository(db);
   chatHistory.save(USER_ID, 'user', messageText);
   const ctx: AgentContext = {
@@ -72,12 +74,13 @@ function setup(timezone = TIMEZONE, messageText = 'cancel all my English lessons
       sendPhoto: async () => ({ message_id: 2 }),
     },
     imageDelivery: makeImageDelivery(async (job: ImageRenderJob) => {
+      renderedJobs.push(job);
       if (job.type === 'daily-agenda') renderedDates.push(job.data.date);
       return png();
     }).delivery,
   };
   ctx.dayReferences = resolveTurnDayReferences(messageText, chatHistory.getRecent(USER_ID, 30), new Date(), timezone);
-  return { ctx, lesson, renderedDates };
+  return { ctx, lesson, renderedDates, renderedJobs };
 }
 
 /** delete_event as it runs after the user tapped the bot's delete list for this event. */
@@ -202,9 +205,9 @@ test('a past day the user named as the one to change still yields to the upcomin
   expect(result.output).toContain('instead of the past day 2026-09-01');
 });
 
-test('a clock time alone names no day for the picture: a past-day picture still shows the change', async () => {
+test('a clock time alone redirects a creation preview into its current-week overview', async () => {
   // 23:45 is still ahead at 23:12 in Belgrade, so the day guard reads the message as today.
-  const { ctx, renderedDates } = setup(TIMEZONE, '23:45 call mom');
+  const { ctx, renderedDates, renderedJobs } = setup(TIMEZONE, '23:45 call mom');
   expect(ctx.dayReferences?.timeOnly).toBe(true);
   const created = await handleCreateEvent(ctx, { title: 'Call mom', start_at: '2026-09-27T21:45:00Z' });
   expect(created.success).toBe(true);
@@ -212,6 +215,56 @@ test('a clock time alone names no day for the picture: a past-day picture still 
   const result = await handleRenderDayImage(ctx, { date: '2026-09-01' });
   await ctx.imageDelivery!.whenIdle();
 
-  expect(renderedDates).toEqual(['2026-09-27']);
-  expect(result.output).toContain('instead of the past day 2026-09-01');
+  expect(renderedDates).toEqual([]);
+  expect(result.output).toBe(t('en').aiTools.meta.creationWeekPending);
+  await flushCreationPreviews(ctx);
+  await ctx.imageDelivery!.whenIdle();
+  expect(renderedJobs.map((job) => job.type)).toEqual(['weekly-overview']);
+  const week = renderedJobs[0];
+  if (week?.type !== 'weekly-overview') throw new Error('Expected the current-week preview');
+  expect(week.data.days.flatMap((day) => day.events).map((event) => event.title)).toEqual(['Call mom']);
+});
+
+test('a newly created event outside the current week gets a delivered, unpinned day preview', async () => {
+  const { ctx, renderedDates, renderedJobs } = setup(TIMEZONE, 'add a lesson and show that day');
+  const pins: number[] = [];
+  const unpins: number[] = [];
+  const sent: { chatId: number; file: File }[] = [];
+  const recordPin = async (_chatId: number, messageId: number): Promise<true> => {
+    pins.push(messageId);
+    return true;
+  };
+  ctx.sender!.pinChatMessage = recordPin;
+  ctx.imageDelivery!.attachTransport({
+    sendImage: async () => 99,
+    notify: async () => {},
+    pinMessage: recordPin,
+    unpinMessage: async (_chatId, messageId) => {
+      unpins.push(messageId);
+      return true;
+    },
+  });
+  ctx.sender!.sendPhoto = async (chatId, file) => {
+    sent.push({ chatId, file });
+    return { message_id: 42 };
+  };
+  const created = await handleCreateEvent(ctx, {
+    title: 'Next-week lesson',
+    start_at: '2026-09-29T09:00:00Z',
+  });
+  expect(created.success).toBe(true);
+  const result = await handleRenderDayImage(ctx, { date: '2026-09-29' });
+  await flushCreationPreviews(ctx);
+  await ctx.imageDelivery!.whenIdle();
+  expect(result.success).toBe(true);
+  expect(renderedDates).toEqual(['2026-09-29']);
+  expect(renderedJobs.map((job) => job.type)).toEqual(['daily-agenda']);
+  const day = renderedJobs[0];
+  if (day?.type !== 'daily-agenda') throw new Error('Expected the created event day');
+  expect(day.data.timedEvents.map((event) => event.title)).toEqual(['Next-week lesson']);
+  expect(sent).toHaveLength(1);
+  expect(sent[0]?.chatId).toBe(USER_ID);
+  expect(sent[0]?.file.type).toBe('image/png');
+  expect(pins).toEqual([]);
+  expect(unpins).toEqual([]);
 });

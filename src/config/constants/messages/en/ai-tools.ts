@@ -80,6 +80,9 @@ export const enAiTools = {
       deleteCancelled: '❌ Cancelled, nothing was deleted.',
       dayImageQueued: (date: string) =>
         `Day calendar image for ${date} is being prepared and will arrive in the chat as a separate message.`,
+      creationWeekPending: 'The current-week overview will be sent when this request finishes.',
+      creationWeekNeedsGroupTimezone: (count: number) =>
+        `${count === 1 ? 'Event saved' : 'Events saved'}. Set the group timezone in /settings to view the weekly overview.`,
       weekImageQueued: (week: string) =>
         `Weekly calendar image for ${week} is being prepared and will arrive in the chat as a separate message.`,
       monthImageQueued: (month: string) =>

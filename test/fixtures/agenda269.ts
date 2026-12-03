@@ -46,7 +46,7 @@ export function agendaOccurrences(): EventOccurrence[] {
       id: i + 1,
       title: `Synthetic session ${i + 1} <planning>`,
       description: 'DESCRIPTION_ONLY_TEXT <script>alert("fixture")</script> & notes',
-      location: i === 7 ? 'LongLocation'.repeat(35) : 'Studio <East> & conference room, second floor',
+      location: i === 0 || i === 7 ? 'LongLocation'.repeat(35) : 'Studio <East> & conference room, second floor',
       displayMetadata: { invitationStatus: 'Accepted: Alex & Sam; Pending: Jo <guest>' },
       all_day: i === 0 ? 1 : 0,
       start_at: '2026-03-11T09:00:00Z',

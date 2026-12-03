@@ -1,0 +1,78 @@
+{
+  "threshold": 4.5,
+  "min": 5.569678108742179,
+  "max": 5.708136776510689,
+  "sample_count": 25,
+  "method": "Browser computed colors and opacity with ancestor background composition. Visible past labels, titles and in-card text.",
+  "continuation": {
+    "label": "Continued",
+    "labelBottom": 198.59375,
+    "titleTop": 200.59375,
+    "titleText": "Overnight trip",
+    "overnightWordRectCount": 1,
+    "titleWidth": 103,
+    "titleScrollWidth": 103
+  },
+  "fontUsage": [
+    {
+      "familyName": "Noto Color Emoji",
+      "postScriptName": "NotoColorEmoji",
+      "isCustomFont": false,
+      "glyphCount": 2
+    },
+    {
+      "familyName": "Inter",
+      "postScriptName": "Inter-Regular",
+      "isCustomFont": true,
+      "glyphCount": 28
+    }
+  ],
+  "adaptive_layout": {
+    "dense-week": {
+      "footer_lists": 0,
+      "violations": [],
+      "modes": {
+        "text": 21,
+        "icons": 1,
+        "none": 1
+      }
+    },
+    "day": {
+      "footer_lists": 0,
+      "violations": [],
+      "modes": {
+        "none": 1,
+        "text": 2,
+        "inline-icons": 2,
+        "icons": 4
+      }
+    },
+    "month": {
+      "footer_lists": 0,
+      "violations": [],
+      "modes": {
+        "text": 3,
+        "icons": 12,
+        "none": 1
+      }
+    }
+  },
+  "self_invitation_compact_card": {
+    "scenario": "day",
+    "title": "Полчаса: проверить материалы",
+    "mode": "inline-icons",
+    "invitation_indicator_texts": [
+      "✅"
+    ],
+    "roster_count_displayed": false,
+    "rect_css_pixels": {
+      "x": 128,
+      "y": 785,
+      "width": 896,
+      "height": 60,
+      "right": 1024,
+      "bottom": 845
+    },
+    "detail_crop_contains_entire_card": true
+  }
+}

@@ -3,6 +3,7 @@ export interface Labels {
   tomorrow: string;
   noEvents: string;
   allDay: string;
+  continued: string;
   holiday: string;
   weekDaysShort: string[];
   weekDaysFull: string[];
@@ -16,6 +17,7 @@ const labelsDict: Record<string, Labels> = {
     tomorrow: 'Завтра',
     noEvents: 'Нет событий',
     allDay: 'Весь день',
+    continued: 'Продолжение',
     holiday: 'Праздник',
     weekDaysShort: ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'],
     weekDaysFull: ['Понедельник', 'Вторник', 'Среда', 'Четверг', 'Пятница', 'Суббота', 'Воскресенье'],
@@ -53,6 +55,7 @@ const labelsDict: Record<string, Labels> = {
     tomorrow: 'Tomorrow',
     noEvents: 'No events',
     allDay: 'All day',
+    continued: 'Continued',
     holiday: 'Holiday',
     weekDaysShort: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'],
     weekDaysFull: ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'],

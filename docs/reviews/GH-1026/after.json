@@ -1,0 +1,1733 @@
+{
+  "label": "after",
+  "baselineSha": "0850fd11830f3caa6d5759a61186618b9197eab3",
+  "synthetic": true,
+  "now": "2026-11-21T12:00:00.000Z",
+  "timezone": "Europe/Belgrade",
+  "weekStart": "2026-11-16",
+  "highlightedEventIds": [
+    5,
+    8
+  ],
+  "occurrences": [
+    {
+      "event": {
+        "id": 1,
+        "title": "Overnight trip",
+        "start_at": "2026-11-15T22:30:00Z",
+        "end_at": "2026-11-16T00:30:00Z",
+        "user_id": 123,
+        "description": null,
+        "category": null,
+        "all_day": 0,
+        "timezone": "Europe/Belgrade",
+        "location": null,
+        "recurrence_rule": null,
+        "recurrence_end_at": null,
+        "parent_event_id": null,
+        "original_start_at": null,
+        "is_cancelled": 0,
+        "is_deleted": 0,
+        "reminder_overrides": null,
+        "google_event_id": null,
+        "google_calendar_id": null,
+        "google_etag": null,
+        "sync_status": "local_only",
+        "sync_version": 0,
+        "owner_type": "user",
+        "group_id": null,
+        "created_by": 123,
+        "resolved_address": null,
+        "latitude": null,
+        "longitude": null,
+        "google_maps_url": null,
+        "location_verified": 0,
+        "venue_name": null,
+        "last_synced_at": null,
+        "created_at": "2026-11-01T00:00:00Z",
+        "updated_at": "2026-11-01T00:00:00Z"
+      },
+      "occurrence_start": "2026-11-15T22:30:00Z",
+      "occurrence_end": "2026-11-16T00:30:00Z",
+      "is_exception": false
+    },
+    {
+      "event": {
+        "id": 2,
+        "title": "Planning",
+        "start_at": "2026-11-16T09:00:00Z",
+        "end_at": "2026-11-16T10:00:00Z",
+        "user_id": 123,
+        "description": null,
+        "category": null,
+        "all_day": 0,
+        "timezone": "Europe/Belgrade",
+        "location": null,
+        "recurrence_rule": null,
+        "recurrence_end_at": null,
+        "parent_event_id": null,
+        "original_start_at": null,
+        "is_cancelled": 0,
+        "is_deleted": 0,
+        "reminder_overrides": null,
+        "google_event_id": null,
+        "google_calendar_id": null,
+        "google_etag": null,
+        "sync_status": "local_only",
+        "sync_version": 0,
+        "owner_type": "user",
+        "group_id": null,
+        "created_by": 123,
+        "resolved_address": null,
+        "latitude": null,
+        "longitude": null,
+        "google_maps_url": null,
+        "location_verified": 0,
+        "venue_name": null,
+        "last_synced_at": null,
+        "created_at": "2026-11-01T00:00:00Z",
+        "updated_at": "2026-11-01T00:00:00Z"
+      },
+      "occurrence_start": "2026-11-16T09:00:00Z",
+      "occurrence_end": "2026-11-16T10:00:00Z",
+      "is_exception": false
+    },
+    {
+      "event": {
+        "id": 3,
+        "title": "Workshop",
+        "start_at": "2026-11-17T10:00:00Z",
+        "end_at": "2026-11-17T12:00:00Z",
+        "user_id": 123,
+        "description": null,
+        "category": null,
+        "all_day": 0,
+        "timezone": "Europe/Belgrade",
+        "location": null,
+        "recurrence_rule": null,
+        "recurrence_end_at": null,
+        "parent_event_id": null,
+        "original_start_at": null,
+        "is_cancelled": 0,
+        "is_deleted": 0,
+        "reminder_overrides": null,
+        "google_event_id": null,
+        "google_calendar_id": null,
+        "google_etag": null,
+        "sync_status": "local_only",
+        "sync_version": 0,
+        "owner_type": "user",
+        "group_id": null,
+        "created_by": 123,
+        "resolved_address": null,
+        "latitude": null,
+        "longitude": null,
+        "google_maps_url": null,
+        "location_verified": 0,
+        "venue_name": null,
+        "last_synced_at": null,
+        "created_at": "2026-11-01T00:00:00Z",
+        "updated_at": "2026-11-01T00:00:00Z"
+      },
+      "occurrence_start": "2026-11-17T10:00:00Z",
+      "occurrence_end": "2026-11-17T12:00:00Z",
+      "is_exception": false
+    },
+    {
+      "event": {
+        "id": 4,
+        "title": "Conference",
+        "start_at": "2026-11-18T00:00:00Z",
+        "end_at": "2026-11-20T00:00:00Z",
+        "user_id": 123,
+        "description": null,
+        "category": null,
+        "all_day": 1,
+        "timezone": "Europe/Belgrade",
+        "location": null,
+        "recurrence_rule": null,
+        "recurrence_end_at": null,
+        "parent_event_id": null,
+        "original_start_at": null,
+        "is_cancelled": 0,
+        "is_deleted": 0,
+        "reminder_overrides": null,
+        "google_event_id": null,
+        "google_calendar_id": null,
+        "google_etag": null,
+        "sync_status": "local_only",
+        "sync_version": 0,
+        "owner_type": "user",
+        "group_id": null,
+        "created_by": 123,
+        "resolved_address": null,
+        "latitude": null,
+        "longitude": null,
+        "google_maps_url": null,
+        "location_verified": 0,
+        "venue_name": null,
+        "last_synced_at": null,
+        "created_at": "2026-11-01T00:00:00Z",
+        "updated_at": "2026-11-01T00:00:00Z"
+      },
+      "occurrence_start": "2026-11-18T00:00:00Z",
+      "occurrence_end": "2026-11-20T00:00:00Z",
+      "is_exception": false
+    },
+    {
+      "event": {
+        "id": 5,
+        "title": "New retrospective",
+        "start_at": "2026-11-20T09:00:00Z",
+        "end_at": "2026-11-20T10:00:00Z",
+        "user_id": 123,
+        "description": "Review decisions and agree on the next steps.",
+        "category": null,
+        "all_day": 0,
+        "timezone": "Europe/Belgrade",
+        "location": "Studio A",
+        "recurrence_rule": null,
+        "recurrence_end_at": null,
+        "parent_event_id": null,
+        "original_start_at": null,
+        "is_cancelled": 0,
+        "is_deleted": 0,
+        "reminder_overrides": null,
+        "google_event_id": null,
+        "google_calendar_id": null,
+        "google_etag": null,
+        "sync_status": "local_only",
+        "sync_version": 0,
+        "owner_type": "user",
+        "group_id": null,
+        "created_by": 123,
+        "resolved_address": null,
+        "latitude": null,
+        "longitude": null,
+        "google_maps_url": null,
+        "location_verified": 0,
+        "venue_name": null,
+        "last_synced_at": null,
+        "created_at": "2026-11-01T00:00:00Z",
+        "updated_at": "2026-11-01T00:00:00Z",
+        "displayMetadata": {
+          "invitationStatus": "Alex: ✅ Accepted; Sam: ⏳ Pending",
+          "invitationSummary": [
+            {
+              "status": "accepted",
+              "count": 1
+            },
+            {
+              "status": "pending",
+              "count": 1
+            }
+          ]
+        }
+      },
+      "occurrence_start": "2026-11-20T09:00:00Z",
+      "occurrence_end": "2026-11-20T10:00:00Z",
+      "is_exception": false
+    },
+    {
+      "event": {
+        "id": 6,
+        "title": "Breakfast",
+        "start_at": "2026-11-21T07:00:00Z",
+        "end_at": "2026-11-21T08:00:00Z",
+        "user_id": 123,
+        "description": null,
+        "category": null,
+        "all_day": 0,
+        "timezone": "Europe/Belgrade",
+        "location": null,
+        "recurrence_rule": null,
+        "recurrence_end_at": null,
+        "parent_event_id": null,
+        "original_start_at": null,
+        "is_cancelled": 0,
+        "is_deleted": 0,
+        "reminder_overrides": null,
+        "google_event_id": null,
+        "google_calendar_id": null,
+        "google_etag": null,
+        "sync_status": "local_only",
+        "sync_version": 0,
+        "owner_type": "user",
+        "group_id": null,
+        "created_by": 123,
+        "resolved_address": null,
+        "latitude": null,
+        "longitude": null,
+        "google_maps_url": null,
+        "location_verified": 0,
+        "venue_name": null,
+        "last_synced_at": null,
+        "created_at": "2026-11-01T00:00:00Z",
+        "updated_at": "2026-11-01T00:00:00Z"
+      },
+      "occurrence_start": "2026-11-21T07:00:00Z",
+      "occurrence_end": "2026-11-21T08:00:00Z",
+      "is_exception": false
+    },
+    {
+      "event": {
+        "id": 7,
+        "title": "Ongoing discussion",
+        "start_at": "2026-11-21T11:30:00Z",
+        "end_at": "2026-11-21T12:30:00Z",
+        "user_id": 123,
+        "description": null,
+        "category": null,
+        "all_day": 0,
+        "timezone": "Europe/Belgrade",
+        "location": null,
+        "recurrence_rule": null,
+        "recurrence_end_at": null,
+        "parent_event_id": null,
+        "original_start_at": null,
+        "is_cancelled": 0,
+        "is_deleted": 0,
+        "reminder_overrides": null,
+        "google_event_id": null,
+        "google_calendar_id": null,
+        "google_etag": null,
+        "sync_status": "local_only",
+        "sync_version": 0,
+        "owner_type": "user",
+        "group_id": null,
+        "created_by": 123,
+        "resolved_address": null,
+        "latitude": null,
+        "longitude": null,
+        "google_maps_url": null,
+        "location_verified": 0,
+        "venue_name": null,
+        "last_synced_at": null,
+        "created_at": "2026-11-01T00:00:00Z",
+        "updated_at": "2026-11-01T00:00:00Z"
+      },
+      "occurrence_start": "2026-11-21T11:30:00Z",
+      "occurrence_end": "2026-11-21T12:30:00Z",
+      "is_exception": false
+    },
+    {
+      "event": {
+        "id": 8,
+        "title": "New appointment",
+        "start_at": "2026-11-21T15:00:00Z",
+        "end_at": "2026-11-21T16:00:00Z",
+        "user_id": 123,
+        "description": "Bring the draft and discuss the release plan.",
+        "category": null,
+        "all_day": 0,
+        "timezone": "Europe/Belgrade",
+        "location": "Room B",
+        "recurrence_rule": null,
+        "recurrence_end_at": null,
+        "parent_event_id": null,
+        "original_start_at": null,
+        "is_cancelled": 0,
+        "is_deleted": 0,
+        "reminder_overrides": null,
+        "google_event_id": null,
+        "google_calendar_id": null,
+        "google_etag": null,
+        "sync_status": "local_only",
+        "sync_version": 0,
+        "owner_type": "user",
+        "group_id": null,
+        "created_by": 123,
+        "resolved_address": null,
+        "latitude": null,
+        "longitude": null,
+        "google_maps_url": null,
+        "location_verified": 0,
+        "venue_name": null,
+        "last_synced_at": null,
+        "created_at": "2026-11-01T00:00:00Z",
+        "updated_at": "2026-11-01T00:00:00Z",
+        "displayMetadata": {
+          "invitationStatus": "Alex: ✅ Accepted; Jo: ⏳ Pending",
+          "invitationSummary": [
+            {
+              "status": "accepted",
+              "count": 1
+            },
+            {
+              "status": "pending",
+              "count": 1
+            }
+          ]
+        }
+      },
+      "occurrence_start": "2026-11-21T15:00:00Z",
+      "occurrence_end": "2026-11-21T16:00:00Z",
+      "is_exception": false
+    },
+    {
+      "event": {
+        "id": 9,
+        "title": "Long walk",
+        "start_at": "2026-11-22T09:00:00Z",
+        "end_at": "2026-11-22T11:00:00Z",
+        "user_id": 123,
+        "description": null,
+        "category": null,
+        "all_day": 0,
+        "timezone": "Europe/Belgrade",
+        "location": null,
+        "recurrence_rule": null,
+        "recurrence_end_at": null,
+        "parent_event_id": null,
+        "original_start_at": null,
+        "is_cancelled": 0,
+        "is_deleted": 0,
+        "reminder_overrides": null,
+        "google_event_id": null,
+        "google_calendar_id": null,
+        "google_etag": null,
+        "sync_status": "local_only",
+        "sync_version": 0,
+        "owner_type": "user",
+        "group_id": null,
+        "created_by": 123,
+        "resolved_address": null,
+        "latitude": null,
+        "longitude": null,
+        "google_maps_url": null,
+        "location_verified": 0,
+        "venue_name": null,
+        "last_synced_at": null,
+        "created_at": "2026-11-01T00:00:00Z",
+        "updated_at": "2026-11-01T00:00:00Z"
+      },
+      "occurrence_start": "2026-11-22T09:00:00Z",
+      "occurrence_end": "2026-11-22T11:00:00Z",
+      "is_exception": false
+    }
+  ],
+  "renderer": "processRenderJob",
+  "hashes": {
+    "src/services/image/render-week.ts": "e383ecb8a83b5311f8b18311318079730a9ebdb5463dbe2a8e9711c6163d0b6b",
+    "src/services/image/data-mapper.ts": "b7a9586e02160f6f045e270675b1d9f28abd0ccae96e717ba841b72ae84f4c76",
+    "src/worker/templates/types.ts": "c06e33027e73a01e50378738238d71e28b6da26eed4d0c6e3389235c31b58e89",
+    "src/worker/templates/weekly-overview.ts": "15c6c070d2e230471870ac872f49904938c1eefb1bf3612a6bf2c2a384978b7e",
+    "src/worker/templates/event-details.ts": "e1c8c1ebef2898d60fa2beee18ede478d8fe97b9a8044957ebbf30a626f5a73b",
+    "src/worker/templates/daily-agenda.ts": "15bcf3813332995b9b9688ed14f56336f5fa7a58a888a906e68fbb3e34972255",
+    "src/worker/templates/monthly-calendar.ts": "00d26436389e710fc857793c656066f8ef814fca441fd79ccc726b402a069a52",
+    "src/worker/templates/event-card.ts": "d16262ff15a6ee83d80aaf0d47f27261c0b2305ad94af5df0848b1482e5b8887",
+    "src/services/event/week-window.ts": "836292253acd91926db4c72ae6ac4d17ba07145dcf84f4f5d1fa5585454f6de1",
+    "src/services/event/agenda-enrichment.ts": "d4bc26e98e5f7607115d72dce769398efcdc5806ab4251001d68a8047968b21f",
+    "src/database/types.ts": "237575bbfd4d6893ba0ab8ad23222948bb2ea940f51574c990cf173355387ad6",
+    "src/worker/templates/labels.ts": "d88094f0ef1226564671384c02fc2d9d3d71a42eab01b8509cb99a5e6908c7f4"
+  },
+  "data": {
+    "weekLabel": "November 16–22, 2026",
+    "days": [
+      {
+        "dayNumber": 16,
+        "dayName": "Mon",
+        "eventCount": 2,
+        "isWeekend": false,
+        "isPast": true,
+        "events": [
+          {
+            "id": 1,
+            "title": "Overnight trip",
+            "startMinutes": 0,
+            "endMinutes": 90,
+            "color": "#6366F1",
+            "isAllDay": false,
+            "isPast": true,
+            "isHighlighted": false,
+            "continuesFromPreviousDay": true
+          },
+          {
+            "id": 2,
+            "title": "Planning",
+            "startMinutes": 600,
+            "endMinutes": 660,
+            "color": "#EC4899",
+            "isAllDay": false,
+            "isPast": true,
+            "isHighlighted": false,
+            "continuesFromPreviousDay": false
+          }
+        ]
+      },
+      {
+        "dayNumber": 17,
+        "dayName": "Tue",
+        "eventCount": 1,
+        "isWeekend": false,
+        "isPast": true,
+        "events": [
+          {
+            "id": 3,
+            "title": "Workshop",
+            "startMinutes": 660,
+            "endMinutes": 780,
+            "color": "#6366F1",
+            "isAllDay": false,
+            "isPast": true,
+            "isHighlighted": false,
+            "continuesFromPreviousDay": false
+          }
+        ]
+      },
+      {
+        "dayNumber": 18,
+        "dayName": "Wed",
+        "eventCount": 1,
+        "isWeekend": false,
+        "isPast": true,
+        "events": [
+          {
+            "id": 4,
+            "title": "Conference",
+            "startMinutes": 0,
+            "endMinutes": 1440,
+            "color": "#6366F1",
+            "isAllDay": true,
+            "isPast": true,
+            "isHighlighted": false,
+            "continuesFromPreviousDay": false
+          }
+        ]
+      },
+      {
+        "dayNumber": 19,
+        "dayName": "Thu",
+        "eventCount": 1,
+        "isWeekend": false,
+        "isPast": true,
+        "events": [
+          {
+            "id": 4,
+            "title": "Conference",
+            "startMinutes": 0,
+            "endMinutes": 1440,
+            "color": "#6366F1",
+            "isAllDay": true,
+            "isPast": true,
+            "isHighlighted": false,
+            "continuesFromPreviousDay": false
+          }
+        ]
+      },
+      {
+        "dayNumber": 20,
+        "dayName": "Fri",
+        "eventCount": 1,
+        "isWeekend": false,
+        "isPast": true,
+        "events": [
+          {
+            "id": 5,
+            "title": "New retrospective",
+            "location": "Studio A",
+            "displayMetadata": {
+              "invitationStatus": "Alex: ✅ Accepted; Sam: ⏳ Pending",
+              "invitationSummary": [
+                {
+                  "status": "accepted",
+                  "count": 1
+                },
+                {
+                  "status": "pending",
+                  "count": 1
+                }
+              ]
+            },
+            "description": "Review decisions and agree on the next steps.",
+            "startMinutes": 600,
+            "endMinutes": 660,
+            "color": "#6366F1",
+            "isAllDay": false,
+            "isPast": true,
+            "isHighlighted": true,
+            "continuesFromPreviousDay": false
+          }
+        ]
+      },
+      {
+        "dayNumber": 21,
+        "dayName": "Sat",
+        "eventCount": 3,
+        "isWeekend": true,
+        "isPast": false,
+        "events": [
+          {
+            "id": 6,
+            "title": "Breakfast",
+            "startMinutes": 480,
+            "endMinutes": 540,
+            "color": "#6366F1",
+            "isAllDay": false,
+            "isPast": true,
+            "isHighlighted": false,
+            "continuesFromPreviousDay": false
+          },
+          {
+            "id": 7,
+            "title": "Ongoing discussion",
+            "startMinutes": 750,
+            "endMinutes": 810,
+            "color": "#EC4899",
+            "isAllDay": false,
+            "isPast": false,
+            "isHighlighted": false,
+            "continuesFromPreviousDay": false
+          },
+          {
+            "id": 8,
+            "title": "New appointment",
+            "location": "Room B",
+            "displayMetadata": {
+              "invitationStatus": "Alex: ✅ Accepted; Jo: ⏳ Pending",
+              "invitationSummary": [
+                {
+                  "status": "accepted",
+                  "count": 1
+                },
+                {
+                  "status": "pending",
+                  "count": 1
+                }
+              ]
+            },
+            "description": "Bring the draft and discuss the release plan.",
+            "startMinutes": 960,
+            "endMinutes": 1020,
+            "color": "#14B8A6",
+            "isAllDay": false,
+            "isPast": false,
+            "isHighlighted": true,
+            "continuesFromPreviousDay": false
+          }
+        ]
+      },
+      {
+        "dayNumber": 22,
+        "dayName": "Sun",
+        "eventCount": 1,
+        "isWeekend": true,
+        "isPast": false,
+        "events": [
+          {
+            "id": 9,
+            "title": "Long walk",
+            "startMinutes": 600,
+            "endMinutes": 720,
+            "color": "#6366F1",
+            "isAllDay": false,
+            "isPast": false,
+            "isHighlighted": false,
+            "continuesFromPreviousDay": false
+          }
+        ]
+      }
+    ],
+    "todayIndex": 5,
+    "theme": {
+      "name": "light",
+      "bg": "#F8F9FA",
+      "cardBg": "#FFFFFF",
+      "textPrimary": "#1A1A2E",
+      "textSecondary": "#6B7280",
+      "accent": "#6366F1",
+      "border": "#E5E7EB",
+      "eventColors": [
+        "#6366F1",
+        "#EC4899",
+        "#14B8A6",
+        "#F59E0B",
+        "#EF4444",
+        "#8B5CF6"
+      ]
+    },
+    "locale": "en"
+  },
+  "styles": {
+    "columns": [
+      {
+        "class": "day-column day-column--past",
+        "opacity": "1",
+        "background": "rgba(229, 231, 235, 0.25)"
+      },
+      {
+        "class": "day-column day-column--past",
+        "opacity": "1",
+        "background": "rgba(229, 231, 235, 0.25)"
+      },
+      {
+        "class": "day-column day-column--past",
+        "opacity": "1",
+        "background": "rgba(229, 231, 235, 0.25)"
+      },
+      {
+        "class": "day-column day-column--past",
+        "opacity": "1",
+        "background": "rgba(229, 231, 235, 0.25)"
+      },
+      {
+        "class": "day-column day-column--past",
+        "opacity": "1",
+        "background": "rgba(229, 231, 235, 0.25)"
+      },
+      {
+        "class": "day-column day-column--weekend",
+        "opacity": "1",
+        "background": "rgba(229, 231, 235, 0.082)"
+      },
+      {
+        "class": "day-column day-column--weekend",
+        "opacity": "1",
+        "background": "rgba(229, 231, 235, 0.082)"
+      }
+    ],
+    "pills": [
+      {
+        "title": "Overnight trip",
+        "timeLabel": "Continued",
+        "class": "event-pill event-pill--past",
+        "opacity": "1",
+        "background": "rgba(229, 231, 235, 0.2)",
+        "outlineStyle": "none",
+        "outlineWidth": "3px",
+        "outlineColor": "color(srgb 0.356078 0.378039 0.437647)",
+        "titleMetric": {
+          "text": "Overnight trip",
+          "class": "event-pill__title",
+          "color": "color(srgb 0.356078 0.378039 0.437647)",
+          "fontSize": "14px",
+          "effectiveOpacity": 1,
+          "effectiveText": [
+            91,
+            96,
+            112,
+            1
+          ],
+          "background": [
+            240.1835294117647,
+            241.58588235294118,
+            243.98823529411766,
+            1
+          ],
+          "contrastRatio": 5.569678108742179
+        },
+        "timeMetric": {
+          "text": "Continued",
+          "class": "event-pill__time",
+          "color": "color(srgb 0.356078 0.378039 0.437647)",
+          "fontSize": "12px",
+          "effectiveOpacity": 1,
+          "effectiveText": [
+            91,
+            96,
+            112,
+            1
+          ],
+          "background": [
+            240.1835294117647,
+            241.58588235294118,
+            243.98823529411766,
+            1
+          ],
+          "contrastRatio": 5.569678108742179
+        }
+      },
+      {
+        "title": "Planning",
+        "timeLabel": "10:00",
+        "class": "event-pill event-pill--past",
+        "opacity": "1",
+        "background": "rgba(229, 231, 235, 0.2)",
+        "outlineStyle": "none",
+        "outlineWidth": "3px",
+        "outlineColor": "color(srgb 0.356078 0.378039 0.437647)",
+        "titleMetric": {
+          "text": "Planning",
+          "class": "event-pill__title",
+          "color": "color(srgb 0.356078 0.378039 0.437647)",
+          "fontSize": "14px",
+          "effectiveOpacity": 1,
+          "effectiveText": [
+            91,
+            96,
+            112,
+            1
+          ],
+          "background": [
+            240.1835294117647,
+            241.58588235294118,
+            243.98823529411766,
+            1
+          ],
+          "contrastRatio": 5.569678108742179
+        },
+        "timeMetric": {
+          "text": "10:00",
+          "class": "event-pill__time",
+          "color": "color(srgb 0.356078 0.378039 0.437647)",
+          "fontSize": "12px",
+          "effectiveOpacity": 1,
+          "effectiveText": [
+            91,
+            96,
+            112,
+            1
+          ],
+          "background": [
+            240.1835294117647,
+            241.58588235294118,
+            243.98823529411766,
+            1
+          ],
+          "contrastRatio": 5.569678108742179
+        }
+      },
+      {
+        "title": "Workshop",
+        "timeLabel": "11:00",
+        "class": "event-pill event-pill--past",
+        "opacity": "1",
+        "background": "rgba(229, 231, 235, 0.2)",
+        "outlineStyle": "none",
+        "outlineWidth": "3px",
+        "outlineColor": "color(srgb 0.356078 0.378039 0.437647)",
+        "titleMetric": {
+          "text": "Workshop",
+          "class": "event-pill__title",
+          "color": "color(srgb 0.356078 0.378039 0.437647)",
+          "fontSize": "14px",
+          "effectiveOpacity": 1,
+          "effectiveText": [
+            91,
+            96,
+            112,
+            1
+          ],
+          "background": [
+            240.1835294117647,
+            241.58588235294118,
+            243.98823529411766,
+            1
+          ],
+          "contrastRatio": 5.569678108742179
+        },
+        "timeMetric": {
+          "text": "11:00",
+          "class": "event-pill__time",
+          "color": "color(srgb 0.356078 0.378039 0.437647)",
+          "fontSize": "12px",
+          "effectiveOpacity": 1,
+          "effectiveText": [
+            91,
+            96,
+            112,
+            1
+          ],
+          "background": [
+            240.1835294117647,
+            241.58588235294118,
+            243.98823529411766,
+            1
+          ],
+          "contrastRatio": 5.569678108742179
+        }
+      },
+      {
+        "title": "Conference",
+        "timeLabel": null,
+        "class": "event-pill event-pill--past",
+        "opacity": "1",
+        "background": "rgba(229, 231, 235, 0.2)",
+        "outlineStyle": "none",
+        "outlineWidth": "3px",
+        "outlineColor": "color(srgb 0.356078 0.378039 0.437647)",
+        "titleMetric": {
+          "text": "Conference",
+          "class": "event-pill__title",
+          "color": "color(srgb 0.356078 0.378039 0.437647)",
+          "fontSize": "14px",
+          "effectiveOpacity": 1,
+          "effectiveText": [
+            91,
+            96,
+            112,
+            1
+          ],
+          "background": [
+            240.1835294117647,
+            241.58588235294118,
+            243.98823529411766,
+            1
+          ],
+          "contrastRatio": 5.569678108742179
+        },
+        "timeMetric": null
+      },
+      {
+        "title": "Conference",
+        "timeLabel": null,
+        "class": "event-pill event-pill--past",
+        "opacity": "1",
+        "background": "rgba(229, 231, 235, 0.2)",
+        "outlineStyle": "none",
+        "outlineWidth": "3px",
+        "outlineColor": "color(srgb 0.356078 0.378039 0.437647)",
+        "titleMetric": {
+          "text": "Conference",
+          "class": "event-pill__title",
+          "color": "color(srgb 0.356078 0.378039 0.437647)",
+          "fontSize": "14px",
+          "effectiveOpacity": 1,
+          "effectiveText": [
+            91,
+            96,
+            112,
+            1
+          ],
+          "background": [
+            240.1835294117647,
+            241.58588235294118,
+            243.98823529411766,
+            1
+          ],
+          "contrastRatio": 5.569678108742179
+        },
+        "timeMetric": null
+      },
+      {
+        "title": "New retrospective",
+        "timeLabel": "10:00",
+        "class": "event-pill event-pill--past event-pill--highlighted",
+        "opacity": "1",
+        "background": "rgba(229, 231, 235, 0.2)",
+        "outlineStyle": "solid",
+        "outlineWidth": "2px",
+        "outlineColor": "rgb(99, 102, 241)",
+        "titleMetric": {
+          "text": "New retrospective",
+          "class": "event-pill__title",
+          "color": "color(srgb 0.356078 0.378039 0.437647)",
+          "fontSize": "14px",
+          "effectiveOpacity": 1,
+          "effectiveText": [
+            91,
+            96,
+            112,
+            1
+          ],
+          "background": [
+            240.1835294117647,
+            241.58588235294118,
+            243.98823529411766,
+            1
+          ],
+          "contrastRatio": 5.569678108742179
+        },
+        "timeMetric": {
+          "text": "10:00",
+          "class": "event-pill__time",
+          "color": "color(srgb 0.356078 0.378039 0.437647)",
+          "fontSize": "12px",
+          "effectiveOpacity": 1,
+          "effectiveText": [
+            91,
+            96,
+            112,
+            1
+          ],
+          "background": [
+            240.1835294117647,
+            241.58588235294118,
+            243.98823529411766,
+            1
+          ],
+          "contrastRatio": 5.569678108742179
+        }
+      },
+      {
+        "title": "Breakfast",
+        "timeLabel": "08:00",
+        "class": "event-pill event-pill--past",
+        "opacity": "1",
+        "background": "rgba(229, 231, 235, 0.2)",
+        "outlineStyle": "none",
+        "outlineWidth": "3px",
+        "outlineColor": "color(srgb 0.356078 0.378039 0.437647)",
+        "titleMetric": {
+          "text": "Breakfast",
+          "class": "event-pill__title",
+          "color": "color(srgb 0.356078 0.378039 0.437647)",
+          "fontSize": "14px",
+          "effectiveOpacity": 1,
+          "effectiveText": [
+            91,
+            96,
+            112,
+            1
+          ],
+          "background": [
+            243.28,
+            244.0141176470588,
+            245.74823529411765,
+            1
+          ],
+          "contrastRatio": 5.695361196964247
+        },
+        "timeMetric": {
+          "text": "08:00",
+          "class": "event-pill__time",
+          "color": "color(srgb 0.356078 0.378039 0.437647)",
+          "fontSize": "12px",
+          "effectiveOpacity": 1,
+          "effectiveText": [
+            91,
+            96,
+            112,
+            1
+          ],
+          "background": [
+            243.28,
+            244.0141176470588,
+            245.74823529411765,
+            1
+          ],
+          "contrastRatio": 5.695361196964247
+        }
+      },
+      {
+        "title": "Ongoing discussion",
+        "timeLabel": "12:30",
+        "class": "event-pill",
+        "opacity": "1",
+        "background": "rgba(236, 72, 153, 0.094)",
+        "outlineStyle": "none",
+        "outlineWidth": "3px",
+        "outlineColor": "rgb(236, 72, 153)",
+        "titleMetric": {
+          "text": "Ongoing discussion",
+          "class": "event-pill__title",
+          "color": "rgb(236, 72, 153)",
+          "fontSize": "14px",
+          "effectiveOpacity": 1,
+          "effectiveText": [
+            236,
+            72,
+            153,
+            1
+          ],
+          "background": [
+            245.41411764705882,
+            231.18657439446366,
+            239.07667820069204,
+            1
+          ],
+          "contrastRatio": 2.955568649503224
+        },
+        "timeMetric": {
+          "text": "12:30",
+          "class": "event-pill__time",
+          "color": "rgb(236, 72, 153)",
+          "fontSize": "12px",
+          "effectiveOpacity": 0.8,
+          "effectiveText": [
+            237.88282352941178,
+            103.83731487889273,
+            170.2153356401384,
+            1
+          ],
+          "background": [
+            245.41411764705882,
+            231.18657439446366,
+            239.07667820069204,
+            1
+          ],
+          "contrastRatio": 2.4482923513187687
+        }
+      },
+      {
+        "title": "New appointment",
+        "timeLabel": "16:00",
+        "class": "event-pill event-pill--highlighted",
+        "opacity": "1",
+        "background": "rgba(20, 184, 166, 0.094)",
+        "outlineStyle": "solid",
+        "outlineWidth": "2px",
+        "outlineColor": "rgb(99, 102, 241)",
+        "titleMetric": {
+          "text": "New appointment",
+          "class": "event-pill__title",
+          "color": "rgb(20, 184, 166)",
+          "fontSize": "14px",
+          "effectiveOpacity": 1,
+          "effectiveText": [
+            20,
+            184,
+            166,
+            1
+          ],
+          "background": [
+            225.3670588235294,
+            241.25716262975777,
+            241.05314878892733,
+            1
+          ],
+          "contrastRatio": 2.1450319173469836
+        },
+        "timeMetric": {
+          "text": "16:00",
+          "class": "event-pill__time",
+          "color": "rgb(20, 184, 166)",
+          "fontSize": "12px",
+          "effectiveOpacity": 0.8,
+          "effectiveText": [
+            61.07341176470587,
+            195.45143252595156,
+            181.01062975778547,
+            1
+          ],
+          "background": [
+            225.3670588235294,
+            241.25716262975777,
+            241.05314878892733,
+            1
+          ],
+          "contrastRatio": 1.8631872047933675
+        }
+      },
+      {
+        "title": "Long walk",
+        "timeLabel": "10:00",
+        "class": "event-pill",
+        "opacity": "1",
+        "background": "rgba(99, 102, 241, 0.094)",
+        "outlineStyle": "none",
+        "outlineWidth": "3px",
+        "outlineColor": "rgb(99, 102, 241)",
+        "titleMetric": {
+          "text": "Long walk",
+          "class": "event-pill__title",
+          "color": "rgb(99, 102, 241)",
+          "fontSize": "14px",
+          "effectiveOpacity": 1,
+          "effectiveText": [
+            99,
+            102,
+            241,
+            1
+          ],
+          "background": [
+            232.42588235294116,
+            234.198339100346,
+            248.01785467128028,
+            1
+          ],
+          "contrastRatio": 3.742160794538043
+        },
+        "timeMetric": {
+          "text": "10:00",
+          "class": "event-pill__time",
+          "color": "rgb(99, 102, 241)",
+          "fontSize": "12px",
+          "effectiveOpacity": 0.8,
+          "effectiveText": [
+            125.68517647058823,
+            128.4396678200692,
+            242.40357093425604,
+            1
+          ],
+          "background": [
+            232.42588235294116,
+            234.198339100346,
+            248.01785467128028,
+            1
+          ],
+          "contrastRatio": 2.801399349656771
+        }
+      }
+    ],
+    "footerLists": 0,
+    "details": [
+      {
+        "title": "New retrospective",
+        "class": "event-pill event-pill--past event-pill--highlighted",
+        "color": "color(srgb 0.356078 0.378039 0.437647)",
+        "height": 272.03125,
+        "width": 102.71875,
+        "textMode": "flex",
+        "compactMode": "none"
+      },
+      {
+        "title": "New appointment",
+        "class": "event-pill event-pill--highlighted",
+        "color": "rgb(20, 184, 166)",
+        "height": 116.703125,
+        "width": 102.71875,
+        "textMode": "flex",
+        "compactMode": "none"
+      }
+    ],
+    "pastText": [
+      {
+        "text": "Mon",
+        "class": "day-column__name",
+        "color": "color(srgb 0.356078 0.378039 0.437647)",
+        "fontSize": "13px",
+        "effectiveOpacity": 1,
+        "effectiveText": [
+          91,
+          96,
+          112,
+          1
+        ],
+        "background": [
+          242.72941176470587,
+          244.48235294117646,
+          246.23529411764704,
+          1
+        ],
+        "contrastRatio": 5.708136776510689
+      },
+      {
+        "text": "16",
+        "class": "day-column__number",
+        "color": "color(srgb 0.356078 0.378039 0.437647)",
+        "fontSize": "22px",
+        "effectiveOpacity": 1,
+        "effectiveText": [
+          91,
+          96,
+          112,
+          1
+        ],
+        "background": [
+          242.72941176470587,
+          244.48235294117646,
+          246.23529411764704,
+          1
+        ],
+        "contrastRatio": 5.708136776510689
+      },
+      {
+        "text": "Continued",
+        "class": "event-pill__time",
+        "color": "color(srgb 0.356078 0.378039 0.437647)",
+        "fontSize": "12px",
+        "effectiveOpacity": 1,
+        "effectiveText": [
+          91,
+          96,
+          112,
+          1
+        ],
+        "background": [
+          240.1835294117647,
+          241.58588235294118,
+          243.98823529411766,
+          1
+        ],
+        "contrastRatio": 5.569678108742179
+      },
+      {
+        "text": "Overnight trip",
+        "class": "event-pill__title",
+        "color": "color(srgb 0.356078 0.378039 0.437647)",
+        "fontSize": "14px",
+        "effectiveOpacity": 1,
+        "effectiveText": [
+          91,
+          96,
+          112,
+          1
+        ],
+        "background": [
+          240.1835294117647,
+          241.58588235294118,
+          243.98823529411766,
+          1
+        ],
+        "contrastRatio": 5.569678108742179
+      },
+      {
+        "text": "10:00",
+        "class": "event-pill__time",
+        "color": "color(srgb 0.356078 0.378039 0.437647)",
+        "fontSize": "12px",
+        "effectiveOpacity": 1,
+        "effectiveText": [
+          91,
+          96,
+          112,
+          1
+        ],
+        "background": [
+          240.1835294117647,
+          241.58588235294118,
+          243.98823529411766,
+          1
+        ],
+        "contrastRatio": 5.569678108742179
+      },
+      {
+        "text": "Planning",
+        "class": "event-pill__title",
+        "color": "color(srgb 0.356078 0.378039 0.437647)",
+        "fontSize": "14px",
+        "effectiveOpacity": 1,
+        "effectiveText": [
+          91,
+          96,
+          112,
+          1
+        ],
+        "background": [
+          240.1835294117647,
+          241.58588235294118,
+          243.98823529411766,
+          1
+        ],
+        "contrastRatio": 5.569678108742179
+      },
+      {
+        "text": "Tue",
+        "class": "day-column__name",
+        "color": "color(srgb 0.356078 0.378039 0.437647)",
+        "fontSize": "13px",
+        "effectiveOpacity": 1,
+        "effectiveText": [
+          91,
+          96,
+          112,
+          1
+        ],
+        "background": [
+          242.72941176470587,
+          244.48235294117646,
+          246.23529411764704,
+          1
+        ],
+        "contrastRatio": 5.708136776510689
+      },
+      {
+        "text": "17",
+        "class": "day-column__number",
+        "color": "color(srgb 0.356078 0.378039 0.437647)",
+        "fontSize": "22px",
+        "effectiveOpacity": 1,
+        "effectiveText": [
+          91,
+          96,
+          112,
+          1
+        ],
+        "background": [
+          242.72941176470587,
+          244.48235294117646,
+          246.23529411764704,
+          1
+        ],
+        "contrastRatio": 5.708136776510689
+      },
+      {
+        "text": "11:00",
+        "class": "event-pill__time",
+        "color": "color(srgb 0.356078 0.378039 0.437647)",
+        "fontSize": "12px",
+        "effectiveOpacity": 1,
+        "effectiveText": [
+          91,
+          96,
+          112,
+          1
+        ],
+        "background": [
+          240.1835294117647,
+          241.58588235294118,
+          243.98823529411766,
+          1
+        ],
+        "contrastRatio": 5.569678108742179
+      },
+      {
+        "text": "Workshop",
+        "class": "event-pill__title",
+        "color": "color(srgb 0.356078 0.378039 0.437647)",
+        "fontSize": "14px",
+        "effectiveOpacity": 1,
+        "effectiveText": [
+          91,
+          96,
+          112,
+          1
+        ],
+        "background": [
+          240.1835294117647,
+          241.58588235294118,
+          243.98823529411766,
+          1
+        ],
+        "contrastRatio": 5.569678108742179
+      },
+      {
+        "text": "Wed",
+        "class": "day-column__name",
+        "color": "color(srgb 0.356078 0.378039 0.437647)",
+        "fontSize": "13px",
+        "effectiveOpacity": 1,
+        "effectiveText": [
+          91,
+          96,
+          112,
+          1
+        ],
+        "background": [
+          242.72941176470587,
+          244.48235294117646,
+          246.23529411764704,
+          1
+        ],
+        "contrastRatio": 5.708136776510689
+      },
+      {
+        "text": "18",
+        "class": "day-column__number",
+        "color": "color(srgb 0.356078 0.378039 0.437647)",
+        "fontSize": "22px",
+        "effectiveOpacity": 1,
+        "effectiveText": [
+          91,
+          96,
+          112,
+          1
+        ],
+        "background": [
+          242.72941176470587,
+          244.48235294117646,
+          246.23529411764704,
+          1
+        ],
+        "contrastRatio": 5.708136776510689
+      },
+      {
+        "text": "Conference",
+        "class": "event-pill__title",
+        "color": "color(srgb 0.356078 0.378039 0.437647)",
+        "fontSize": "14px",
+        "effectiveOpacity": 1,
+        "effectiveText": [
+          91,
+          96,
+          112,
+          1
+        ],
+        "background": [
+          240.1835294117647,
+          241.58588235294118,
+          243.98823529411766,
+          1
+        ],
+        "contrastRatio": 5.569678108742179
+      },
+      {
+        "text": "Thu",
+        "class": "day-column__name",
+        "color": "color(srgb 0.356078 0.378039 0.437647)",
+        "fontSize": "13px",
+        "effectiveOpacity": 1,
+        "effectiveText": [
+          91,
+          96,
+          112,
+          1
+        ],
+        "background": [
+          242.72941176470587,
+          244.48235294117646,
+          246.23529411764704,
+          1
+        ],
+        "contrastRatio": 5.708136776510689
+      },
+      {
+        "text": "19",
+        "class": "day-column__number",
+        "color": "color(srgb 0.356078 0.378039 0.437647)",
+        "fontSize": "22px",
+        "effectiveOpacity": 1,
+        "effectiveText": [
+          91,
+          96,
+          112,
+          1
+        ],
+        "background": [
+          242.72941176470587,
+          244.48235294117646,
+          246.23529411764704,
+          1
+        ],
+        "contrastRatio": 5.708136776510689
+      },
+      {
+        "text": "Conference",
+        "class": "event-pill__title",
+        "color": "color(srgb 0.356078 0.378039 0.437647)",
+        "fontSize": "14px",
+        "effectiveOpacity": 1,
+        "effectiveText": [
+          91,
+          96,
+          112,
+          1
+        ],
+        "background": [
+          240.1835294117647,
+          241.58588235294118,
+          243.98823529411766,
+          1
+        ],
+        "contrastRatio": 5.569678108742179
+      },
+      {
+        "text": "Fri",
+        "class": "day-column__name",
+        "color": "color(srgb 0.356078 0.378039 0.437647)",
+        "fontSize": "13px",
+        "effectiveOpacity": 1,
+        "effectiveText": [
+          91,
+          96,
+          112,
+          1
+        ],
+        "background": [
+          242.72941176470587,
+          244.48235294117646,
+          246.23529411764704,
+          1
+        ],
+        "contrastRatio": 5.708136776510689
+      },
+      {
+        "text": "20",
+        "class": "day-column__number",
+        "color": "color(srgb 0.356078 0.378039 0.437647)",
+        "fontSize": "22px",
+        "effectiveOpacity": 1,
+        "effectiveText": [
+          91,
+          96,
+          112,
+          1
+        ],
+        "background": [
+          242.72941176470587,
+          244.48235294117646,
+          246.23529411764704,
+          1
+        ],
+        "contrastRatio": 5.708136776510689
+      },
+      {
+        "text": "10:00",
+        "class": "event-pill__time",
+        "color": "color(srgb 0.356078 0.378039 0.437647)",
+        "fontSize": "12px",
+        "effectiveOpacity": 1,
+        "effectiveText": [
+          91,
+          96,
+          112,
+          1
+        ],
+        "background": [
+          240.1835294117647,
+          241.58588235294118,
+          243.98823529411766,
+          1
+        ],
+        "contrastRatio": 5.569678108742179
+      },
+      {
+        "text": "New retrospective",
+        "class": "event-pill__title",
+        "color": "color(srgb 0.356078 0.378039 0.437647)",
+        "fontSize": "14px",
+        "effectiveOpacity": 1,
+        "effectiveText": [
+          91,
+          96,
+          112,
+          1
+        ],
+        "background": [
+          240.1835294117647,
+          241.58588235294118,
+          243.98823529411766,
+          1
+        ],
+        "contrastRatio": 5.569678108742179
+      },
+      {
+        "text": "Alex: ✅ Accepted; Sam: ⏳ Pending",
+        "class": "event-card-details__row event-card-details__row--invitation",
+        "color": "color(srgb 0.356078 0.378039 0.437647)",
+        "fontSize": "14px",
+        "effectiveOpacity": 1,
+        "effectiveText": [
+          91,
+          96,
+          112,
+          1
+        ],
+        "background": [
+          240.1835294117647,
+          241.58588235294118,
+          243.98823529411766,
+          1
+        ],
+        "contrastRatio": 5.569678108742179
+      },
+      {
+        "text": "Studio A",
+        "class": "event-card-details__row event-card-details__row--location",
+        "color": "color(srgb 0.356078 0.378039 0.437647)",
+        "fontSize": "14px",
+        "effectiveOpacity": 1,
+        "effectiveText": [
+          91,
+          96,
+          112,
+          1
+        ],
+        "background": [
+          240.1835294117647,
+          241.58588235294118,
+          243.98823529411766,
+          1
+        ],
+        "contrastRatio": 5.569678108742179
+      },
+      {
+        "text": "Review decisions and agree on the next steps.",
+        "class": "event-card-details__row event-card-details__row--description",
+        "color": "color(srgb 0.356078 0.378039 0.437647)",
+        "fontSize": "14px",
+        "effectiveOpacity": 1,
+        "effectiveText": [
+          91,
+          96,
+          112,
+          1
+        ],
+        "background": [
+          240.1835294117647,
+          241.58588235294118,
+          243.98823529411766,
+          1
+        ],
+        "contrastRatio": 5.569678108742179
+      },
+      {
+        "text": "08:00",
+        "class": "event-pill__time",
+        "color": "color(srgb 0.356078 0.378039 0.437647)",
+        "fontSize": "12px",
+        "effectiveOpacity": 1,
+        "effectiveText": [
+          91,
+          96,
+          112,
+          1
+        ],
+        "background": [
+          243.28,
+          244.0141176470588,
+          245.74823529411765,
+          1
+        ],
+        "contrastRatio": 5.695361196964247
+      },
+      {
+        "text": "Breakfast",
+        "class": "event-pill__title",
+        "color": "color(srgb 0.356078 0.378039 0.437647)",
+        "fontSize": "14px",
+        "effectiveOpacity": 1,
+        "effectiveText": [
+          91,
+          96,
+          112,
+          1
+        ],
+        "background": [
+          243.28,
+          244.0141176470588,
+          245.74823529411765,
+          1
+        ],
+        "contrastRatio": 5.695361196964247
+      }
+    ],
+    "continuation": {
+      "label": "Continued",
+      "labelBottom": 198.59375,
+      "titleTop": 200.59375,
+      "titleText": "Overnight trip",
+      "overnightWordRectCount": 1,
+      "titleWidth": 103,
+      "titleScrollWidth": 103
+    }
+  },
+  "fontEnvironment": {
+    "captured_at": "2026-11-21T15:45:35.688327+00:00",
+    "source_container": "hypercal-bot",
+    "source_operation": "read-only docker exec sha256sum and cat; production fontconfig unmodified",
+    "production_fontconfig_override": null,
+    "files": [
+      {
+        "production_path": "/usr/share/fonts/truetype/noto/NotoColorEmoji.ttf",
+        "file": "NotoColorEmoji.ttf",
+        "sha256": "e5899ed38b8ed83e08bd3ac5de09791e9d19d288333a796de1d35ad17396f1ec",
+        "bytes": 10980856
+      },
+      {
+        "production_path": "/usr/share/fonts/opentype/unifont/unifont_upper.otf",
+        "file": "unifont_upper.otf",
+        "sha256": "29adae95e09d12c0169319669f82ae814dcafef029526c7c1304d07dd0e6fe1c",
+        "bytes": 858848
+      }
+    ],
+    "fontconfig_sha256": "8d1705b73d9602f17edfd02cecdcedc6a0bf5d3c89ab6c281a8a838cf0caf169",
+    "render_source_provenance_sha256": "6ac6ed3d5e01d4f8070589b6473b14025cbdb0ba08c52a29eb4963fa7519c163",
+    "verifiedDestinationHashes": {
+      "NotoColorEmoji.ttf": "e5899ed38b8ed83e08bd3ac5de09791e9d19d288333a796de1d35ad17396f1ec",
+      "unifont_upper.otf": "29adae95e09d12c0169319669f82ae814dcafef029526c7c1304d07dd0e6fe1c"
+    },
+    "actualFontconfigSha256": "8d1705b73d9602f17edfd02cecdcedc6a0bf5d3c89ab6c281a8a838cf0caf169"
+  },
+  "fontUsage": [
+    {
+      "familyName": "Noto Color Emoji",
+      "postScriptName": "NotoColorEmoji",
+      "isCustomFont": false,
+      "glyphCount": 2
+    },
+    {
+      "familyName": "Inter",
+      "postScriptName": "Inter-Regular",
+      "isCustomFont": true,
+      "glyphCount": 28
+    }
+  ],
+  "result": {
+    "width": 2160,
+    "height": 1710,
+    "renderTimeMs": 214
+  },
+  "pngSha256": "90a422fa3e1de8ed9d27293b9ca22ff0049fe9ff1876373b505e1ac41e64cb91"
+}

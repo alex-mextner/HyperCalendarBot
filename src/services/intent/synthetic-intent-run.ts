@@ -6,13 +6,15 @@
 import type { IntentRepository } from '../../database/repositories/intent.repository.ts';
 import { jsonCodec } from '../../utils/json-codec.ts';
 import { cmdLogger } from '../../utils/logger.ts';
-import type { AgentContext, ToolResult } from '../ai/types.ts';
+import type { AgentContext, TelegramSender, ToolResult } from '../ai/types.ts';
+import { flushCreationPreviews } from '../image/creation-preview.ts';
 import type { IntentExecutor } from './intent-executor.ts';
 import type { IntentMatcher } from './intent-matcher.ts';
 import { evidenceMessage, guardRuleTools } from './rule-run-guard.ts';
 import { type Workflow, WorkflowSchema } from './workflow-schema.ts';
 
 export interface SyntheticIntentDeps {
+  getSender: () => TelegramSender;
   matcher: Pick<IntentMatcher, 'match'>;
   intentRepo: IntentRepository | undefined;
   executor: Pick<IntentExecutor, 'run'>;
@@ -41,6 +43,7 @@ export async function runSyntheticIntent(
     cmdLogger.warn({ intentId: match.intentId, userId }, 'Synthetic intent rule is no longer runnable, skipping');
     return { handled: false };
   }
+  agentCtx.sender = deps.getSender();
   const guard = guardRuleTools(intentRepo, match.intentId, fingerprint, (toolName, input) =>
     deps.executeTool(agentCtx, toolName, input),
   );
@@ -52,17 +55,21 @@ export async function runSyntheticIntent(
     username: agentCtx.user.username ?? undefined,
     firstName: agentCtx.user.first_name ?? undefined,
   };
-  const result = await deps.executor.run(workflow, match.captures, userCtx, guard.run);
-  // A stop with no write is safe to hand to the agent, which answers from the current catalogue.
-  const stopped = guard.changed();
-  if (stopped) {
-    const evidence = result.mutationEvidence;
-    cmdLogger.warn({ intentId: match.intentId, userId, evidence }, 'Synthetic intent run stopped: its rule changed');
-    if (evidence !== 'applied' && evidence !== 'unknown') return { handled: false };
+  try {
+    const result = await deps.executor.run(workflow, match.captures, userCtx, guard.run);
+    // A stop with no write is safe to hand to the agent, which answers from the current catalogue.
+    const stopped = guard.changed();
+    if (stopped) {
+      const evidence = result.mutationEvidence;
+      cmdLogger.warn({ intentId: match.intentId, userId, evidence }, 'Synthetic intent run stopped: its rule changed');
+      if (evidence !== 'applied' && evidence !== 'unknown') return { handled: false };
+    }
+    const response = stopped ? evidenceMessage(agentCtx.user.language, result.mutationEvidence) : result.response;
+    if (response && agentCtx.sender) {
+      await agentCtx.sender.sendMessage(userId, response);
+    }
+    return { handled: true, response };
+  } finally {
+    await flushCreationPreviews(agentCtx);
   }
-  const response = stopped ? evidenceMessage(agentCtx.user.language, result.mutationEvidence) : result.response;
-  if (response && agentCtx.sender) {
-    await agentCtx.sender.sendMessage(userId, response);
-  }
-  return { handled: true, response };
 }

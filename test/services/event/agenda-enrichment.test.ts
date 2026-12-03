@@ -343,3 +343,89 @@ test('image metadata preserves a complete long stored invitee name', () => {
   invite(e.id, 2);
   expect(visible(1)[0]?.event.displayMetadata?.invitationStatus).toContain(name);
 });
+
+test('invitation summary counts all owner-visible statuses without replacing the text', () => {
+  const users = new UserRepository(db);
+  for (const userId of [5, 6, 7, 8]) users.create({ telegram_id: userId });
+  const e = event();
+  const rows: [number, InvitationStatus][] = [
+    [2, 'pending'],
+    [3, 'accepted'],
+    [4, 'declined'],
+    [5, 'maybe'],
+    [6, 'cancelled'],
+    [7, 'expired'],
+    [8, 'accepted'],
+  ];
+  for (const [userId, status] of rows) invite(e.id, userId, status);
+  const projected = enrichAgendaEvents([e], { userId: 1, language: 'en' }, agenda)[0];
+  expect(projected?.displayMetadata?.invitationSummary).toEqual([
+    { status: 'pending', count: 1 },
+    { status: 'accepted', count: 2 },
+    { status: 'declined', count: 1 },
+    { status: 'maybe', count: 1 },
+    { status: 'cancelled', count: 1 },
+    { status: 'expired', count: 1 },
+  ]);
+  expect(projected?.displayMetadata?.invitationSummaryScope).toBe('full');
+  expect(projected?.displayMetadata?.invitationStatus).toContain('Alice: ⏳ pending');
+});
+
+test('invitation summary distinguishes an authorized empty roster from a missing repository', () => {
+  const e = event();
+  const projected = enrichAgendaEvents([e], { userId: 1 }, agenda)[0];
+  expect(projected?.displayMetadata?.invitationSummary).toEqual([]);
+  expect(projected?.displayMetadata?.invitationStatus).toBe('No invitations');
+  expect(enrichAgendaEvents([e], { userId: 1 }, undefined)[0]?.displayMetadata).toBeUndefined();
+});
+
+test('invitation summary in a group contains participant counts without private invitations or names', () => {
+  const groups = new GroupChatRepository(db);
+  groups.upsertGroup({ chat_id: -10, added_by: 1 });
+  new GroupMemberRepository(db).upsert(-10, 1);
+  const e = event({ owner_type: 'group', group_id: -10 });
+  participants.add(e.id, 2, 'accepted');
+  participants.add(e.id, 3, 'maybe');
+  invite(e.id, 4, 'pending');
+  const occurrences = service.getEventsInRangeForGroup(-10, '2099-06-01T00:00:00.000Z', '2099-06-08T00:00:00.000Z');
+  const projected = enrichAgenda(occurrences, { userId: 1, groupId: -10 }, agenda)[0];
+  expect(projected?.event.id).toBe(e.id);
+  expect(projected?.event.displayMetadata?.invitationSummary).toEqual([
+    { status: 'accepted', count: 1 },
+    { status: 'maybe', count: 1 },
+  ]);
+  expect(projected?.event.displayMetadata?.invitationSummaryScope).toBe('full');
+  expect(JSON.stringify(projected?.event.displayMetadata)).not.toContain('Alice');
+  expect(JSON.stringify(projected?.event.displayMetadata)).not.toContain('Private Bob');
+  expect(JSON.stringify(projected?.event.displayMetadata)).not.toContain('pending');
+});
+
+test('invitation summary for an invitee includes only that viewers own status', () => {
+  const e = event();
+  invite(e.id, 2, 'accepted');
+  participants.add(e.id, 2, 'accepted');
+  invite(e.id, 3, 'declined');
+  invite(e.id, 4, 'pending');
+  const projected = enrichAgendaEvents([e], { userId: 2, language: 'en' }, agenda)[0];
+  expect(projected?.displayMetadata?.invitationSummary).toEqual([{ status: 'accepted', count: 1 }]);
+  expect(projected?.displayMetadata?.invitationSummaryScope).toBe('self');
+  expect(projected?.displayMetadata?.invitationStatus).toContain('Your invitation: ✅ accepted');
+  expect(JSON.stringify(projected?.displayMetadata)).not.toContain('Private Bob');
+  expect(JSON.stringify(projected?.displayMetadata)).not.toContain('declined');
+  expect(JSON.stringify(projected?.displayMetadata)).not.toContain('pending');
+});
+
+test('reprojecting an enriched event clears both invitation text and summary outside its authorized scope', () => {
+  const e = event();
+  invite(e.id, 3, 'accepted');
+  const owner = enrichAgendaEvents([e], { userId: 1 }, agenda);
+  expect(owner[0]?.displayMetadata?.invitationSummary).toEqual([{ status: 'accepted', count: 1 }]);
+  expect(owner[0]?.displayMetadata?.invitationStatus).toBeDefined();
+  const foreign = enrichAgendaEvents(owner, { userId: 2 }, agenda);
+  const group = enrichAgendaEvents(owner, { userId: 1, groupId: -10 }, agenda);
+  const withoutRepository = enrichAgendaEvents(owner, { userId: 1 }, undefined);
+  expect(foreign[0]?.displayMetadata).toBeUndefined();
+  expect(group[0]?.displayMetadata).toBeUndefined();
+  expect(withoutRepository[0]?.displayMetadata).toBeUndefined();
+  expect(owner[0]?.displayMetadata?.invitationSummary).toEqual([{ status: 'accepted', count: 1 }]);
+});

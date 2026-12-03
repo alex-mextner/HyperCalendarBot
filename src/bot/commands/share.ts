@@ -107,7 +107,7 @@ async function shareAgenda(
 
   // Filter by visibility — exclude private events
   const shareable = occurrences.filter((occ) => {
-    const visibility = privacyService.resolveVisibility(userId, occ.event.id);
+    const visibility = privacyService.resolveVisibility(userId, occ.event.id, occ.event.parent_event_id);
     return visibility !== 'private';
   });
 
@@ -117,7 +117,7 @@ async function shareAgenda(
   }
 
   const lines = shareable.map((occ) => {
-    const visibility = privacyService.resolveVisibility(userId, occ.event.id);
+    const visibility = privacyService.resolveVisibility(userId, occ.event.id, occ.event.parent_event_id);
     const time = formatTimeRange(occ.occurrence_start, occ.occurrence_end, timezone);
     if (visibility === 'free_busy') {
       return `  ${time}  ⬛ Busy`;
@@ -145,7 +145,7 @@ async function shareEvent(
     return;
   }
 
-  const visibility = privacyService.resolveVisibility(userId, eventId);
+  const visibility = privacyService.resolveVisibility(userId, eventId, event.parent_event_id);
   if (visibility === 'private') {
     const msg =
       lang === 'ru'

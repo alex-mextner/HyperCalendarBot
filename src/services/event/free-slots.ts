@@ -1,6 +1,7 @@
 import type { CalendarEvent, EventOccurrence, GroupMember } from '../../database/types.ts';
 import { getDayRangeUtc, localCalendarDate, storedInstantMs } from '../../utils/date.ts';
 import { logger } from '../../utils/logger.ts';
+import { buildExceptionMap, hasCurrentRecurrenceOrigin } from './recurrence.ts';
 
 const freeSlotsLogger = logger.child({ module: 'free-slots' });
 
@@ -24,10 +25,10 @@ export function isWithinMembership(occurrenceStart: string, membership: GroupMem
   return startMs >= joinedMs && startMs < leftMs;
 }
 
-function templateDurationMs(template: CalendarEvent): number {
-  if (!template.end_at) return 0;
+function templateDurationMs(template: CalendarEvent): number | null {
+  if (!template.end_at) return null;
   const durationMs = Date.parse(template.end_at) - Date.parse(template.start_at);
-  return Number.isFinite(durationMs) && durationMs > 0 ? durationMs : 0;
+  return Number.isFinite(durationMs) && durationMs >= 0 ? durationMs : null;
 }
 
 /**
@@ -58,13 +59,18 @@ export function movedExceptionOccurrences(
 ): EventOccurrence[] {
   const emittedIds = new Set(alreadyEmitted.filter((o) => o.is_exception).map((o) => o.event.id));
   const durationMs = templateDurationMs(template);
-  return exceptions
-    .filter((exception) => !exception.is_cancelled && !emittedIds.has(exception.id))
+  const latest = buildExceptionMap(exceptions, !template.all_day && !!template.timezone, template.timezone);
+  return [...latest.values()]
+    .filter(
+      (exception) =>
+        !exception.is_cancelled && !emittedIds.has(exception.id) && hasCurrentRecurrenceOrigin(template, exception),
+    )
     .map((exception) => ({
-      event: exception,
+      event: { ...exception, owner_type: template.owner_type, group_id: template.group_id },
       occurrence_start: exception.start_at,
       occurrence_end:
-        exception.end_at ?? (durationMs ? new Date(Date.parse(exception.start_at) + durationMs).toISOString() : null),
+        exception.end_at ??
+        (durationMs !== null ? new Date(Date.parse(exception.start_at) + durationMs).toISOString() : null),
       is_exception: true,
     }));
 }

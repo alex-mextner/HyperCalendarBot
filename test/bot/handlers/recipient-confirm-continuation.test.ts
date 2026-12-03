@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, mock, test } from 'bun:test';
 import { Scene } from '@gramio/scenes';
 import { Bot, CallbackQueryContext } from 'gramio';
 import type OpenAI from 'openai';
+import type { AgentContinuationDeps } from '../../../src/bot/handlers/agent-continuation.ts';
 import { createCallbackHandler } from '../../../src/bot/handlers/callback.handler.ts';
 import { migrations } from '../../../src/database/migrations.ts';
 import { ChatHistoryRepository } from '../../../src/database/repositories/chat-history.repository.ts';
@@ -52,7 +53,7 @@ describe('confirm-recipient button continues the conversation', () => {
   let invitationRepo: InvitationRepository;
   let eventService: EventService;
   let organizer: User;
-  let buildContext: (user: User, chatId: number, messageText: string) => AgentContext;
+  let buildContext: AgentContinuationDeps['buildContext'];
   let sender: TelegramSender;
 
   beforeEach(() => {
@@ -83,11 +84,13 @@ describe('confirm-recipient button continues the conversation', () => {
       privacyService,
       editProposalRepo: new EditProposalRepository(db),
     };
-    buildContext = (user, chatId, messageText) => ({
+    buildContext = (user, chatId, messageText, groupInfo) => ({
       user,
       chatId,
       messageText,
-      isGroup: false,
+      isGroup: groupInfo?.isGroup ?? false,
+      groupChatId: groupInfo?.groupChatId,
+      topicThreadId: groupInfo?.topicThreadId,
       eventService,
       holidayService: new HolidayService(new HolidayRepository(db)),
       chatHistory,
@@ -105,7 +108,10 @@ describe('confirm-recipient button continues the conversation', () => {
   });
   afterEach(() => db.close());
 
-  test('the confirmation reaches the model in the same turn, is saved once, and sends with force=true', async () => {
+  test.each([
+    undefined,
+    44,
+  ])('the confirmation reaches the model, preserves private topic %s, and sends with force=true', async (topicThreadId) => {
     const event = eventService.createEvent({
       user_id: ORGANIZER_ID,
       title: 'Standup',
@@ -165,32 +171,56 @@ describe('confirm-recipient button continues the conversation', () => {
     };
     const agent = new CalendarBotAgent({}, sender, { streamImpl });
 
+    const runContexts: AgentContext[] = [];
     const handler = createCallbackHandler(
       eventService,
       new Scene('unused'),
       new HolidayService(new HolidayRepository(db)),
       new NotificationPreferencesService(new NotificationPreferencesRepository(db)),
-      { agentContinuation: { agent, buildContext } },
+      {
+        agentContinuation: {
+          agent,
+          buildContext: (...args) => {
+            const context = buildContext(...args);
+            runContexts.push(context);
+            return context;
+          },
+        },
+      },
     );
     const bot = new Bot('123:test');
     bot.api.answerCallbackQuery = async () => true;
-    const buttonMessage = { message_id: 10, date: 0, chat: { id: ORGANIZER_ID, type: 'private' as const } };
-    const press = Object.assign(
-      new CallbackQueryContext({
-        bot,
-        update: { update_id: 1 },
-        updateId: 1,
-        payload: {
-          id: 'callback',
-          chat_instance: 'test',
-          from: { id: ORGANIZER_ID, is_bot: false, first_name: 'Organizer' },
-          data: `ric:${approvalId}`,
-          message: buttonMessage,
-        },
-      }),
-      { dbUser: organizer, userTimezone: organizer.timezone, lang: 'en' as const, scene: { enter: async () => {} } },
-    );
-    await handler(press);
+    const tap = (chatId: number, topic?: number) =>
+      Object.assign(
+        new CallbackQueryContext({
+          bot,
+          update: { update_id: 1 },
+          updateId: 1,
+          payload: {
+            id: 'callback',
+            chat_instance: 'test',
+            from: { id: ORGANIZER_ID, is_bot: false, first_name: 'Organizer' },
+            data: `ric:${approvalId}`,
+            message: {
+              message_id: 10,
+              date: 0,
+              chat: { id: chatId, type: chatId === ORGANIZER_ID ? ('private' as const) : ('supergroup' as const) },
+              ...(topic === undefined ? {} : { message_thread_id: topic, is_topic_message: true as const }),
+            },
+          },
+        }),
+        { dbUser: organizer, userTimezone: organizer.timezone, lang: 'en' as const, scene: { enter: async () => {} } },
+      );
+    // A topic on another chat cannot resume a private approval or consume it.
+    await handler(tap(-100500, 44));
+    expect(requests).toHaveLength(0);
+    expect(runContexts).toHaveLength(0);
+    expect(sender.sendInvitation).not.toHaveBeenCalled();
+    await handler(tap(ORGANIZER_ID, topicThreadId));
+    expect(runContexts).toHaveLength(1);
+    expect(runContexts[0]?.chatId).toBe(ORGANIZER_ID);
+    expect(runContexts[0]?.isGroup).toBe(false);
+    expect(runContexts[0]?.topicThreadId).toBe(topicThreadId);
 
     // First provider request already carries the confirmation, saved before the model ran.
     expect(lastUserText(requests[0]!)).toContain(`${CONFIRMATION} for event ${event.id}.`);

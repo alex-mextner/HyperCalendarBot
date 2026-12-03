@@ -1,7 +1,15 @@
+import { Database } from 'bun:sqlite';
 import { describe, expect, mock, test } from 'bun:test';
+import { TZDate } from '@date-fns/tz';
 import { t } from '../../../../src/config/constants.ts';
+import { migrations } from '../../../../src/database/migrations.ts';
+import { EventRepository } from '../../../../src/database/repositories/event.repository.ts';
+import { UserRepository } from '../../../../src/database/repositories/user.repository.ts';
+import { runMigrations } from '../../../../src/database/schema.ts';
 import { handleRenderWeekImage } from '../../../../src/services/ai/tool-handlers/render.ts';
 import type { AgentContext } from '../../../../src/services/ai/types.ts';
+import { EventService } from '../../../../src/services/event/event-service.ts';
+import { asEventService } from '../../../fixtures/doubles.ts';
 import { makeImageDelivery } from '../../../fixtures/image-delivery.ts';
 import { png } from '../../../fixtures/png.ts';
 
@@ -21,8 +29,8 @@ function makeCtx(
     },
     imageDelivery: makeImageDelivery(() => Promise.resolve(png())).delivery,
     eventService: {
-      getEventsInRange: mock(() => []),
-      getEventsInRangeForGroup: mock(() => []),
+      getEventsForWeek: mock(() => []),
+      getEventsForWeekForGroup: mock(() => []),
     },
     userRepo: {} as never,
     holidayService: {} as never,
@@ -88,15 +96,21 @@ describe('handleRenderWeekImage', () => {
     expect(result.success).toBe(false);
   });
 
-  test('calls getEventsInRangeForGroup when scope is group', async () => {
-    const getEventsInRangeForGroup = mock(() => []);
+  test('reads the group week using the normalized local Monday and timezone', async () => {
+    const getEventsForWeek = mock(() => []);
+    const getEventsForWeekForGroup = mock(() => []);
     const ctx = makeCtx({
       isGroup: true,
-      groupChatId: 100,
-      eventService: { getEventsInRange: mock(() => []), getEventsInRangeForGroup } as never,
+      groupChatId: -100,
+      eventService: asEventService({ getEventsForWeek, getEventsForWeekForGroup }),
     });
     await handleRenderWeekImage(ctx, { week_start: '2026-04-07', scope: 'group' });
-    expect(getEventsInRangeForGroup).toHaveBeenCalled();
+    expect(getEventsForWeekForGroup).toHaveBeenCalledWith(
+      -100,
+      new TZDate(2026, 3, 6, 12, 'Europe/Moscow'),
+      'Europe/Moscow',
+    );
+    expect(getEventsForWeek).not.toHaveBeenCalled();
   });
 
   test('a render failure is not a failed tool call: the user gets one note', async () => {
@@ -154,21 +168,41 @@ describe('handleRenderWeekImage', () => {
     expect(result.error).toBeTruthy();
   });
 
-  test('event query range uses timezone-local week boundaries', async () => {
-    // makeCtx default timezone is Europe/Moscow (UTC+3, no DST)
-    // Monday midnight Moscow = Sunday 21:00 UTC; events before UTC midnight are captured
-    const getEventsInRange = mock(() => []);
-    const ctx = makeCtx({
-      eventService: {
-        getEventsInRange,
-        getEventsInRangeForGroup: mock(() => []),
-      } as unknown as AgentContext['eventService'],
-    });
-    await handleRenderWeekImage(ctx, { week_start: '2026-04-27' });
-    expect(getEventsInRange).toHaveBeenCalledTimes(1);
-    const callArgs = getEventsInRange.mock.calls[0] as unknown as [number, string, string];
-    // Must start at Moscow Monday midnight = UTC Sunday 21:00, not UTC midnight
-    expect(callArgs[1]).toBe('2026-04-26T21:00:00.000Z');
-    expect(callArgs[2]).toBe('2026-05-03T20:59:59.999Z');
+  test('renders overlapping events within the timezone-local Monday-to-Monday week', async () => {
+    // Moscow Monday midnight is Sunday 21:00 UTC; the following Monday is excluded.
+    const db = new Database(':memory:');
+    try {
+      runMigrations(db, migrations);
+      new UserRepository(db).create({ telegram_id: 1, timezone: 'Europe/Moscow' });
+      const eventService = new EventService({ eventRepo: new EventRepository(db) });
+      for (const [title, start_at, end_at] of [
+        ['Ended at Monday', '2026-04-26T20:00:00Z', '2026-04-26T21:00:00Z'],
+        ['Overnight', '2026-04-26T20:30:00Z', '2026-04-26T21:30:00Z'],
+        ['Monday early', '2026-04-26T21:30:00Z', '2026-04-26T22:00:00Z'],
+        ['Sunday late', '2026-05-03T20:00:00Z', '2026-05-03T21:00:00Z'],
+        ['Next Monday', '2026-05-03T21:00:00Z', '2026-05-03T22:00:00Z'],
+      ] as const) {
+        eventService.createEvent({ user_id: 1, title, start_at, end_at, timezone: 'Europe/Moscow' });
+      }
+      const { delivery, renderer } = makeImageDelivery();
+      const ctx = makeCtx({ eventService, imageDelivery: delivery });
+      const result = await handleRenderWeekImage(ctx, { week_start: '2026-04-27' });
+      await delivery.whenIdle();
+
+      expect(result.success).toBe(true);
+      const job = renderer.renderDirect.mock.calls[0]?.[0];
+      if (job?.type !== 'weekly-overview') throw new Error('Expected a weekly overview render job');
+      expect(job.data.days).toHaveLength(7);
+      expect(job.data.days[0]?.events.map((event) => event.title)).toEqual(['Overnight', 'Monday early']);
+      expect(job.data.days[6]?.events.map((event) => event.title)).toEqual(['Sunday late']);
+      expect(job.data.days.flatMap((day) => day.events.map((event) => event.title))).toEqual([
+        'Overnight',
+        'Monday early',
+        'Sunday late',
+      ]);
+      expect(ctx.sender!.sendPhoto).toHaveBeenCalledTimes(1);
+    } finally {
+      db.close();
+    }
   });
 });

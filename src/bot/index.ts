@@ -1,3 +1,4 @@
+import { forumTopicId } from './forum-topic.ts';
 // src/bot/index.ts
 
 import { Bot, InlineKeyboard } from 'gramio';
@@ -23,6 +24,7 @@ import type { GoogleOAuthService } from '../services/google/oauth.ts';
 import { GroupSessionManager } from '../services/group/group-session.ts';
 import { GroupMemberService } from '../services/group/member-service.ts';
 import { HolidayService } from '../services/holiday/holiday-service.ts';
+import { createCreationPreviewNotifier } from '../services/image/creation-preview.ts';
 import type { ImageDelivery } from '../services/image/image-delivery.ts';
 import { reportIfDatabaseBusy } from '../services/incident/database-busy.ts';
 import type { AdminEditSession } from '../services/intent/admin-edit-session.ts';
@@ -296,6 +298,12 @@ export function createBot(token: string, db: DatabaseService, aiConfig: AgentCon
   const sendAsConnectedUser = buildConnectedUserSender(bot, db, telegramMasterKey);
 
   const telegramSender = createTelegramSender(bot, { sendAsConnectedUser });
+  const previewCreatedEvents = createCreationPreviewNotifier(
+    eventService,
+    imageDelivery,
+    telegramSender,
+    db.groupChats,
+  );
   const agent = new CalendarBotAgent(aiConfig, telegramSender);
 
   // Shared deps for picker-driven invitation delivery (Bot API → inviter's own session → deep-link
@@ -458,6 +466,7 @@ export function createBot(token: string, db: DatabaseService, aiConfig: AgentCon
       botUsername: env.BOT_USERNAME,
     },
     locationVerification,
+    previewCreatedEvents,
   );
 
   // Fill in the one scene reference msgDeps needs now that scenes exist.
@@ -621,6 +630,7 @@ export function createBot(token: string, db: DatabaseService, aiConfig: AgentCon
             isGroup: true as const,
             groupChatId: Number(chatId),
             groupTitle: chat?.title ?? undefined,
+            topicThreadId: forumTopicId(ctx),
             onBotResponse: (messageId: number) => {
               if (groupSessions.hasActiveSession(Number(chatId))) {
                 groupSessions.refresh(Number(chatId), messageId);
@@ -629,7 +639,7 @@ export function createBot(token: string, db: DatabaseService, aiConfig: AgentCon
               }
             },
           }
-        : undefined;
+        : { isGroup: false, topicThreadId: forumTopicId(ctx) };
       await agent.run(buildAgentContextFactory(msgDeps)(user, Number(chatId), effectiveText, groupInfo, ctx.id));
     })
     // Callback queries
@@ -651,7 +661,14 @@ export function createBot(token: string, db: DatabaseService, aiConfig: AgentCon
         onAiButtonClick: async (userId: number, chatId: number, text: string) => {
           const user = db.users.findByTelegramId(userId);
           if (!user) return;
-          await agent.run(buildAgentContextFactory(msgDeps)(user, chatId, text));
+          await agent.run(
+            buildAgentContextFactory(msgDeps)(user, chatId, text, {
+              isGroup: chatId < 0,
+              groupChatId: chatId < 0 ? chatId : undefined,
+              groupTitle: ctx.message?.chat.title ?? undefined,
+              topicThreadId: forumTopicId(ctx),
+            }),
+          );
         },
         agentContinuation: { agent, buildContext: buildAgentContextFactory(msgDeps) },
         oauthDeps: googleDeps
@@ -739,8 +756,14 @@ export function createBot(token: string, db: DatabaseService, aiConfig: AgentCon
         proposalDeps: {
           proposalRepo: calendarProposalRepo,
           eventService: {
-            createEvent: (userId: number, data: Omit<CreateEventData, 'user_id'>) =>
-              eventService.createEvent({ ...data, user_id: userId }),
+            createEvent: (userId: number, data: Omit<CreateEventData, 'user_id'>) => {
+              const event = eventService.createEvent({ ...data, user_id: userId });
+              // Only the person accepting in this chat receives this creation's overview.
+              const caller = ctx.dbUser;
+              if (caller)
+                void previewCreatedEvents(caller, Number(ctx.chatId ?? caller.telegram_id), [event], forumTopicId(ctx));
+              return event;
+            },
             updateEvent: (id: number, userId: number, data: UpdateEventData) =>
               eventService.updateEvent(id, userId, data),
             deleteEvent: (id: number, userId: number) => eventService.deleteEvent(id, userId),
@@ -880,10 +903,17 @@ export function createBot(token: string, db: DatabaseService, aiConfig: AgentCon
       // Trigger AI to acknowledge/continue with who was requested + what really happened.
       // Telegram allows request_users only in private chats, so this is the inviter's own history.
       if (chatId) {
-        continueWithAgent(user, buildPickerResultMessage(selected, aiResultLines), {
-          agent,
-          buildContext: buildAgentContextFactory(msgDeps),
-        }).catch((e) => botLogger.error({ err: e }, 'AI continuation after users_shared failed'));
+        continueWithAgent(
+          user,
+          buildPickerResultMessage(selected, aiResultLines),
+          {
+            agent,
+            buildContext: buildAgentContextFactory(msgDeps),
+          },
+          user.telegram_id,
+          undefined,
+          Number(ctx.chatId) === user.telegram_id ? forumTopicId(ctx) : undefined,
+        ).catch((e) => botLogger.error({ err: e }, 'AI continuation after users_shared failed'));
       }
     })
     // Group chat shared from picker → send invitation to group chat

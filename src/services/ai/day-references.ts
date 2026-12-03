@@ -271,6 +271,44 @@ function explicitDates(text: string, today: string): ExplicitDates {
   return { dates, rest };
 }
 
+/** Calendar dates written in the message, without imposing a turn-wide date constraint. */
+function explicitCalendarDates(text: string, now: Date, timezone: string): readonly string[] {
+  return explicitDates(normalizeDayText(text), localToday(now, timezone).today).dates;
+}
+
+const EXPLICIT_DAY_READ_COMMAND = /^(?:show|display|view|покажи(?:те)?|показать|посмотри(?:те)?|посмотреть)$/iu;
+const CALENDAR_OPERATION_CLAUSE =
+  /(?:^|[;.!?,\n]|(?<![\p{L}\p{N}_])(?:and|then|и|а|затем|потом)(?![\p{L}\p{N}_]))\s*(?:(?:please|пожалуйста|also|ещё|еще|также)(?:\s+|,\s*)){0,2}(?:(?:can|could|would|will)\s+you\s+)?(?:(?:please|пожалуйста|also|ещё|еще|также)(?:\s+|,\s*)){0,2}(show|display|view|покажи(?:те)?|показать|посмотри(?:те)?|посмотреть|add|create|schedule|move|update|edit|change|delete|cancel|добав(?:ь(?:те)?|ить)|созда(?:й(?:те)?|ть)|запи(?:ши(?:те)?|сать)|запланир(?:уй(?:те)?|овать)|перенес(?:и(?:те)?|ти)|измен(?:и(?:те)?|ить)|удал(?:и(?:те)?|ить)|отмен(?:и(?:те)?|ить))(?![\p{L}\p{N}_])/giu;
+
+/** Keep dates attached to a read command separate from dates in creation or edit commands. */
+function explicitDayReadClauses(text: string): string[] {
+  const operations = Array.from(text.matchAll(CALENDAR_OPERATION_CLAUSE));
+  return operations.flatMap((operation, index) => {
+    if (!EXPLICIT_DAY_READ_COMMAND.test(operation[1] ?? '')) return [];
+    const start = operation.index + operation[0].length;
+    const end = operations[index + 1]?.index ?? text.length;
+    return [text.slice(start, end).split(/[;!?\n]/, 1)[0] ?? ''];
+  });
+}
+
+/** Strip the attribution written by message.handler.ts; its names are not calendar commands. */
+function dayReadUserText(text: string): string {
+  if (!text.startsWith('[Group: ')) return text;
+  const end = text.indexOf('] ');
+  // Names are unescaped: do not guess which closing delimiter belongs to the transport header.
+  if (end < 0 || text.indexOf('] ', end + 2) !== -1 || !text.slice(0, end).includes(', From: ')) return '';
+  return text.slice(end + 2);
+}
+
+/** An independent request to picture this date, using the existing calendar date parser. */
+export function isExplicitDayRead(text: string, requested: string, now: Date, timezone: string): boolean {
+  return explicitDayReadClauses(dayReadUserText(text)).some(
+    (clause) =>
+      explicitCalendarDates(clause, now, timezone).includes(requested) ||
+      resolveDayReferences(clause, now, timezone)?.allowedDates.has(requested) === true,
+  );
+}
+
 // ─── the reading ─────────────────────────────────────────────────────────────────────────
 
 interface Token {

@@ -1082,3 +1082,45 @@ describe('ruPlural', () => {
     expect(ruPlural(0, 'событие', 'события', 'событий')).toBe('событий');
   });
 });
+
+describe('weekly text overlap', () => {
+  test('shows the portion of an overnight event that started before Monday as a continuation', () => {
+    const text = formatWeekAgenda(
+      [makeOccurrence('Overnight trip', '2026-11-15T22:30:00Z', '2026-11-16T00:30:00Z')],
+      '2026-11-15T23:00:00Z',
+      '2026-11-22T22:59:59Z',
+      'Europe/Belgrade',
+      'en',
+    );
+    expect(text).toContain('↳ Overnight trip');
+    expect(text).not.toContain('23:30 Overnight trip');
+  });
+
+  test('keeps floating all-day dates and their exclusive end in a western timezone', () => {
+    const text = formatWeekAgenda(
+      [makeOccurrence('Conference', '2026-11-18T00:00:00Z', '2026-11-20T00:00:00Z', { all_day: 1 })],
+      '2026-11-16T08:00:00Z',
+      '2026-11-23T07:59:59Z',
+      'America/Los_Angeles',
+      'en',
+    );
+    const days = text.split('\n\n').slice(1);
+    expect(days).toHaveLength(7);
+    expect(days.map((day) => day.includes('Conference'))).toEqual([false, false, true, true, false, false, false]);
+  });
+
+  test('excludes an event ending at Monday midnight and keeps a point event at that instant', () => {
+    const text = formatWeekAgenda(
+      [
+        makeOccurrence('Ended before week', '2026-11-15T22:00:00Z', '2026-11-15T23:00:00Z'),
+        makeOccurrence('Monday point', '2026-11-15T23:00:00Z'),
+      ],
+      '2026-11-15T23:00:00Z',
+      '2026-11-22T22:59:59Z',
+      'Europe/Belgrade',
+      'en',
+    );
+    expect(text).not.toContain('Ended before week');
+    expect(text).toContain('00:00 Monday point');
+  });
+});

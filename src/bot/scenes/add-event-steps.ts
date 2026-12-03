@@ -10,6 +10,7 @@ import type { ActionLogRepository } from '../../database/repositories/action-log
 import type { CalendarEvent, User } from '../../database/types.ts';
 import type { EventService } from '../../services/event/event-service.ts';
 import { formatEventDetail } from '../../services/event/formatters.ts';
+import type { CreationPreviewNotifier } from '../../services/image/creation-preview.ts';
 import type { LocationVerificationService } from '../../services/location/location-verification-service.ts';
 import { parseDuration, parseRecurrence } from '../../utils/date.ts';
 import { cmdLogger } from '../../utils/logger.ts';
@@ -47,6 +48,7 @@ export interface AddEventRuntime {
   params: AddEventParams | undefined;
   timezone: string;
   chatId: number | undefined;
+  topicThreadId?: number;
   /** Set for message updates; `text` is the raw, untrimmed message text. */
   message: { text: string | undefined } | undefined;
   /** Set for callback-query updates. */
@@ -61,6 +63,7 @@ export interface AddEventDeps {
   eventService: EventService;
   actionLogRepo?: ActionLogRepository;
   onEventCreated?: (userId: number, eventId: number) => Promise<void>;
+  previewCreatedEvents?: CreationPreviewNotifier;
   locationVerification?: Pick<LocationVerificationService, 'verifyEventLocation'>;
   /** Bounded FIFO of actual confirmations, not abandoned drafts; prevents concurrent duplicate writes. */
   submissions: Map<string, Promise<number>>;
@@ -300,17 +303,24 @@ async function optionalTextStep({ rt, show, text, skip }: StepInput): Promise<vo
 }
 
 function notifyEventCreated(deps: AddEventDeps, user: User, event: CalendarEvent): void {
-  deps
-    .onEventCreated?.(user.telegram_id, event.id)
+  Promise.resolve()
+    .then(() => deps.onEventCreated?.(user.telegram_id, event.id))
     .catch((err) => cmdLogger.error({ err, eventId: event.id }, 'Event saved; post-create delivery failed'));
-  if (event.location && deps.locationVerification) {
-    deps.locationVerification
-      .verifyEventLocation(event, user)
+  const locationVerification = deps.locationVerification;
+  if (event.location && locationVerification) {
+    Promise.resolve()
+      .then(() => locationVerification.verifyEventLocation(event, user))
       .catch((err) => cmdLogger.error({ err, eventId: event.id }, 'Event saved; location verification failed'));
   }
 }
 
-async function persistDraft(rt: AddEventRuntime, deps: AddEventDeps, title: string, startAt: string): Promise<number> {
+async function persistDraft(
+  rt: AddEventRuntime,
+  deps: AddEventDeps,
+  title: string,
+  startAt: string,
+  receiptAttempted: Promise<void>,
+): Promise<number> {
   const { state, user } = rt;
   if (state.createdEventId) return state.createdEventId;
   const { endAt, description, location, recurrenceRule } = state;
@@ -325,26 +335,55 @@ async function persistDraft(rt: AddEventRuntime, deps: AddEventDeps, title: stri
     recurrence_rule: recurrenceRule ?? undefined,
     ...(state.groupId ? { owner_type: 'group' as const, group_id: state.groupId, created_by: user.telegram_id } : {}),
   });
-  await rt.update({ createdEventId: event.id }, { step: undefined });
-  deps.actionLogRepo?.insert({
-    user_id: user.telegram_id,
-    chat_id: Number(rt.chatId ?? user.telegram_id),
-    action_type: 'scene',
-    action_name: 'create_event',
-    input_summary: title,
-    result_summary: `id: ${event.id}`,
-    target_event_id: event.id,
-    metadata: JSON.stringify({ startAt, endAt, recurrenceRule }),
-  });
-  notifyEventCreated(deps, user, event);
+  const previewCreatedAt = new Date();
+  try {
+    await rt.update({ createdEventId: event.id }, { step: undefined });
+  } catch (err) {
+    cmdLogger.error({ err, eventId: event.id }, 'Event saved; wizard state update failed');
+  }
+  try {
+    deps.actionLogRepo?.insert({
+      user_id: user.telegram_id,
+      chat_id: Number(rt.chatId ?? user.telegram_id),
+      action_type: 'scene',
+      action_name: 'create_event',
+      input_summary: title,
+      result_summary: `id: ${event.id}`,
+      target_event_id: event.id,
+      metadata: JSON.stringify({ startAt, endAt, recurrenceRule }),
+    });
+  } catch (err) {
+    cmdLogger.error({ err, eventId: event.id }, 'Event saved; action log failed');
+  } finally {
+    notifyEventCreated(deps, user, event);
+    // The owned submission queues exactly one preview after its receipt attempt. A slow
+    // busy/failure note must not hold the saved event's confirmation or replay the write.
+    void receiptAttempted
+      .then(() =>
+        deps.previewCreatedEvents?.(
+          user,
+          Number(rt.chatId ?? user.telegram_id),
+          [event],
+          rt.topicThreadId,
+          previewCreatedAt,
+        ),
+      )
+      .catch((err) => cmdLogger.error({ err, eventId: event.id }, 'Event saved; creation preview failed'));
+  }
   return event.id;
 }
 
-function submitDraftOnce(rt: AddEventRuntime, deps: AddEventDeps, title: string, startAt: string): Promise<number> {
+function submitDraftOnce(
+  rt: AddEventRuntime,
+  deps: AddEventDeps,
+  title: string,
+  startAt: string,
+  receiptAttempted: Promise<void>,
+): Promise<number> {
   const key = `${rt.user.telegram_id}:${rt.chatId}:${rt.state.promptMessageId}`;
   const existing = deps.submissions.get(key);
   if (existing) return existing;
-  const saved = persistDraft(rt, deps, title, startAt);
+  const saved = persistDraft(rt, deps, title, startAt, receiptAttempted);
   deps.submissions.set(key, saved);
   if (deps.submissions.size > MAX_TRACKED_SUBMISSIONS) {
     const oldest = deps.submissions.keys().next().value;
@@ -379,10 +418,15 @@ async function confirmStep(input: StepInput, deps: AddEventDeps): Promise<void> 
     await show(wizardText.missing);
     return;
   }
-  const saved = submitDraftOnce(rt, deps, title, startAt);
+  const receiptAttempted = Promise.withResolvers<void>();
+  const saved = submitDraftOnce(rt, deps, title, startAt, receiptAttempted.promise);
   try {
     const id = await saved;
-    await rt.exit();
+    try {
+      await rt.exit();
+    } catch (err) {
+      cmdLogger.error({ err, eventId: id }, 'Event saved; wizard exit failed');
+    }
     const event = deps.eventService.getEvent(id, rt.user.telegram_id);
     if (!event) {
       await rt.send(wizardText.saveFailed);
@@ -392,6 +436,8 @@ async function confirmStep(input: StepInput, deps: AddEventDeps): Promise<void> 
   } catch (err) {
     cmdLogger.error({ err, userId: rt.user.telegram_id }, 'Add-event save or receipt failed');
     await rt.send(wizardText.saveFailed);
+  } finally {
+    receiptAttempted.resolve();
   }
 }
 

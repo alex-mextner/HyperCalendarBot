@@ -85,12 +85,19 @@ export interface ImageDeliveryRequest {
   slot: string;
   /** The Telegram message (or callback query) this picture answers; part of the deterministic delivery id. Defaults to the enqueue time. */
   requestId?: number | string;
+  /** Largest newly created event id in this calendar view; orders only its own delivery slot. */
+  creationGeneration?: number;
+  /** Present only for the batch's selected weekly pin target; competes within the chat/topic. */
+  weeklyPinGeneration?: number;
+  topicThreadId?: number;
   /** Whose calendar the picture shows: a user id (that user's writes make it stale) or the group (any write does); absent for pictures of no calendar data (a table). */
   dataOwner?: number | 'group';
+  /** False when restart would lose caller-specific authorization; delivery ownership remains durable. */
+  recoverable?: boolean | ((job: ImageRenderJob) => boolean);
   /** The render job from the CURRENT calendar data; called again once when the data changed meanwhile. */
   buildJob(): ImageRenderJob;
   /** Delivers the finished PNG to the chat as its own message and returns the Telegram message id. */
-  send(png: Buffer): Promise<number>;
+  send(png: Buffer, job: ImageRenderJob): Promise<number>;
   /** Sends a short note to the same chat. */
   notify(text: string): Promise<unknown>;
 }
@@ -139,8 +146,18 @@ export interface RenderFailureReport {
 /** What a recovered delivery uses after a restart, when the request's own closures are gone. */
 export interface ImageTransport {
   /** Sends the PNG as a photo (document when oversized) and returns the Telegram message id. */
-  sendImage(chatId: number, png: Buffer, language: 'ru' | 'en'): Promise<number>;
-  notify(chatId: number, text: string): Promise<unknown>;
+  sendImage(chatId: number, png: Buffer, language: 'ru' | 'en', topicThreadId?: number): Promise<number>;
+  notify(chatId: number, text: string, topicThreadId?: number): Promise<unknown>;
+  pinMessage?(chatId: number, messageId: number): Promise<true>;
+  unpinMessage?(chatId: number, messageId: number): Promise<true>;
+  /** Optional caller feedback after a rejected pin; it never changes delivery or pin ownership. */
+  onPinFailure?(chatId: number, error: unknown, topicThreadId?: number): Promise<void>;
+}
+
+type WeeklyPinTransport = ImageTransport & Required<Pick<ImageTransport, 'pinMessage' | 'unpinMessage'>>;
+
+function hasWeeklyPinTransport(transport: ImageTransport | undefined): transport is WeeklyPinTransport {
+  return transport?.pinMessage !== undefined && transport.unpinMessage !== undefined;
 }
 
 export interface ImageDeliveryDeps {
@@ -205,7 +222,8 @@ function storedState(outcome: ImageDeliveryOutcome, details: ImageOutcomeDetails
  * enqueue is recognised and BullMQ (which ignores a job id it already has) never renders it twice.
  */
 function deliveryId(request: ImageDeliveryRequest, payload: string, startedAt: number): string {
-  const key = `${request.chatId}|${request.requestId ?? startedAt}|${request.kind}|${request.slot}|${payload}`;
+  const topic = request.topicThreadId ? `|topic:${request.topicThreadId}` : '';
+  const key = `${request.chatId}|${request.requestId ?? startedAt}|${request.kind}|${request.slot}|${payload}${topic}`;
   return `img-${Bun.hash(key).toString(16)}`;
 }
 
@@ -269,6 +287,28 @@ function permanentRefusal(err: unknown): boolean {
   );
 }
 
+/** The pin operation's exact no-change response acknowledges the requested existing pin. */
+function pinAlreadyApplied(err: unknown): boolean {
+  return (
+    err instanceof TelegramError &&
+    err.code === 400 &&
+    (err.message === 'CHAT_NOT_MODIFIED' || err.message === 'Bad Request: CHAT_NOT_MODIFIED')
+  );
+}
+
+/** Only an authoritative absence completes cleanup; lost permissions do not erase ownership. */
+function unpinAlreadyGone(err: unknown): boolean {
+  return (
+    err instanceof TelegramError &&
+    err.code === 400 &&
+    /message(?: to unpin)? not found|message is not pinned/i.test(err.message)
+  );
+}
+
+function pinScopeKey(chatId: number, topicThreadId = 0): string {
+  return `${chatId}:${topicThreadId}`;
+}
+
 /** What a row in this state says about the same request arriving again. */
 function repeatStatus(state: ImageDeliveryRow['state'] | undefined): 'duplicate' | 'settled' {
   return state === 'queued' || state === 'rendered' || state === 'sending' ? 'duplicate' : 'settled';
@@ -311,6 +351,12 @@ export class ImageDelivery {
   /** Deliveries whose end the store has refused so far; each is tried again, and once more at shutdown. */
   private readonly unrecordedEntries = new Set<Entry>();
   private transport: ImageTransport | undefined;
+  private readonly creationGenerations = new Map<string, number>();
+  private readonly weekGenerations = new Map<string, number>();
+  private readonly acknowledgedWeekPins = new Map<string, { generation: number; messageId: number }>();
+  private readonly weekMessageIds = new Map<string, number>();
+  private readonly pinQueues = new Map<string, Promise<void>>();
+  private readonly weekCleanup = new Map<string, Set<number>>();
   /** Bumped by every calendar write; compared with the value a job was built at. */
   private seq = 0;
   private lastWriteSeq = 0;
@@ -328,6 +374,8 @@ export class ImageDelivery {
    */
   enqueue(request: ImageDeliveryRequest): ImageEnqueueResult {
     if (this.closed) return { status: 'closed' };
+    // A delayed target must never cancel a newer render for the same calendar and language.
+    if (this.staleCreation(request)) return { status: 'settled' };
     const startedAt = this.now();
     const deadline = startedAt + this.boundMs;
     const job: ImageRenderJob = { ...request.buildJob(), expiresAt: deadline };
@@ -338,7 +386,9 @@ export class ImageDelivery {
     // Telegram call) must not hold a place against the limits.
     const active = [...this.pending].filter((e) => !e.cancelled && !e.settled);
     const sameChat = active.filter((e) => e.request.chatId === request.chatId);
-    const sameSlot = sameChat.filter((e) => e.request.slot === request.slot);
+    const sameSlot = sameChat.filter(
+      (e) => e.request.slot === request.slot && (e.request.topicThreadId ?? 0) === (request.topicThreadId ?? 0),
+    );
     if (sameSlot.some((e) => e.payload === payload)) return { status: 'duplicate' };
     // The same request again after its row exists (see `knownRequest`).
     const known = this.knownRequest(id);
@@ -348,6 +398,19 @@ export class ImageDelivery {
     if (overLimits(request, active, replaceable.length)) return { status: 'busy' };
     const raced = this.recordNew({ id, request, job, payload, startedAt, deadline });
     if (raced) return { status: raced };
+    const creationGeneration = request.creationGeneration ?? request.weeklyPinGeneration;
+    if (creationGeneration && !this.deps.store) {
+      const slot = `${pinScopeKey(request.chatId, request.topicThreadId)}:${request.slot}`;
+      this.creationGenerations.set(slot, Math.max(creationGeneration, this.creationGenerations.get(slot) ?? 0));
+    }
+    if (request.weeklyPinGeneration)
+      this.weekGenerations.set(
+        pinScopeKey(request.chatId, request.topicThreadId),
+        Math.max(
+          request.weeklyPinGeneration,
+          this.weekGenerations.get(pinScopeKey(request.chatId, request.topicThreadId)) ?? 0,
+        ),
+      );
     for (const older of replaceable) {
       // Settled at the moment of replacement, not when its run unwinds: a shutdown in between must not leave the
       // stale picture's row `queued` for the next start to send after the newer one.
@@ -408,9 +471,12 @@ export class ImageDelivery {
       jobType: job.type,
       slot: request.slot,
       payloadHash: fresh.payload,
-      jobJson: JSON.stringify(job),
+      jobJson: imageJobIsRecoverable(request, job) ? JSON.stringify(job) : null,
       createdAt: fresh.startedAt,
       expiresAt: fresh.deadline,
+      creationGeneration: request.creationGeneration,
+      weeklyPinGeneration: request.weeklyPinGeneration,
+      topicThreadId: request.topicThreadId,
     });
     return recorded ? undefined : repeatStatus(store.get(id)?.state);
   }
@@ -437,7 +503,7 @@ export class ImageDelivery {
    *  - otherwise (`queued`, `rendered`): the same BullMQ job id is awaited again, so a render that
    *    finished while the bot was down is picked up, one still waiting or running is waited for, and one
    *    the queue lost is rendered anew from the stored payload; it is then sent once and recorded.
-   * A recovered picture is not rebuilt from fresh calendar data and is not pinned.
+   * A recovered picture uses its stored data. Only recorded current-week creation pictures may be pinned.
    */
   async reconcile(): Promise<void> {
     const { store, transport } =
@@ -453,6 +519,14 @@ export class ImageDelivery {
     }
     // Ended as failed/expired (just now, or by the previous process which died before telling the user).
     for (const row of store.unnotified()) await this.recoveryNote(row, transport, restarted);
+    for (const row of store.pendingWeekPins()) {
+      if (row.message_id !== null)
+        await this.pinWeek(row.chat_id, row.weekly_pin_generation, row.message_id, row.topic_thread_id);
+    }
+    for (const scope of store.weekPinCleanupScopes())
+      await this.queuePinAction(scope.chat_id, scope.topic_thread_id, () =>
+        this.cleanupWeekPins(scope.chat_id, scope.topic_thread_id),
+      );
   }
 
   /** A row left `sending`: the upload may have landed, so it is `unknown` and never retried. */
@@ -494,7 +568,7 @@ export class ImageDelivery {
       row.label,
     );
     await transport
-      .notify(row.chat_id, text)
+      .notify(row.chat_id, text, row.topic_thread_id || undefined)
       .catch((err: unknown) =>
         imageLogger.warn({ err, kind: row.kind }, 'Image delivery: the recovery note could not be sent'),
       );
@@ -513,9 +587,12 @@ export class ImageDelivery {
         kind,
         label: row.label,
         slot: row.slot,
+        creationGeneration: row.creation_generation || undefined,
+        weeklyPinGeneration: row.weekly_pin_generation || undefined,
+        topicThreadId: row.topic_thread_id || undefined,
         buildJob: () => job,
-        send: (png) => transport.sendImage(row.chat_id, png, language),
-        notify: (text) => transport.notify(row.chat_id, text),
+        send: (png) => transport.sendImage(row.chat_id, png, language, row.topic_thread_id || undefined),
+        notify: (text) => transport.notify(row.chat_id, text, row.topic_thread_id || undefined),
       },
       startedAt: row.created_at,
       deadline: row.expires_at,
@@ -610,7 +687,11 @@ export class ImageDelivery {
     try {
       this.deps.store?.rebuilt(
         entry.id,
-        { jobJson: JSON.stringify(entry.job), payloadHash: entry.payload, rebuilds: entry.rebuilds },
+        {
+          jobJson: imageJobIsRecoverable(entry.request, entry.job) ? JSON.stringify(entry.job) : null,
+          payloadHash: entry.payload,
+          rebuilds: entry.rebuilds,
+        },
         this.now(),
       );
     } catch (err) {
@@ -705,6 +786,10 @@ export class ImageDelivery {
     try {
       const png = await this.renderFresh(entry);
       if (entry.cancelled) throw new RenderAbortedError();
+      if (this.staleCreation(request)) {
+        this.settle(entry, 'superseded', {});
+        return;
+      }
       this.deps.store?.advance(entry.id, 'rendered', this.now());
       // Recorded BEFORE the upload starts: a process killed from here on leaves `sending`, which the next
       // start reads as "may have landed" and never retries. It is also the claim on the send: a row another
@@ -714,7 +799,7 @@ export class ImageDelivery {
         return;
       }
       entry.phase = 'sending';
-      const sending = request.send(png);
+      const sending = request.send(png, entry.job);
       sending.catch(() => {});
       const cut = deadlineAfter(this.sendBoundMs, () => new SendTimeoutError(this.sendBoundMs));
       let messageId: number;
@@ -724,8 +809,158 @@ export class ImageDelivery {
         cut.clear();
       }
       this.settle(entry, 'delivered', { messageId });
+      if (request.weeklyPinGeneration)
+        await this.pinWeek(request.chatId, request.weeklyPinGeneration, messageId, request.topicThreadId);
     } catch (err) {
       await this.fail(entry, err);
+    }
+  }
+
+  private staleCreation(request: ImageDeliveryRequest): boolean {
+    const generation = request.creationGeneration ?? request.weeklyPinGeneration;
+    if (!generation) return false;
+    const latest =
+      this.deps.store?.latestCreationGeneration(request.chatId, request.slot, request.topicThreadId) ??
+      this.creationGenerations.get(`${pinScopeKey(request.chatId, request.topicThreadId)}:${request.slot}`) ??
+      generation;
+    return generation < latest;
+  }
+
+  private staleWeek(chatId: number, generation: number | undefined, topicThreadId = 0): boolean {
+    if (!generation) return false;
+    const latest =
+      this.deps.store?.weekPin(chatId, topicThreadId)?.generation ??
+      this.weekGenerations.get(pinScopeKey(chatId, topicThreadId)) ??
+      generation;
+    return generation < latest;
+  }
+
+  private pinWeek(chatId: number, generation: number, messageId: number, topicThreadId = 0): Promise<void> {
+    return this.queuePinAction(chatId, topicThreadId, async () => {
+      try {
+        await this.replaceWeekPin(chatId, generation, messageId, topicThreadId);
+      } finally {
+        await this.cleanupWeekPins(chatId, topicThreadId);
+      }
+    });
+  }
+
+  /** Per-topic serialization also keeps reconciliation away from an in-flight pin candidate. */
+  private async queuePinAction(chatId: number, topicThreadId: number, action: () => Promise<void>): Promise<void> {
+    const scope = pinScopeKey(chatId, topicThreadId);
+    const previous = this.pinQueues.get(scope) ?? Promise.resolve();
+    const next = previous.then(action).catch((err: unknown) => {
+      imageLogger.warn({ err, chatId }, 'Weekly calendar pin could not be updated');
+    });
+    this.pinQueues.set(scope, next);
+    await next;
+    if (this.pinQueues.get(scope) === next) this.pinQueues.delete(scope);
+  }
+
+  /** True only for a newly journaled candidate; an existing one may already have been pinned before a crash. */
+  private queueWeekUnpin(chatId: number, messageId: number, topicThreadId: number): boolean {
+    if (this.deps.store) return this.deps.store.queueWeekUnpin(chatId, messageId, topicThreadId);
+    const scope = pinScopeKey(chatId, topicThreadId);
+    const pending = this.weekCleanup.get(scope) ?? new Set<number>();
+    const fresh = !pending.has(messageId);
+    pending.add(messageId);
+    this.weekCleanup.set(scope, pending);
+    return fresh;
+  }
+
+  private finishWeekUnpin(chatId: number, messageId: number, topicThreadId: number): void {
+    this.deps.store?.finishWeekUnpin(chatId, messageId, topicThreadId);
+    this.weekCleanup.get(pinScopeKey(chatId, topicThreadId))?.delete(messageId);
+  }
+
+  private protectedWeekPin(chatId: number, messageId: number, topicThreadId: number): boolean {
+    const scope = pinScopeKey(chatId, topicThreadId);
+    const current = this.deps.store?.weekPin(chatId, topicThreadId)?.message_id ?? this.weekMessageIds.get(scope);
+    if (messageId === current) return true;
+    const acknowledged = this.acknowledgedWeekPins.get(scope);
+    // Accepting a newer generation does not replace an already acknowledged pin.
+    return acknowledged?.messageId === messageId;
+  }
+
+  /** Failed exact-message removals remain owned across replacements and restarts. */
+  private async cleanupWeekPins(chatId: number, topicThreadId: number): Promise<void> {
+    const transport = this.transport;
+    if (!transport?.unpinMessage) return;
+    const scope = pinScopeKey(chatId, topicThreadId);
+    const pending = this.deps.store?.pendingWeekUnpins(chatId, topicThreadId) ?? [
+      ...(this.weekCleanup.get(scope) ?? []),
+    ];
+    for (const messageId of pending) {
+      if (this.protectedWeekPin(chatId, messageId, topicThreadId)) continue;
+      try {
+        await transport.unpinMessage(chatId, messageId);
+        this.finishWeekUnpin(chatId, messageId, topicThreadId);
+      } catch (err) {
+        if (unpinAlreadyGone(err)) this.finishWeekUnpin(chatId, messageId, topicThreadId);
+        else imageLogger.warn({ err, chatId }, 'Previous weekly calendar pin cleanup remains pending');
+      }
+    }
+    if (this.weekCleanup.get(scope)?.size === 0) this.weekCleanup.delete(scope);
+  }
+
+  private async applyWeekPin(
+    transport: WeeklyPinTransport,
+    chatId: number,
+    messageId: number,
+    topicThreadId: number,
+  ): Promise<void> {
+    // Journal before the side effect: Telegram may apply it just before this process dies.
+    const freshCandidate = this.queueWeekUnpin(chatId, messageId, topicThreadId);
+    try {
+      await transport.pinMessage(chatId, messageId);
+    } catch (err) {
+      if (pinAlreadyApplied(err)) return;
+      // A definite rejection of this first attempt cannot have created a pin. An older
+      // journal entry may describe an uncertain earlier attempt, so it remains owned.
+      if (freshCandidate && uploadRefused(err)) this.finishWeekUnpin(chatId, messageId, topicThreadId);
+      void Promise.resolve()
+        .then(() => transport.onPinFailure?.(chatId, err, topicThreadId || undefined))
+        .catch((hintError: unknown) =>
+          imageLogger.warn({ err: hintError, chatId }, 'Weekly calendar pin failure notice could not be sent'),
+        );
+      throw err;
+    }
+  }
+
+  private async replaceWeekPin(
+    chatId: number,
+    generation: number,
+    messageId: number,
+    topicThreadId: number,
+  ): Promise<void> {
+    if (this.staleWeek(chatId, generation, topicThreadId)) return;
+    const { transport } = this;
+    if (!hasWeeklyPinTransport(transport)) {
+      imageLogger.warn({ chatId }, 'Weekly calendar pin transport unavailable');
+      return;
+    }
+    const scope = pinScopeKey(chatId, topicThreadId);
+    const saved = this.deps.store?.weekPin(chatId, topicThreadId);
+    if (saved?.pinned_generation === generation && saved.message_id === messageId) {
+      this.acknowledgedWeekPins.delete(scope);
+      return;
+    }
+    const previousId = saved?.message_id ?? this.weekMessageIds.get(scope);
+    await this.applyWeekPin(transport, chatId, messageId, topicThreadId);
+    // The journal owns a candidate made stale during the await; the old weekly pin remains current.
+    if (this.staleWeek(chatId, generation, topicThreadId)) return;
+    // A successful API acknowledgement remains protected if durable promotion throws. The journal
+    // survives a crash; reconciliation retries the known message before attempting cleanup.
+    this.acknowledgedWeekPins.set(scope, { generation, messageId });
+    if (this.deps.store && !this.deps.store.finishWeekPin(chatId, generation, messageId, topicThreadId)) {
+      this.acknowledgedWeekPins.delete(scope);
+      return;
+    }
+    this.acknowledgedWeekPins.delete(scope);
+    this.weekMessageIds.set(scope, messageId);
+    this.weekCleanup.get(scope)?.delete(messageId);
+    if (!this.deps.store && previousId !== undefined && previousId !== null && previousId !== messageId) {
+      this.queueWeekUnpin(chatId, previousId, topicThreadId);
     }
   }
 
@@ -740,8 +975,8 @@ export class ImageDelivery {
       await this.failTimedOut(entry, err, elapsedMs);
       return;
     }
-    // A typed agenda-image error is thrown before any upload starts, so the picture did not land.
-    const typed = agendaImageErrorMessage(err) !== undefined;
+    // These errors are known to happen before the transport is invoked.
+    const typed = agendaImageErrorMessage(err) !== undefined || err instanceof ImagePreUploadGuardError;
     if (entry.phase === 'sending' && !typed && !uploadRefused(err)) {
       await this.failUncertain(entry, err);
       return;
@@ -787,7 +1022,8 @@ export class ImageDelivery {
     const errorName = err instanceof Error ? err.name : typeof err;
     const tooLarge = agendaImageTooLarge(err);
     const permanent = permanentRefusal(err);
-    if (!this.settle(entry, 'failed', { errorName, expected: tooLarge || permanent })) return;
+    const accessDenied = err instanceof ImagePreUploadGuardError && err.expected;
+    if (!this.settle(entry, 'failed', { errorName, expected: tooLarge || permanent || accessDenied })) return;
     if (tooLarge) {
       // The picture is over a size limit (too tall, too big): the user must change the request, no incident.
       // Any other typed error (an invalid PNG, no document sender) is a defect and goes on to the alert below.
@@ -799,6 +1035,10 @@ export class ImageDelivery {
       // Asking again fails the same way: the note says so instead of offering it, the owner's repair flow gets nothing to investigate.
       imageLogger.warn({ err, kind: request.kind, jobType: entry.job.type }, 'Image delivery refused for good');
       await this.tell(entry, imageNote(request.kind, request.language, 'refused', request.label));
+      return;
+    }
+    if (accessDenied) {
+      await this.tell(entry, imageNote(request.kind, request.language, 'failed', request.label));
       return;
     }
     imageLogger.error({ err, kind: request.kind, jobType: entry.job.type }, 'Image delivery failed');
@@ -922,5 +1162,27 @@ export class ImageDelivery {
       },
       'Image delivery outcome',
     );
+  }
+}
+
+/** A local upload guard failed before the underlying transport was invoked. */
+export class ImagePreUploadGuardError extends Error {
+  constructor(
+    cause: unknown,
+    readonly expected = false,
+  ) {
+    super(cause instanceof Error ? cause.message : String(cause), { cause });
+    this.name = 'ImagePreUploadGuardError';
+  }
+}
+
+function imageJobIsRecoverable(request: ImageDeliveryRequest, job: ImageRenderJob): boolean {
+  const policy = request.recoverable;
+  if (typeof policy !== 'function') return policy !== false;
+  try {
+    return policy(job) === true;
+  } catch (err) {
+    imageLogger.warn({ err, kind: request.kind }, 'Image recovery policy failed; the payload will not be persisted');
+    return false;
   }
 }

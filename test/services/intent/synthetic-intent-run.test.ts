@@ -105,6 +105,7 @@ function fixture(steps: JsonValue[]) {
   };
   let duringNextTool: (() => void) | null = null;
   const deps = {
+    getSender: () => agentCtx.sender!,
     matcher,
     intentRepo: intents,
     executor: new IntentExecutor(),

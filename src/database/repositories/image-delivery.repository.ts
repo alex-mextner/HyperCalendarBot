@@ -36,6 +36,15 @@ export interface ImageDeliveryRow {
   created_at: number;
   expires_at: number;
   updated_at: number;
+  weekly_pin_generation: number;
+  topic_thread_id: number;
+  creation_generation: number;
+}
+
+export interface WeeklyCalendarPin {
+  generation: number;
+  pinned_generation: number;
+  message_id: number | null;
 }
 
 export interface NewImageDelivery {
@@ -49,13 +58,16 @@ export interface NewImageDelivery {
   slot: string;
   /** Hash of the render data this row's `jobJson` was built from. */
   payloadHash: string;
-  jobJson: string;
+  jobJson: string | null;
   createdAt: number;
   expiresAt: number;
+  creationGeneration?: number;
+  weeklyPinGeneration?: number;
+  topicThreadId?: number;
 }
 
 const COLUMNS =
-  'id, chat_id, language, kind, label, job_type, slot, payload_hash, rebuilds, job_json, state, message_id, note_sent, created_at, expires_at, updated_at';
+  'id, chat_id, language, kind, label, job_type, slot, payload_hash, rebuilds, job_json, state, message_id, note_sent, created_at, expires_at, updated_at, weekly_pin_generation, topic_thread_id, creation_generation';
 const TERMINAL = "('delivered','failed','expired','unknown','superseded')";
 /** Terminal rows are bookkeeping only; a week old ones are pruned at the next start (the only caller is the start-up reconciliation). */
 export const IMAGE_DELIVERY_RETENTION_MS = 7 * 86_400_000;
@@ -75,6 +87,9 @@ export class ImageDeliveryRepository {
     // IMMEDIATE takes the write lock at the start, so a second connection cannot slip in between the read and the insert.
     return this.db
       .transaction(() => {
+        const generation = row.creationGeneration ?? row.weeklyPinGeneration ?? 0;
+        if (generation && generation < this.latestCreationGeneration(row.chatId, row.slot, row.topicThreadId))
+          return false;
         const existing = this.db
           .query<{ id: string }, [string]>('SELECT id FROM image_deliveries WHERE id = ?')
           .get(row.id);
@@ -86,8 +101,8 @@ export class ImageDeliveryRepository {
         }
         this.db.run(
           `INSERT INTO image_deliveries
-           (id, chat_id, language, kind, label, job_type, slot, payload_hash, job_json, state, message_id, note_sent, created_at, expires_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', NULL, 0, ?, ?, ?)`,
+           (id, chat_id, language, kind, label, job_type, slot, payload_hash, job_json, state, message_id, note_sent, created_at, expires_at, updated_at, weekly_pin_generation, topic_thread_id, creation_generation)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', NULL, 0, ?, ?, ?, ?, ?, ?)`,
           [
             row.id,
             row.chatId,
@@ -101,11 +116,106 @@ export class ImageDeliveryRepository {
             row.createdAt,
             row.expiresAt,
             row.createdAt,
+            row.weeklyPinGeneration ?? 0,
+            row.topicThreadId ?? 0,
+            generation,
           ],
         );
+        if (row.weeklyPinGeneration) {
+          this.db.run(
+            `INSERT INTO weekly_calendar_pins (chat_id, topic_thread_id, generation) VALUES (?, ?, ?)
+            ON CONFLICT(chat_id, topic_thread_id) DO UPDATE SET generation = MAX(generation, excluded.generation)`,
+            [row.chatId, row.topicThreadId ?? 0, row.weeklyPinGeneration],
+          );
+        }
         return true;
       })
       .immediate();
+  }
+
+  /** Delivery order belongs to the exact calendar/language slot, independently of the chat's pin. */
+  latestCreationGeneration(chatId: number, slot: string, topicThreadId = 0): number {
+    return (
+      this.db
+        .query<{ generation: number }, [number, number, string]>(
+          `SELECT COALESCE(MAX(creation_generation), 0) AS generation FROM image_deliveries
+          WHERE chat_id = ? AND topic_thread_id = ? AND slot = ?`,
+        )
+        .get(chatId, topicThreadId, slot)?.generation ?? 0
+    );
+  }
+
+  weekPin(chatId: number, topicThreadId = 0): WeeklyCalendarPin | null {
+    return this.db
+      .query<WeeklyCalendarPin, [number, number]>(
+        'SELECT generation, pinned_generation, message_id FROM weekly_calendar_pins WHERE chat_id = ? AND topic_thread_id = ?',
+      )
+      .get(chatId, topicThreadId);
+  }
+
+  /** Preserve cleanup ownership atomically with the successfully pinned replacement. */
+  finishWeekPin(chatId: number, generation: number, messageId: number, topicThreadId = 0): boolean {
+    return this.db
+      .transaction(() => {
+        const previous = this.weekPin(chatId, topicThreadId);
+        if (!previous || previous.generation !== generation) return false;
+        this.db.run(
+          `UPDATE weekly_calendar_pins SET pinned_generation = ?, message_id = ?
+        WHERE chat_id = ? AND topic_thread_id = ? AND generation = ?`,
+          [generation, messageId, chatId, topicThreadId, generation],
+        );
+        if (previous.message_id !== null && previous.message_id !== messageId)
+          this.queueWeekUnpin(chatId, previous.message_id, topicThreadId);
+        this.finishWeekUnpin(chatId, messageId, topicThreadId);
+        return true;
+      })
+      .immediate();
+  }
+
+  /** Also journals a candidate BEFORE pinning; a crash retains ownership of that exact message. */
+  queueWeekUnpin(chatId: number, messageId: number, topicThreadId = 0): boolean {
+    return (
+      this.db.run(
+        'INSERT OR IGNORE INTO weekly_calendar_pin_cleanup (chat_id, topic_thread_id, message_id) VALUES (?, ?, ?)',
+        [chatId, topicThreadId, messageId],
+      ).changes === 1
+    );
+  }
+
+  pendingWeekUnpins(chatId: number, topicThreadId = 0): number[] {
+    return this.db
+      .query<{ message_id: number }, [number, number]>(
+        'SELECT message_id FROM weekly_calendar_pin_cleanup WHERE chat_id = ? AND topic_thread_id = ?',
+      )
+      .all(chatId, topicThreadId)
+      .map((row) => row.message_id);
+  }
+
+  weekPinCleanupScopes(): { chat_id: number; topic_thread_id: number }[] {
+    return this.db
+      .query<{ chat_id: number; topic_thread_id: number }, []>(
+        'SELECT DISTINCT chat_id, topic_thread_id FROM weekly_calendar_pin_cleanup',
+      )
+      .all();
+  }
+
+  finishWeekUnpin(chatId: number, messageId: number, topicThreadId = 0): void {
+    this.db.run(
+      'DELETE FROM weekly_calendar_pin_cleanup WHERE chat_id = ? AND topic_thread_id = ? AND message_id = ?',
+      [chatId, topicThreadId, messageId],
+    );
+  }
+
+  /** A known delivered message can be pinned after a restart without uploading it again. */
+  pendingWeekPins(): ImageDeliveryRow[] {
+    return this.db
+      .query<ImageDeliveryRow, []>(`SELECT ${COLUMNS.split(', ')
+        .map((c) => `d.${c}`)
+        .join(', ')}
+      FROM image_deliveries d JOIN weekly_calendar_pins p ON p.chat_id = d.chat_id AND p.topic_thread_id = d.topic_thread_id
+      WHERE d.state = 'delivered' AND d.message_id IS NOT NULL
+      AND d.weekly_pin_generation = p.generation AND p.pinned_generation < p.generation`)
+      .all();
   }
 
   get(id: string): ImageDeliveryRow | null {
@@ -134,7 +244,7 @@ export class ImageDeliveryRepository {
    * the rebuilt picture, so a process that dies meanwhile resumes that job and not the stale one already
    * rendered. Only a row whose upload was not claimed can be rebuilt; false when it was not in such a state.
    */
-  rebuilt(id: string, job: { jobJson: string; payloadHash: string; rebuilds: number }, at: number): boolean {
+  rebuilt(id: string, job: { jobJson: string | null; payloadHash: string; rebuilds: number }, at: number): boolean {
     return (
       this.db.run(
         `UPDATE image_deliveries SET job_json = ?, payload_hash = ?, rebuilds = ?, updated_at = ?

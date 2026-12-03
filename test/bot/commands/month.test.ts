@@ -103,7 +103,7 @@ describe('handleMonth', () => {
     expect(opts.reply_markup).toBeDefined();
   });
 
-  test('the month picture is queued after the text, delivered later and pinned', async () => {
+  test('the month picture is queued after the text, delivered later and stays unpinned', async () => {
     const { handleMonth } = await import('../../../src/bot/commands/month.ts');
     const pinChatMessage = mock(() => Promise.resolve());
     const ctx = {
@@ -123,14 +123,8 @@ describe('handleMonth', () => {
     expect(ctx.sendPhoto).not.toHaveBeenCalled();
     release();
     await delivery.whenIdle();
-    await new Promise<void>((resolve) => setImmediate(resolve)); // flush the fire-and-forget autoPin
-
     expect(ctx.sendPhoto).toHaveBeenCalledTimes(1);
-    expect(pinChatMessage).toHaveBeenCalledWith({
-      chat_id: user.telegram_id,
-      message_id: 55,
-      disable_notification: true,
-    });
+    expect(pinChatMessage).not.toHaveBeenCalled();
   });
 
   test('month navigation does not queue a picture', async () => {
