@@ -26,7 +26,7 @@ export function createPushScheduler(
     let effectiveAction = action;
 
     if (action === 'update') {
-      const event = eventRepo.findById(eventId, userId);
+      const event = eventRepo.findForSync(eventId, userId);
       if (!event) return;
       // Event was never pushed to Google — treat as create so sync-service can insert it
       if (!event.google_event_id) effectiveAction = 'create';
