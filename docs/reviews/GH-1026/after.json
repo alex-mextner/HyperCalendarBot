@@ -411,10 +411,10 @@
     "src/services/image/render-week.ts": "e383ecb8a83b5311f8b18311318079730a9ebdb5463dbe2a8e9711c6163d0b6b",
     "src/services/image/data-mapper.ts": "b7a9586e02160f6f045e270675b1d9f28abd0ccae96e717ba841b72ae84f4c76",
     "src/worker/templates/types.ts": "c06e33027e73a01e50378738238d71e28b6da26eed4d0c6e3389235c31b58e89",
-    "src/worker/templates/weekly-overview.ts": "15c6c070d2e230471870ac872f49904938c1eefb1bf3612a6bf2c2a384978b7e",
-    "src/worker/templates/event-details.ts": "e1c8c1ebef2898d60fa2beee18ede478d8fe97b9a8044957ebbf30a626f5a73b",
-    "src/worker/templates/daily-agenda.ts": "15bcf3813332995b9b9688ed14f56336f5fa7a58a888a906e68fbb3e34972255",
-    "src/worker/templates/monthly-calendar.ts": "00d26436389e710fc857793c656066f8ef814fca441fd79ccc726b402a069a52",
+    "src/worker/templates/weekly-overview.ts": "02bc6ea037a1a3abd2328167af7a5bc1d9cb561bb75c7c63aa1941a8c83e9ba1",
+    "src/worker/templates/event-details.ts": "e34d434215a194f4464bac3d873b06d97c7dbccca8a25f75d72577c743c0e408",
+    "src/worker/templates/daily-agenda.ts": "5cf0ad38b6933b67524e38fd8604cc56163d2b7f0be3e66b1666ee19fb16d474",
+    "src/worker/templates/monthly-calendar.ts": "71629d7a53fc40d00d0e58da78f44d54973aeb13239f796b615ec4e9be6ecb6e",
     "src/worker/templates/event-card.ts": "d16262ff15a6ee83d80aaf0d47f27261c0b2305ad94af5df0848b1482e5b8887",
     "src/services/event/week-window.ts": "836292253acd91926db4c72ae6ac4d17ba07145dcf84f4f5d1fa5585454f6de1",
     "src/services/event/agenda-enrichment.ts": "d4bc26e98e5f7607115d72dce769398efcdc5806ab4251001d68a8047968b21f",
@@ -1164,7 +1164,7 @@
       {
         "title": "New appointment",
         "class": "event-pill event-pill--highlighted",
-        "color": "rgb(20, 184, 166)",
+        "color": "rgb(26, 26, 46)",
         "height": 116.703125,
         "width": 102.71875,
         "textMode": "flex",
@@ -1702,13 +1702,13 @@
         "bytes": 858848
       }
     ],
-    "fontconfig_sha256": "8d1705b73d9602f17edfd02cecdcedc6a0bf5d3c89ab6c281a8a838cf0caf169",
+    "fontconfig_sha256": "7540d97fbaec7825269df8a4f85511e9c3b5a9fc45eaca5fd0eba6ad06ba1233",
     "render_source_provenance_sha256": "6ac6ed3d5e01d4f8070589b6473b14025cbdb0ba08c52a29eb4963fa7519c163",
     "verifiedDestinationHashes": {
       "NotoColorEmoji.ttf": "e5899ed38b8ed83e08bd3ac5de09791e9d19d288333a796de1d35ad17396f1ec",
       "unifont_upper.otf": "29adae95e09d12c0169319669f82ae814dcafef029526c7c1304d07dd0e6fe1c"
     },
-    "actualFontconfigSha256": "8d1705b73d9602f17edfd02cecdcedc6a0bf5d3c89ab6c281a8a838cf0caf169"
+    "actualFontconfigSha256": "7540d97fbaec7825269df8a4f85511e9c3b5a9fc45eaca5fd0eba6ad06ba1233"
   },
   "fontUsage": [
     {
@@ -1727,7 +1727,7 @@
   "result": {
     "width": 2160,
     "height": 1710,
-    "renderTimeMs": 214
+    "renderTimeMs": 192
   },
-  "pngSha256": "90a422fa3e1de8ed9d27293b9ca22ff0049fe9ff1876373b505e1ac41e64cb91"
+  "pngSha256": "2a596116e8d37fe14feb8c53c59ce7cc83407688f9cd4ca9655192a3c99e9475"
 }

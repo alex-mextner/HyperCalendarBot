@@ -1,0 +1,113 @@
+{
+  "schema": 1,
+  "task": "#1026",
+  "created_at": "2026-12-03T22:00:03Z",
+  "card_sha256": "ab6aeb7d788d0d4234d38816e8326c044f370c1d5759d50d194e465753aaf967",
+  "model": "codex:gpt-6.1-sol",
+  "overall": "pass",
+  "images": [
+    {
+      "role": "before",
+      "sha256": "07466d3cf8650b6063947e5dbbe1787eb2f86897225ab4e08bea43e2841a8151",
+      "md5": "8fb07b677644853b80cae085468c83f1",
+      "claim": null,
+      "verdict": "pass",
+      "reasons": [
+        "Complete, readable baseline showing short event cards and an appended event-details list."
+      ]
+    },
+    {
+      "role": "after",
+      "sha256": "2a596116e8d37fe14feb8c53c59ce7cc83407688f9cd4ca9655192a3c99e9475",
+      "md5": "dfc52c7062536fe6f0a0f1f8b67e76e3",
+      "claim": null,
+      "verdict": "pass",
+      "reasons": [
+        "Complete weekly calendar with details inside cards, readable pale and active events, and outlines in both states. The appended list is gone."
+      ]
+    },
+    {
+      "role": "after",
+      "sha256": "642f8be88a0810d2d7859bba98cfc317f250d1c0b6341f4e8a88e4eebbd1c671",
+      "md5": "caf173033168225196dc3c3e1cbc92aa",
+      "claim": null,
+      "verdict": "pass",
+      "reasons": [
+        "Complete dense weekly calendar showing detail text and compact indicators inside cards. Detail ellipses are visible; cards and indicators are not visibly cropped."
+      ]
+    },
+    {
+      "role": "after",
+      "sha256": "7a8097e9be6c850a5763e92826acf9727ef329c1c9f19db054341b802c1a0761",
+      "md5": "eadfc3007a1c521f12c79ca9098318d3",
+      "claim": null,
+      "verdict": "pass",
+      "reasons": [
+        "Complete day view showing details within spacious and compact cards, including an unnumbered check mark for the half-hour example."
+      ]
+    },
+    {
+      "role": "after",
+      "sha256": "0c1911d57e8e11bbee1ed7db5dfbb14b32b3723f66adab01c7271ba5a9e97b55",
+      "md5": "20c52e1b3aa16786cf2dfdb0a28df3eb",
+      "claim": null,
+      "verdict": "pass",
+      "reasons": [
+        "Complete month view with in-card details, compact indicators and overflow counts, without an appended event list."
+      ]
+    }
+  ],
+  "reasons": [
+    "All five images are settled, readable and complete.",
+    "The matching weekly before and after visibly replace the appended details list with in-card details.",
+    "Screenshots support the rendering changes but do not prove delivery, pinning, retry behavior, release checks or production health."
+  ],
+  "duplicates": [],
+  "artifact_check": {
+    "hashes": [
+      "07466d3cf8650b6063947e5dbbe1787eb2f86897225ab4e08bea43e2841a8151"
+    ],
+    "checked": 5,
+    "unmatched": [],
+    "ok": true
+  },
+  "asserted_only": [
+    {
+      "n": 1,
+      "text": "A real creation overlapping the recipient local Monday-through-Sunday week sends one current-week image with all newly created visible events outlined; timezone, DST, all-day exclusive ends, long events and recurring occurrences are covered.",
+      "reason": "Weekly images and outlines are visible, but no real creation, delivery, recipient timezone, DST or occurrence-boundary behavior is demonstrated.",
+      "exempt": true
+    },
+    {
+      "n": 2,
+      "text": "Creation-related day previews are coalesced; ordinary day, month and outside-week previews remain unpinned and unrelated explicit calendar reads still work.",
+      "reason": "Static calendar images cannot establish preview coalescing, pin state or explicit-read behavior.",
+      "exempt": true
+    },
+    {
+      "n": 3,
+      "text": "Duplicate-create receipts and delivery retries do not duplicate the weekly picture. Only the known prior bot weekly pin is replaced after successful send and pin; failure and out-of-order completion preserve the correct pin.",
+      "reason": "No receipts, retries, pin replacement sequence, failures or out-of-order completions are shown.",
+      "exempt": true
+    },
+    {
+      "n": 4,
+      "text": "Past days and ended event segments fade readably while ongoing events remain active and newly created past events retain a visible outline, demonstrated by synthetic before and after images from the production renderer.",
+      "reason": "Pale past events, active events and outlined past events are visible. However, the images do not establish production-renderer provenance or independently demonstrate ended-segment handling.",
+      "exempt": true
+    },
+    {
+      "n": 5,
+      "text": "Required CI, independent review and normal gh ship pass; the exact release revision is verified healthy on production.",
+      "reason": "No CI, independent review, shipping or production revision and health evidence is visible.",
+      "exempt": true
+    }
+  ],
+  "asserted_only_override": null,
+  "visual_criteria": [
+    7,
+    8
+  ],
+  "stamp_written": true,
+  "exit_code": 0
+}

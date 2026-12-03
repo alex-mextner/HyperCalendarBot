@@ -11,6 +11,7 @@ TOPICS = (
     "test_post_ship_deploy_core",
     "test_post_ship_deploy_wrapper",
     "test_post_ship_deploy_hosted",
+    "test_post_ship_deploy_hosted_only",
     "test_post_ship_deploy_deploy",
 )
 

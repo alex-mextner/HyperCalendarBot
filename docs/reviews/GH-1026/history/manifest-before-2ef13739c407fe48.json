@@ -1,0 +1,247 @@
+{
+  "schema": 2,
+  "issue": "https://github.com/alex-mextner/HyperCalendarBot/issues/1026",
+  "synthetic": true,
+  "clock": "2026-11-21T12:00:00.000Z",
+  "timezone": "Europe/Belgrade",
+  "week_start": "2026-11-16",
+  "highlighted_event_ids": [
+    5,
+    8
+  ],
+  "renderer": "processRenderJob",
+  "runtime": "Bun 1.4.2+744846f84, normal server-run snapshot, actual PlaywrightPool",
+  "source_sha256": {
+    "src/services/image/render-week.ts": "e383ecb8a83b5311f8b18311318079730a9ebdb5463dbe2a8e9711c6163d0b6b",
+    "src/services/image/data-mapper.ts": "b7a9586e02160f6f045e270675b1d9f28abd0ccae96e717ba841b72ae84f4c76",
+    "src/worker/templates/types.ts": "c06e33027e73a01e50378738238d71e28b6da26eed4d0c6e3389235c31b58e89",
+    "src/worker/templates/weekly-overview.ts": "15c6c070d2e230471870ac872f49904938c1eefb1bf3612a6bf2c2a384978b7e",
+    "src/worker/templates/event-details.ts": "e1c8c1ebef2898d60fa2beee18ede478d8fe97b9a8044957ebbf30a626f5a73b",
+    "src/worker/templates/daily-agenda.ts": "15bcf3813332995b9b9688ed14f56336f5fa7a58a888a906e68fbb3e34972255",
+    "src/worker/templates/monthly-calendar.ts": "00d26436389e710fc857793c656066f8ef814fca441fd79ccc726b402a069a52",
+    "src/worker/templates/event-card.ts": "d16262ff15a6ee83d80aaf0d47f27261c0b2305ad94af5df0848b1482e5b8887",
+    "src/services/event/week-window.ts": "836292253acd91926db4c72ae6ac4d17ba07145dcf84f4f5d1fa5585454f6de1",
+    "src/services/event/agenda-enrichment.ts": "d4bc26e98e5f7607115d72dce769398efcdc5806ab4251001d68a8047968b21f",
+    "src/database/types.ts": "237575bbfd4d6893ba0ab8ad23222948bb2ea940f51574c990cf173355387ad6",
+    "src/worker/templates/labels.ts": "d88094f0ef1226564671384c02fc2d9d3d71a42eab01b8509cb99a5e6908c7f4"
+  },
+  "artifacts": {
+    "before": {
+      "png": "before.png",
+      "sha256": "07466d3cf8650b6063947e5dbbe1787eb2f86897225ab4e08bea43e2841a8151",
+      "width": 2160,
+      "height": 2000,
+      "receipt_sha256": "eaf83e5e1d3e45532fca900a7899fa7ae23e31c847dbf215df72ebf70839e779"
+    },
+    "after": {
+      "png": "after.png",
+      "sha256": "90a422fa3e1de8ed9d27293b9ca22ff0049fe9ff1876373b505e1ac41e64cb91",
+      "width": 2160,
+      "height": 1710,
+      "receipt_sha256": "8d3542887487077a75a672b4be284084863ce65ced12240c1462f3c6d63198f9"
+    },
+    "dense-week": {
+      "png": "dense-week.png",
+      "sha256": "8c17ec611856a173d8dab4b5468a4d4b5441df4edbf4dc479b3bb1c360cf4fbc",
+      "width": 2160,
+      "height": 2186,
+      "receipt": "adaptive-layout.json",
+      "receipt_sha256": "931b7d2c8dbbebd9b6357e265ae556781e638e91db215db9dc0bd15fad1f0502"
+    },
+    "day": {
+      "png": "day.png",
+      "sha256": "892071403105818b9244fbebc354151e22133c74c8ec3f7b0fa71ad970b73318",
+      "width": 2160,
+      "height": 3204,
+      "receipt": "adaptive-layout.json",
+      "receipt_sha256": "931b7d2c8dbbebd9b6357e265ae556781e638e91db215db9dc0bd15fad1f0502"
+    },
+    "month": {
+      "png": "month.png",
+      "sha256": "e71156f32f22675efdaca0aa79e558a189950ac1572cf1819559aaab8c5d03cb",
+      "width": 2160,
+      "height": 1698,
+      "receipt": "adaptive-layout.json",
+      "receipt_sha256": "931b7d2c8dbbebd9b6357e265ae556781e638e91db215db9dc0bd15fad1f0502"
+    }
+  },
+  "original_receipt_sha256": {
+    "before": "6071b0cca0da87a17514364791e931a3a454aea9335086d561ce26b95ba528c5",
+    "after": "da7df4f34f3f6efc46e59041e13e6fef9f3480fff6e59d63b9351eefa5711874",
+    "adaptive": "931b7d2c8dbbebd9b6357e265ae556781e638e91db215db9dc0bd15fad1f0502"
+  },
+  "receipt_sanitization": "Checked-in before/after receipts omit scratch log paths and four private host/font-location fields only. All other raw fields, inputs, hashes, data, styles and font usage are preserved. Supplementary receipt is copied unchanged.",
+  "fixture_note": "Before is retained unchanged from the historical native render of pre-layout tree aaaa7f8c2dd0a9e7f8160dca02c7dd3f4d244a4b. Exact canonical equality was rechecked across that BEFORE, its original AFTER, and the current AFTER for all occurrence records, fixed clock, timezone, locale, week start, highlight IDs and request user. No new BEFORE render was performed. Supplementary scenarios are separate synthetic fixtures.",
+  "fixture_sha256": "1f2a3fda4540e3427f0bf8148cd7db86417636ea64fbe3a61d9693b9ae105c08",
+  "visual_metrics": {
+    "threshold": 4.5,
+    "min": 5.569678108742179,
+    "max": 5.708136776510689,
+    "sample_count": 25,
+    "method": "Browser computed colors and opacity with ancestor background composition. Visible past labels, titles and in-card text.",
+    "continuation": {
+      "label": "Continued",
+      "labelBottom": 198.59375,
+      "titleTop": 200.59375,
+      "titleText": "Overnight trip",
+      "overnightWordRectCount": 1,
+      "titleWidth": 103,
+      "titleScrollWidth": 103
+    },
+    "fontUsage": [
+      {
+        "familyName": "Noto Color Emoji",
+        "postScriptName": "NotoColorEmoji",
+        "isCustomFont": false,
+        "glyphCount": 2
+      },
+      {
+        "familyName": "Inter",
+        "postScriptName": "Inter-Regular",
+        "isCustomFont": true,
+        "glyphCount": 28
+      }
+    ],
+    "adaptive_layout": {
+      "dense-week": {
+        "footer_lists": 0,
+        "violations": [],
+        "modes": {
+          "text": 21,
+          "icons": 1,
+          "none": 1
+        }
+      },
+      "day": {
+        "footer_lists": 0,
+        "violations": [],
+        "modes": {
+          "none": 1,
+          "text": 2,
+          "inline-icons": 2,
+          "icons": 4
+        }
+      },
+      "month": {
+        "footer_lists": 0,
+        "violations": [],
+        "modes": {
+          "text": 3,
+          "icons": 12,
+          "none": 1
+        }
+      }
+    },
+    "self_invitation_compact_card": {
+      "scenario": "day",
+      "title": "Полчаса: проверить материалы",
+      "mode": "inline-icons",
+      "invitation_indicator_texts": [
+        "✅"
+      ],
+      "roster_count_displayed": false,
+      "rect_css_pixels": {
+        "x": 128,
+        "y": 785,
+        "width": 896,
+        "height": 60,
+        "right": 1024,
+        "bottom": 845
+      },
+      "detail_crop_contains_entire_card": true
+    }
+  },
+  "visual_metrics_sha256": "5ae54bf00fa4a45249d10a5c841603209b9730f12e61c0e297e1c405d4caa623",
+  "fonts": [
+    {
+      "production_path": "/usr/share/fonts/truetype/noto/NotoColorEmoji.ttf",
+      "file": "NotoColorEmoji.ttf",
+      "sha256": "e5899ed38b8ed83e08bd3ac5de09791e9d19d288333a796de1d35ad17396f1ec",
+      "bytes": 10980856
+    },
+    {
+      "production_path": "/usr/share/fonts/opentype/unifont/unifont_upper.otf",
+      "file": "unifont_upper.otf",
+      "sha256": "29adae95e09d12c0169319669f82ae814dcafef029526c7c1304d07dd0e6fe1c",
+      "bytes": 858848
+    }
+  ],
+  "verification": "The fresh production-renderer execution completed the current main week, dense week, day and month images with native exit 0. The historical matched BEFORE image is reused only after exact input-equivalence validation; its original native records remain unchanged. Browser geometry found zero appended lists and zero reported title/time/detail/chip violations in the supplementary fixtures. Visible past text passed 4.5:1. These are renderer measurements; full CI, native review approval and deployment require separate records.",
+  "focused_tests": {
+    "adaptive_cards": {
+      "pass": 12,
+      "fail": 0,
+      "assertions": 59
+    },
+    "weekly_compatibility": {
+      "pass": 20,
+      "fail": 0,
+      "assertions": 60
+    },
+    "agenda_compatibility": {
+      "pass": 18,
+      "fail": 0,
+      "assertions": 87
+    },
+    "authorized_invitation_summary": {
+      "pass": 27,
+      "fail": 0,
+      "assertions": 211
+    },
+    "scope": "Historical one-file data/HTML checks recorded before this renderer refresh, on Bun 1.4.4; not newly executed here. The current evidence integration dispatched no tests. Current geometry is from the actual renderer on pinned Bun 1.4.2."
+  },
+  "limitations": [
+    "Production font coverage is verified; the proof environment is not an identical production OS/architecture.",
+    "Geometry and contrast measurements apply to the recorded fixtures and theme."
+  ],
+  "integration_verified_at": "2026-12-03T20:59:41.128112+00:00",
+  "renderer_base_index_tree": "a7857fe85750b1092226d73dc60f5f1cc05ca35a",
+  "source_snapshot_fingerprint": "6fae2b6a9f082d997318757ab68eda21bba5de0405da3a7d2025d8fc54a680d2",
+  "prior_after_png_sha256": "90a422fa3e1de8ed9d27293b9ca22ff0049fe9ff1876373b505e1ac41e64cb91",
+  "baseline_tree": "aaaa7f8c2dd0a9e7f8160dca02c7dd3f4d244a4b",
+  "historical_weekly_baseline_sha": "0850fd11830f3caa6d5759a61186618b9197eab3",
+  "baseline_source_sha256": {
+    "src/services/image/render-week.ts": "e383ecb8a83b5311f8b18311318079730a9ebdb5463dbe2a8e9711c6163d0b6b",
+    "src/services/image/data-mapper.ts": "e246d963c8c627a8e0608b657085dd9ed1563c020778bc9f30820ea16b3d6ee4",
+    "src/worker/templates/types.ts": "e8fb9724ac3fd9cc5b78bd9cbb72d4934db017d402b800fe052ca1f5e9f96215",
+    "src/worker/templates/weekly-overview.ts": "125c6ac3f2d51bf9c32e6f5b54cd914f5e808a975a20f46a80a544f239564008",
+    "src/worker/templates/agenda-details.ts": "fd11cb66b11f0590cd8660c79a68363fd074b00f4edd34f64d870d815c9777ac",
+    "src/worker/templates/labels.ts": "d88094f0ef1226564671384c02fc2d9d3d71a42eab01b8509cb99a5e6908c7f4"
+  },
+  "fixture_hash_encoding": "UTF-8 JSON of occurrences, sorted object keys, compact separators, Unicode retained.",
+  "crops": {
+    "receipt": "crops.json",
+    "receipt_sha256": "c8fa4e0e225737e0f038cf4d82e30d6dff53705abd2eada7a3eb8332725dadb6",
+    "pixel_content_unchanged": true,
+    "rescaled": false,
+    "purpose": "Supplementary close-ups; complete images remain primary evidence."
+  },
+  "review_history": "Earlier visual-review records, including the earlier failed review of smaller metadata and mismatched fixture images, are preserved. This refresh records actual renderer measurements and input equivalence; it does not issue a new vision-review verdict.",
+  "current_native_render": {
+    "recipe_sha256": "297f2597ec72eace691042d4ff8278ab7f3985ee238be09a371bc44137627302",
+    "capture_sha256": "74cbb5690c0cb736a465dea2821cbbf966f738f39c2585b6458da159d08cee80",
+    "render_source_receipt_sha256": "97925d38bb0808285812f77282ac53512876d23fafe11e830f6c8721b107cf9c",
+    "native_launch_sha256": "deea341a3e365cee5f8e18af3a9e6f3b4d3ace049737ef6cc0116e2103b4aa6d",
+    "native_exit_code": 0,
+    "before_rerendered": false,
+    "tests_dispatched": false,
+    "new_vision_review_performed": false
+  },
+  "matched_before_reuse": {
+    "scope": "Historical BEFORE retained unchanged; all seven main inputs exactly match historical and current AFTER. No new execution or approval.",
+    "receipt_sha256": "52f8f6551e851b318817c865502f2de29769fdd5632646685a43fd579cc971f0",
+    "historical_integration_sha256": "f25cc70aea595a2e67b82ad911e55c66cdb25ce522ab61240671fc6d4a9f2b3a",
+    "original_matched_before_sha256": "9fcdedc10917007f16e18f4c68d5a05af7e46b2de3c33157fb55eb313673b257",
+    "matched_inputs_canonical_sha256": "bc7bb66e43acf494bf82d64a12b6c717d2e8005f963d272660612f92f0514300",
+    "matched_fields": [
+      "now",
+      "timezone",
+      "weekStart",
+      "highlightedEventIds",
+      "occurrences",
+      "locale",
+      "requestUserId"
+    ],
+    "passed": true
+  }
+}

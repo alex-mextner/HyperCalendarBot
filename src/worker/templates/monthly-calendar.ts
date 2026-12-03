@@ -95,6 +95,7 @@ function css(data: MonthlyCalendarData): string {
       gap: 2px;
     }
     .ev-dot {
+      --event-details-color: ${t.textPrimary};
       border-radius: 4px;
       padding: 2px 4px;
       font-size: 12px;

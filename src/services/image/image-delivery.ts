@@ -750,7 +750,9 @@ export class ImageDelivery {
       entry.builtAtSeq = this.seq;
       const rebuiltPayload = payloadOf(rebuilt);
       if (rebuiltPayload === entry.payload) {
-        // The write touched nothing this picture shows: the finished render is already the current one.
+        // Keep the identical pixels, but use the current upload snapshot and recovery policy.
+        entry.job = rebuilt;
+        this.recordRebuild(entry);
         imageLogger.info({ kind: entry.request.kind }, 'Image delivery: data unchanged by the write, no rebuild');
         return png;
       }

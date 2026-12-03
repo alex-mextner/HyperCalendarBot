@@ -95,9 +95,10 @@ export function buildExceptionMap(
   const exceptionMap = new Map<string, CalendarEvent>();
   for (const exc of exceptions) {
     if (!exc.original_start_at) continue;
-    const key = adjustDst
-      ? toLocalDateKey(exc.original_start_at, timezone)
-      : new Date(exc.original_start_at).toISOString();
+    const original = new Date(exc.original_start_at);
+    // Legacy exception rows can contain unvalidated callback origins.
+    if (!Number.isFinite(original.getTime())) continue;
+    const key = adjustDst ? toLocalDateKey(exc.original_start_at, timezone) : original.toISOString();
     const previous = exceptionMap.get(key);
     if (!previous || exc.id > previous.id) exceptionMap.set(key, exc);
   }
@@ -167,6 +168,7 @@ function toLocalDateKey(utcIso: string, timezone: string): string {
 export function hasCurrentRecurrenceOrigin(template: CalendarEvent, exception: CalendarEvent): boolean {
   if (!exception.original_start_at) return false;
   const original = new Date(exception.original_start_at);
+  if (!Number.isFinite(original.getTime())) return false;
   if (template.all_day || !template.timezone) {
     const instant = original.toISOString();
     return expandRecurrence(template, [], instant, instant).length > 0;

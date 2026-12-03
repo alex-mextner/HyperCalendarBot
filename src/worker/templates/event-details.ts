@@ -183,13 +183,18 @@ const countWidthCSS = Array.from({ length: 16 }, (_, index) => {
   return `@container event-card-details (max-width:${22 + digits * 9}px){.event-card-chip__count[data-digits="${digits}"]{display:none}}`;
 }).join('\n');
 
+const indicatorRowsCSS = Array.from({ length: 8 }, (_, index) => {
+  const height = (index + 2) * 20;
+  return `@container event-card-details (min-height:${height}px){.event-card-details__compact .event-card-indicators{height:${height}px;max-height:${height}px}}`;
+}).join('\n');
+
 export const eventDetailsCSS = `
 .event-card-details {
   flex: 1 1 0;
   min-height: 0;
   min-width: 0;
   overflow: hidden;
-  color: inherit;
+  color: var(--event-details-color, inherit);
   container-name: event-card-details;
   container-type: size;
 }
@@ -212,7 +217,7 @@ export const eventDetailsCSS = `
   max-height: 20px;
   line-height: 20px;
   overflow: hidden;
-  color: inherit;
+  color: var(--event-details-color, inherit);
 }
 .event-card-chip {
   display: inline-flex;
@@ -277,4 +282,5 @@ export const eventDetailsCSS = `
   .event-card-details__row { -webkit-line-clamp: var(--event-detail-roomy-lines, 9); }
 }
 ${countWidthCSS}
+${indicatorRowsCSS}
 `;

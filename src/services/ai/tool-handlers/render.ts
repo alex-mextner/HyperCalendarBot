@@ -109,11 +109,16 @@ function agendaForImage(
   occurrences: EventOccurrence[],
   lang: 'ru' | 'en',
 ): EventOccurrence[] {
-  return enrichAgenda(
+  const personalInGroup = ctx.isGroup && target.scope !== 'group';
+  const agenda = enrichAgenda(
     occurrences,
     { userId: target.userId, language: lang, groupId: target.scope === 'group' ? ctx.groupChatId : undefined },
-    ctx.isGroup && target.scope !== 'group' ? undefined : ctx.eventService.agendaRepository,
+    personalInGroup ? undefined : ctx.eventService.agendaRepository,
   );
+  // A personal calendar requested in a group keeps its existing title/location-only disclosure envelope.
+  return personalInGroup
+    ? agenda.map((occurrence) => ({ ...occurrence, event: { ...occurrence.event, description: null } }))
+    : agenda;
 }
 
 /** What one picture is, as the delivery service needs to know it. */

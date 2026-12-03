@@ -50,6 +50,9 @@ dense[dense.length - 1] = occurrence(199, '2026-11-22', 10, 60, {
 dense[dense.length - 2] = occurrence(198, '2026-11-21', 13, 45, {
   title: 'Статус без сводки', displayMetadata: { invitationStatus: 'Получатель ожидает ответа' },
 });
+dense[dense.length - 3] = occurrence(197, '2026-11-21', 12, 45, {
+  title: 'Встреча с командой',
+});
 const daily = [
   occurrence(200, '2026-11-21', 0, 24 * 60, {
     all_day: 1, title: 'Очень длинное название события на весь день без дополнительных данных, чтобы проверить две строки и отступы внутри плашки. '.repeat(4),
@@ -87,6 +90,36 @@ const inspect = `(() => {
   const rect = el => { const r = el.getBoundingClientRect(); return {x:round(r.x),y:round(r.y),width:round(r.width),height:round(r.height),right:round(r.right),bottom:round(r.bottom)}; };
   const shown = el => el && getComputedStyle(el).display !== 'none' && el.getBoundingClientRect().height > .5 && el.getBoundingClientRect().width > .5 && !Array.from(el.parentElement ? ancestors(el.parentElement) : []).some(parent => getComputedStyle(parent).display === 'none');
   function ancestors(el) { const values=[]; for (let node=el;node;node=node.parentElement) values.push(node);return values; }
+  const visibleRect = el => {
+    if (!shown(el)) return null;
+    const r=el.getBoundingClientRect();
+    const visible={left:r.left,right:r.right,top:r.top,bottom:r.bottom};
+    for(const parent of ancestors(el.parentElement)) {
+      const style=getComputedStyle(parent),clip=parent.getBoundingClientRect();
+      if(/hidden|clip|scroll|auto/.test(style.overflowX)){visible.left=Math.max(visible.left,clip.left);visible.right=Math.min(visible.right,clip.right);}
+      if(/hidden|clip|scroll|auto/.test(style.overflowY)){visible.top=Math.max(visible.top,clip.top);visible.bottom=Math.min(visible.bottom,clip.bottom);}
+    }
+    return visible.right-visible.left < .5 || visible.bottom-visible.top < .5 ? null : visible;
+  };
+  const fullyVisible = el => {
+    const visible=visibleRect(el);
+    if(!visible) return false;
+    const r=el.getBoundingClientRect();
+    return visible.left<=r.left+.75 && visible.right>=r.right-.75 && visible.top<=r.top+.75 && visible.bottom>=r.bottom-.75;
+  };
+  const canvas=document.createElement('canvas');canvas.width=canvas.height=1;
+  const ctx=canvas.getContext('2d');
+  const rgba=value=>{ctx.clearRect(0,0,1,1);ctx.fillStyle=value;ctx.fillRect(0,0,1,1);const c=Array.from(ctx.getImageData(0,0,1,1).data);return [c[0],c[1],c[2],c[3]/255];};
+  const over=(top,bottom)=>{const a=top[3]+bottom[3]*(1-top[3]);return [0,1,2].map(i=>(top[i]*top[3]+bottom[i]*bottom[3]*(1-top[3]))/a).concat(a);};
+  const luminance=color=>color.slice(0,3).map(v=>{v/=255;return v<=.04045?v/12.92:((v+.055)/1.055)**2.4;}).reduce((sum,value,i)=>sum+value*[.2126,.7152,.0722][i],0);
+  const textMetric=el=>{
+    const chain=ancestors(el).reverse(),style=getComputedStyle(el);
+    const background=chain.reduce((bg,node)=>over(rgba(getComputedStyle(node).backgroundColor),bg),[255,255,255,1]);
+    const opacity=chain.reduce((value,node)=>value*Number(getComputedStyle(node).opacity),1);
+    const foreground=rgba(style.color);foreground[3]*=opacity;
+    const effectiveText=over(foreground,background),a=luminance(effectiveText),b=luminance(background);
+    return {text:el.textContent,class:el.className,color:style.color,fontSize:style.fontSize,effectiveOpacity:opacity,effectiveText,background,contrastRatio:(Math.max(a,b)+.05)/(Math.min(a,b)+.05)};
+  };
   const violations = [];
   const roots = Array.from(document.querySelectorAll('.event-pill, .event-block:not(.event-block--overflow), .allday__item, .ev-dot'));
   const cards = roots.map(card => {
@@ -96,6 +129,9 @@ const inspect = `(() => {
     const px = value => parseFloat(value) || 0;
     const bounds = {left:outer.left+px(css.borderLeftWidth)+px(css.paddingLeft),right:outer.right-px(css.borderRightWidth)-px(css.paddingRight),top:outer.top+px(css.borderTopWidth)+px(css.paddingTop),bottom:outer.bottom-px(css.borderBottomWidth)-px(css.paddingBottom)};
     const details = card.querySelector(':scope > .event-card-details');
+    if (card.classList.contains('event-pill') && !details && outer.height >= 180 && title && title.scrollHeight > title.clientHeight + .75) {
+      violations.push({kind:'spacious_plain_title_clipped',title:title.textContent,card:rect(card),titleRect:rect(title),scrollHeight:title.scrollHeight,clientHeight:title.clientHeight});
+    }
     const text = details?.querySelector('.event-card-details__text');
     const compact = details?.querySelector('.event-card-details__compact');
     for (const node of card.querySelectorAll('.event-pill__inner,.event-block__heading,.event-block__meta,.allday__heading,.ev-inner')) {
@@ -110,23 +146,32 @@ const inspect = `(() => {
         if(r.right>limit.right+.75 || r.bottom>limit.bottom+.75) violations.push({kind:'text_outside_details',title:title?.textContent,node:row.className,limit:rect(details),rect:rect(row)});
       }
     }
+    const metadataContrast=Array.from(card.querySelectorAll('.event-card-details__row,.event-card-chip__count')).filter(node=>visibleRect(node)).map(textMetric);
+    for(const metric of metadataContrast) {
+      if(metric.contrastRatio<4.5) violations.push({kind:'metadata_text_contrast',title:title?.textContent,...metric});
+    }
+    const chips=Array.from(card.querySelectorAll('.event-card-chip'));
+    const chipData=chip=>({label:chip.getAttribute('aria-label'),text:chip.textContent});
     return {title:title?.textContent ?? '',class:card.className,rect:rect(card),details:details?rect(details):null,
       mode:shown(text)?'text':shown(compact)?'icons':shown(card.querySelector('.event-block__indicators'))?'inline-icons':'none',
       invitation:card.querySelector('.event-card-details__row--invitation')?.textContent ?? null,
-      indicators:Array.from(card.querySelectorAll('.event-card-chip')).map(chip=>({label:chip.getAttribute('aria-label'),text:chip.textContent}))};
+      allIndicators:chips.map(chipData),visibleIndicators:chips.filter(fullyVisible).map(chipData),metadataContrast};
   });
   for (const strip of document.querySelectorAll('.event-card-indicators')) {
     if(!shown(strip)) continue;
     const limit=strip.getBoundingClientRect();
     for (const chip of strip.children) {
       const r=chip.getBoundingClientRect();
-      let visible={left:r.left,right:r.right,top:r.top,bottom:r.bottom};
-      for(const parent of ancestors(chip.parentElement)) {
-        const style=getComputedStyle(parent),clip=parent.getBoundingClientRect();
-        if(/hidden|clip|scroll|auto/.test(style.overflowX)){visible.left=Math.max(visible.left,clip.left);visible.right=Math.min(visible.right,clip.right);}
-        if(/hidden|clip|scroll|auto/.test(style.overflowY)){visible.top=Math.max(visible.top,clip.top);visible.bottom=Math.min(visible.bottom,clip.bottom);}
+      const visible=visibleRect(chip);
+      if(!visible) {
+        const details=strip.closest('.event-card-details__compact')?.closest('.event-card-details');
+        if(details && shown(details)) {
+          const box=details.getBoundingClientRect(),style=getComputedStyle(details),px=value=>parseFloat(value)||0;
+          const room={left:box.left+px(style.borderLeftWidth)+px(style.paddingLeft),right:box.right-px(style.borderRightWidth)-px(style.paddingRight),top:box.top+px(style.borderTopWidth)+px(style.paddingTop),bottom:box.bottom-px(style.borderBottomWidth)-px(style.paddingBottom)};
+          if(r.left>=room.left-.75 && r.right<=room.right+.75 && r.top>=room.top-.75 && r.bottom<=room.bottom+.75) violations.push({kind:'indicator_hidden_despite_available_space',limit:rect(strip),room,rect:rect(chip),label:chip.getAttribute('aria-label')});
+        }
+        continue;
       }
-      if(visible.right-visible.left<.5 || visible.bottom-visible.top<.5) continue;
       if(visible.left>r.left+.75 || visible.right<r.right-.75 || visible.top>r.top+.75 || visible.bottom<r.bottom-.75) violations.push({kind:'partially_visible_chip',limit:rect(strip),rect:rect(chip),visible,label:chip.getAttribute('aria-label')});
     }
   }
@@ -134,7 +179,7 @@ const inspect = `(() => {
     modeCounts:cards.reduce((counts,card)=>(counts[card.mode]=(counts[card.mode]??0)+1,counts),{}),
     overflowLabels:Array.from(document.querySelectorAll('.ev-overflow,.overflow-more')).map(el=>el.textContent)};
 })()`;
-type Metrics = { footerLists: number; cards: { title: string; invitation: string | null; indicators: {label: string | null; text: string | null}[] }[]; violations: unknown[]; modeCounts: Record<string, number>; overflowLabels: string[] };
+type Metrics = { footerLists: number; cards: { title: string; invitation: string | null; allIndicators: {label: string | null; text: string | null}[] }[]; violations: unknown[]; modeCounts: Record<string, number>; overflowLabels: string[] };
 const results: Record<string, unknown>[] = [];
 try {
   await playwrightPool.initialize();
@@ -160,9 +205,9 @@ try {
     if (name !== 'day' && !metrics.modeCounts.icons) throw new Error(`${name}: compact icon card is missing`);
     if (name === 'day' && !metrics.modeCounts['inline-icons']) throw new Error('day: short-card inline icons are missing');
     const empty = metrics.cards.find(card => card.title === 'Без приглашённых');
-    if (empty && (empty.invitation || empty.indicators.length)) throw new Error('Known-empty invitation placeholder was rendered');
+    if (empty && (empty.invitation || empty.allIndicators.length)) throw new Error('Known-empty invitation placeholder was rendered');
     const legacy = metrics.cards.find(card => card.title === 'Статус без сводки');
-    if (legacy && legacy.indicators.some(chip => /Приглашённые:\s*\d/.test(chip.label ?? ''))) throw new Error('Legacy status acquired an invented count');
+    if (legacy && legacy.allIndicators.some(chip => /Приглашённые:\s*\d/.test(chip.label ?? ''))) throw new Error('Legacy status acquired an invented count');
     console.log(JSON.stringify({ name, width: rendered.width, height: rendered.height, pngSha256, modes: metrics.modeCounts, violations: 0 }));
   }
   await Bun.write(join(output, 'adaptive-layout.json'), JSON.stringify({ passed: true, synthetic: true, renderer: 'processRenderJob', now: now.toISOString(), timezone: common.timezone, results }, null, 2));

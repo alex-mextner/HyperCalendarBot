@@ -1215,6 +1215,7 @@ export const migrations: Migration[] = [
       db.exec('ALTER TABLE image_deliveries ADD COLUMN creation_generation INTEGER NOT NULL DEFAULT 0');
       db.exec('ALTER TABLE image_deliveries ADD COLUMN weekly_pin_generation INTEGER NOT NULL DEFAULT 0');
       db.exec('ALTER TABLE image_deliveries ADD COLUMN topic_thread_id INTEGER NOT NULL DEFAULT 0');
+      db.exec('ALTER TABLE image_deliveries ADD COLUMN topic_aware_delivery INTEGER NOT NULL DEFAULT 0');
       db.exec(`CREATE TABLE weekly_calendar_pins (
         chat_id INTEGER NOT NULL,
         topic_thread_id INTEGER NOT NULL DEFAULT 0,

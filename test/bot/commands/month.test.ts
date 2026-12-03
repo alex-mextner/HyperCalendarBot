@@ -117,14 +117,23 @@ describe('handleMonth', () => {
     };
     const svc = makeEventService();
     const { delivery, release } = gatedDelivery();
+    const pinMessage = mock(async (): Promise<true> => true);
+    delivery.attachTransport({
+      sendImage: async () => 999,
+      notify: async () => {},
+      pinMessage,
+      unpinMessage: async () => true,
+    });
 
     // yearMonth undefined -> queues the picture (only on the initial /month command)
     await handleMonth(asCommandContext(ctx), asEventService(svc), undefined, delivery);
     expect(ctx.sendPhoto).not.toHaveBeenCalled();
     release();
     await delivery.whenIdle();
+    await new Promise<void>((resolve) => setImmediate(resolve));
     expect(ctx.sendPhoto).toHaveBeenCalledTimes(1);
     expect(pinChatMessage).not.toHaveBeenCalled();
+    expect(pinMessage).not.toHaveBeenCalled();
   });
 
   test('month navigation does not queue a picture', async () => {

@@ -19,6 +19,17 @@ root="${root:-${AGENT_TOOLS_ROOT:-}}"
   exit 127
 }
 shared="$root/ci/ship/ship.sh"
+# This repo-only option changes post-merge deployment, never the shared ship gates.
+shared_args=()
+deploy_args=()
+for argument in "$@"; do
+  if [[ "$argument" == --hosted-deploy-only ]]; then
+    deploy_args=(--hosted-deploy-only)
+  else
+    shared_args+=("$argument")
+  fi
+done
+set -- "${shared_args[@]}"
 pr="${1:-}"
 [[ "$pr" =~ ^[0-9]+$ ]] || exec "$shared" "$@"
 for argument in "$@"; do
@@ -63,6 +74,6 @@ after_merge() {
   temp="$(mktemp -d)"
   trap 'rm -rf "$temp"' EXIT
   git show "$sha:scripts/post-ship-deploy.py" >"$temp/post-ship-deploy.py"
-  python3 -B "$temp/post-ship-deploy.py" --repo "$canonical" --pr "$pr" --sha "$sha"
+  python3 -B "$temp/post-ship-deploy.py" --repo "$canonical" --pr "$pr" --sha "$sha" "${deploy_args[@]}"
 }
 after_merge "$@"

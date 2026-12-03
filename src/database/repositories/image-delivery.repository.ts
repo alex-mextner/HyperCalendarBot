@@ -38,6 +38,8 @@ export interface ImageDeliveryRow {
   updated_at: number;
   weekly_pin_generation: number;
   topic_thread_id: number;
+  /** Confirmed delivery recorded by a sender that preserves the requested topic. */
+  topic_aware_delivery: number;
   creation_generation: number;
 }
 
@@ -67,7 +69,7 @@ export interface NewImageDelivery {
 }
 
 const COLUMNS =
-  'id, chat_id, language, kind, label, job_type, slot, payload_hash, rebuilds, job_json, state, message_id, note_sent, created_at, expires_at, updated_at, weekly_pin_generation, topic_thread_id, creation_generation';
+  'id, chat_id, language, kind, label, job_type, slot, payload_hash, rebuilds, job_json, state, message_id, note_sent, created_at, expires_at, updated_at, weekly_pin_generation, topic_thread_id, topic_aware_delivery, creation_generation';
 const TERMINAL = "('delivered','failed','expired','unknown','superseded')";
 /** Terminal rows are bookkeeping only; a week old ones are pruned at the next start (the only caller is the start-up reconciliation). */
 export const IMAGE_DELIVERY_RETENTION_MS = 7 * 86_400_000;
@@ -213,7 +215,7 @@ export class ImageDeliveryRepository {
         .map((c) => `d.${c}`)
         .join(', ')}
       FROM image_deliveries d JOIN weekly_calendar_pins p ON p.chat_id = d.chat_id AND p.topic_thread_id = d.topic_thread_id
-      WHERE d.state = 'delivered' AND d.message_id IS NOT NULL
+      WHERE d.state = 'delivered' AND d.message_id IS NOT NULL AND d.topic_aware_delivery = 1
       AND d.weekly_pin_generation = p.generation AND p.pinned_generation < p.generation`)
       .all();
   }
@@ -261,13 +263,14 @@ export class ImageDeliveryRepository {
    * the row was not in a state that allows the move.
    */
   finish(id: string, state: ImageDeliveryEndState, at: number, messageId?: number): boolean {
+    const topicAwareDelivery = state === 'delivered' && typeof messageId === 'number' ? 1 : 0;
     const from =
       state === 'expired' || state === 'superseded' ? "('queued','rendered')" : "('queued','rendered','sending')";
     return (
       this.db.run(
-        `UPDATE image_deliveries SET state = ?, message_id = ?, job_json = NULL, updated_at = ?
+        `UPDATE image_deliveries SET state = ?, message_id = ?, job_json = NULL, updated_at = ?, topic_aware_delivery = ?
          WHERE id = ? AND state IN ${from}`,
-        [state, messageId ?? null, at, id],
+        [state, messageId ?? null, at, topicAwareDelivery, id],
       ).changes === 1
     );
   }

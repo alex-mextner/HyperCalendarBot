@@ -271,6 +271,7 @@ function css(data: DailyAgendaData): string {
       margin: 24px 0;
     }
     .allday__item {
+      --event-details-color: ${t.textPrimary};
       display: flex;
       flex-direction: column;
       gap: 8px;
@@ -335,6 +336,7 @@ function css(data: DailyAgendaData): string {
       flex: 1;
     }
     .event-block {
+      --event-details-color: ${t.textPrimary};
       position: absolute;
       container-name: timeline-event;
       container-type: size;

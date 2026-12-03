@@ -32,10 +32,13 @@
       "footer_lists": 0,
       "violations": [],
       "modes": {
-        "text": 21,
-        "icons": 1,
+        "text": 20,
+        "icons": 2,
         "none": 1
-      }
+      },
+      "metadata_contrast_samples": 63,
+      "metadata_min_contrast": 5.569678108742179,
+      "metadata_max_contrast": 14.311994571497248
     },
     "day": {
       "footer_lists": 0,
@@ -45,7 +48,10 @@
         "text": 2,
         "inline-icons": 2,
         "icons": 4
-      }
+      },
+      "metadata_contrast_samples": 21,
+      "metadata_min_contrast": 13.833737463151802,
+      "metadata_max_contrast": 17.057478355515048
     },
     "month": {
       "footer_lists": 0,
@@ -54,7 +60,10 @@
         "text": 3,
         "icons": 12,
         "none": 1
-      }
+      },
+      "metadata_contrast_samples": 45,
+      "metadata_min_contrast": 14.281328003365063,
+      "metadata_max_contrast": 15.626532481208319
     }
   },
   "self_invitation_compact_card": {
@@ -73,6 +82,7 @@
       "right": 1024,
       "bottom": 845
     },
+    "image_pixels_per_css_pixel": 2,
     "detail_crop_contains_entire_card": true
   }
 }

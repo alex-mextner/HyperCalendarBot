@@ -133,6 +133,9 @@ function css(data: WeeklyOverviewData): string {
       flex: 1;
     }
     .event-pill {
+      --event-details-color: ${t.textPrimary};
+      container-name: weekly-event;
+      container-type: size;
       background: var(--event-background);
       border-left: 3px solid var(--event-color);
       color: var(--event-color);
@@ -150,6 +153,7 @@ function css(data: WeeklyOverviewData): string {
     }
     .event-pill__inner { flex-shrink: 0; min-width: 0; }
     .event-pill--past {
+      --event-details-color: ${mutedText};
       background: ${t.border}33;
       border-left-color: ${t.border};
       color: ${mutedText};
@@ -175,6 +179,12 @@ function css(data: WeeklyOverviewData): string {
       -webkit-box-orient: vertical;
       overflow: hidden;
       overflow-wrap: break-word;
+    }
+    @container weekly-event (min-height: 180px) {
+      .event-pill__title { -webkit-line-clamp: 4; }
+    }
+    @container weekly-event (min-height: 280px) {
+      .event-pill__title { -webkit-line-clamp: 6; }
     }
     .footer {
       margin-top: 24px;
