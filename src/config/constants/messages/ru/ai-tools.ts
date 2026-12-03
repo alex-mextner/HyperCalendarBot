@@ -69,6 +69,7 @@ export const ruAiTools = {
         `⚠️ Уже прошли: ${count}. Их удаляю, только если выбрать «Вкл. прошедшие».`,
       deletePastMark: 'уже прошло',
       deleteRecurringMark: 'повторяющаяся серия',
+      deleteOccurrenceMark: 'только это повторение; серия сохранится',
       deleteButton: (count: number) => `🗑 Удалить (${count})`,
       deleteUpcomingOnlyButton: (count: number) => `🗑 Только предстоящие (${count})`,
       deleteIncludingPastButton: (count: number) => `Вкл. прошедшие (${count})`,
@@ -196,6 +197,18 @@ export const ruAiTools = {
       eventSameDay: (title: string, id: number, when: string) =>
         `«${title}» (id: ${id}) уже есть в календаре в этот день (${when}), поэтому ничего не создано.`,
       eventUpdated: (parts: string) => `Событие обновлено: ${parts}`,
+      occurrenceUpdated: (parts: string) => `Изменено только это повторение; серия сохранена: ${parts}`,
+      occurrenceCancelled: (title: string, when: string) => `Отменено только «${title}» на ${when}; серия сохранена.`,
+      occurrenceAlreadyCancelled: (title: string, when: string) =>
+        `«${title}» на ${when} уже отменено; серия сохранена.`,
+      occurrenceNotFound:
+        'OCCURRENCE_NOT_FOUND: используй исходный occurrence_start_at из get_events; для одного повторения нельзя менять правило серии.',
+      occurrenceConflict: (ids: string) =>
+        `OCCURRENCE_CONFLICT: на выбранное время уже есть отдельное похожее событие (id: ${ids}). Ничего не изменено; уточни, какое событие оставить.`,
+      occurrenceSharedUnsupported:
+        'Изменение одного повторения недоступно для групповых событий и событий с участниками. Ничего не изменено.',
+      recurrenceScopeRequired:
+        'RECURRENCE_SCOPE_REQUIRED: для одного повторения нужен occurrence_start_at; recurrence_scope=series допустим только по запросу пользователя изменить всю серию.',
       eventDeleted: (title: string, id: number) => `Событие «${title}» (id: ${id}) удалено.`,
       eventDeclined: (id: number) => `Ты отклонил(а) общее событие (id: ${id}). Оно удалено из твоего календаря.`,
       snoozed: (title: string, minutes: number, newStart: string) =>
@@ -256,9 +269,9 @@ export const ruAiTools = {
       editProposalSubmitted: (id: number) =>
         `Предложение изменений отправлено (id: ${id}). Создатель события получит уведомление.`,
       deliveryFallbackWithLink: (eventTitle: string, invitee: string, url: string) =>
-        `⚠️ Не удалось доставить приглашение для ${invitee} на «${eventTitle}» напрямую. Перешлите ссылку получателю: ${url}`,
+        `⚠️ Не удалось подтвердить прямую доставку приглашения для ${invitee} на «${eventTitle}». Если приглашение не пришло, перешлите ссылку получателю: ${url}`,
       deliveryFallbackNoLink: (eventTitle: string, invitee: string) =>
-        `⚠️ Не удалось доставить приглашение для ${invitee} на «${eventTitle}» напрямую.`,
+        `⚠️ Не удалось подтвердить прямую доставку приглашения для ${invitee} на «${eventTitle}».`,
       userSessionInvitation: (args: {
         title: string;
         dateLine: string;
