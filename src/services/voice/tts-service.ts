@@ -47,7 +47,7 @@ export class TtsService {
       const url = `https://translate.google.com/translate_tts?ie=UTF-8&tl=${lang}&client=tw-ob&q=${encoded}`;
       const response = await fetch(url);
       if (!response.ok) {
-        voiceLogger.error({ status: response.status, chunk: chunk.slice(0, 50) }, 'Google TTS request failed');
+        voiceLogger.error({ status: response.status, chunkLength: chunk.length }, 'Google TTS request failed');
         throw new Error(`TTS failed: HTTP ${response.status}`);
       }
       const arrayBuf = await response.arrayBuffer();

@@ -3,6 +3,7 @@
 import { unlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { logSanitizer } from '../../utils/logger';
 import { voiceLogger } from './types';
 
 const SCRIPT_PATH = 'scripts/silero-tts.py';
@@ -27,7 +28,7 @@ export class SileroTtsService {
       const exitCode = await proc.exited;
       if (exitCode !== 0) {
         const stderr = await new Response(proc.stderr).text();
-        voiceLogger.error({ exitCode, stderr: stderr.slice(0, 300) }, 'Silero TTS failed');
+        voiceLogger.error({ exitCode, stderr: logSanitizer.text(stderr).slice(0, 300) }, 'Silero TTS failed');
         throw new Error(`Silero TTS failed: exit ${exitCode}`);
       }
 
