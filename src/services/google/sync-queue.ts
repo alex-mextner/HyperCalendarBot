@@ -136,6 +136,7 @@ export function createGoogleSyncQueue(deps: GoogleSyncQueueDeps) {
       deps.participantSyncRepo,
       changeNotifier,
       participantHandlerDeps,
+      deps.changeNotifierDeps?.materializer,
     );
 
   /** Cron ticks carry no user: they call the configured hook and need no Google client. */

@@ -59,12 +59,16 @@ export function registerInviteRoutes(dispatch: CallbackDispatch, deps: CallbackR
     eventId: number,
     target: 'picker' | 'chat',
   ): Promise<void> {
+    const scope = ctx.chatId === user.telegram_id ? undefined : ctx.chatId;
+    const cancellationId = () => deps.opts.chatHistoryRepo?.latestCancellation(user.telegram_id, scope)?.id ?? 0;
+    const originCancellationId = cancellationId();
     const event = eventService.getEvent(eventId, user.telegram_id);
     if (!event) {
       await ctx.answer({ text: t(lang).callbackErrors.notFound });
       return;
     }
     await ctx.answer();
+    if (cancellationId() !== originCancellationId) return;
     await ctx.editText(t(lang).callbackErrors.invitePickContact(event.title), { parse_mode: 'HTML' });
     const { Keyboard } = await import('gramio');
     const kb =
@@ -82,6 +86,8 @@ export function registerInviteRoutes(dispatch: CallbackDispatch, deps: CallbackR
             .requestChat(t(lang).callbackErrors.inviteSelectGroup, eventId, { chat_is_channel: false })
             .resized()
             .oneTime();
+    if (cancellationId() !== originCancellationId) return;
+    deps.opts.chatHistoryRepo?.recordPickerRequest(user.telegram_id, ctx.chatId ?? user.telegram_id, eventId);
     await ctx.send(t(lang).callbackErrors.inviteTapButton, { reply_markup: kb });
   }
 

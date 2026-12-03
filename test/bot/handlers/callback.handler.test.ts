@@ -109,9 +109,15 @@ describe('createCallbackHandler', () => {
   describe('ai_btn', () => {
     type ButtonClick = NonNullable<CallbackHandlerOpts['onAiButtonClick']>;
 
-    // ai_btn reads only the tap and the click hook. Real services satisfy the handler's other
-    // parameters, and the one cast to the full callback context lives here, not at each test.
-    function aiButtonHandler(onAiButtonClick?: ButtonClick): <Tap>(tap: Tap) => Promise<void> {
+    // The question belongs to this exact actor/chat/message before a tap arrives. Real services
+    // satisfy the other dependencies; the full callback-context cast stays in this fixture.
+    function aiButtonHandler(
+      question: ReturnType<typeof makeCtx>,
+      onAiButtonClick?: ButtonClick,
+    ): <Tap>(tap: Tap) => Promise<void> {
+      const ownerId = question.dbUser.telegram_id;
+      const chatId = question.chatId;
+      const messageId = question.message.id;
       const db = new Database(':memory:');
       runMigrations(db, migrations);
       const handler = createCallbackHandler(
@@ -119,7 +125,11 @@ describe('createCallbackHandler', () => {
         new Scene('unused'),
         new HolidayService(new HolidayRepository(db)),
         new NotificationPreferencesService(new NotificationPreferencesRepository(db)),
-        { onAiButtonClick },
+        {
+          onAiButtonClick,
+          isAiQuestionActive: (actorId, activeChatId, activeMessageId) =>
+            actorId === ownerId && activeChatId === chatId && activeMessageId === messageId,
+        },
       );
       return async (tap) => {
         await handler(tap as unknown as BotCallbackContext);
@@ -134,7 +144,7 @@ describe('createCallbackHandler', () => {
       const question = 'Удалить:\n• Урок (вт, 29 сен, 12:30)\n• Урок (вт, 29 сен, 13:30)\nТочно?';
       const bold = { type: 'bold', offset: 0, length: 8 };
       Object.assign(ctx.message, { text: question, entities: [{ payload: bold }] });
-      await aiButtonHandler(onAiButtonClick)(ctx);
+      await aiButtonHandler(ctx, onAiButtonClick)(ctx);
       expect(ctx.editText).toHaveBeenCalledWith(`${question}\n\n✅ Да`, { entities: [bold] });
       expect(onAiButtonClick).toHaveBeenCalledWith(100, 100, 'Да');
     });
@@ -142,7 +152,7 @@ describe('createCallbackHandler', () => {
     test('on a message whose text is unavailable still records the answer', async () => {
       const onAiButtonClick = mock<ButtonClick>(() => Promise.resolve());
       const ctx = makeCtx('ai_btn:Да');
-      await aiButtonHandler(onAiButtonClick)(ctx);
+      await aiButtonHandler(ctx, onAiButtonClick)(ctx);
       expect(ctx.editText).toHaveBeenCalledWith('✅ Да', { entities: [] });
       expect(onAiButtonClick).toHaveBeenCalledWith(100, 100, 'Да');
     });
@@ -154,7 +164,7 @@ describe('createCallbackHandler', () => {
       );
       const ctx = { ...makeCtx('ai_btn:Да'), editText };
       Object.assign(ctx.message, { text: 'x'.repeat(4096) });
-      await aiButtonHandler(onAiButtonClick)(ctx);
+      await aiButtonHandler(ctx, onAiButtonClick)(ctx);
       expect(editText).toHaveBeenLastCalledWith('✅ Да');
       expect(onAiButtonClick).toHaveBeenCalledWith(100, 100, 'Да');
     });
@@ -165,7 +175,7 @@ describe('createCallbackHandler', () => {
       const ctx = makeCtx('ai_btn:Да');
       Object.assign(ctx.message, { text: 'Удалить?' });
       ctx.editText.mockImplementation(() => Promise.reject(new Error('Bad Request: message is not modified')));
-      await aiButtonHandler(onAiButtonClick)(ctx);
+      await aiButtonHandler(ctx, onAiButtonClick)(ctx);
       expect(onAiButtonClick).not.toHaveBeenCalled();
     });
 
@@ -181,7 +191,7 @@ describe('createCallbackHandler', () => {
       const onAiButtonClick = mock<ButtonClick>(() => Promise.resolve());
       const ctx = makeCtx('ai_btn:Да');
       Object.assign(ctx.message, { text });
-      await aiButtonHandler(onAiButtonClick)(ctx);
+      await aiButtonHandler(ctx, onAiButtonClick)(ctx);
       expect(ctx.editText).not.toHaveBeenCalled();
       expect(onAiButtonClick).not.toHaveBeenCalled();
     });
@@ -191,7 +201,7 @@ describe('createCallbackHandler', () => {
       const ctx = makeCtx('ai_btn:Да');
       Object.assign(ctx.message, { text: 'Удалить?' });
       ctx.editText.mockImplementation(() => Promise.reject(new Error('Too Many Requests: retry after 5')));
-      await aiButtonHandler(onAiButtonClick)(ctx);
+      await aiButtonHandler(ctx, onAiButtonClick)(ctx);
       expect(ctx.editText).toHaveBeenCalledTimes(1);
       expect(onAiButtonClick).toHaveBeenCalledWith(100, 100, 'Да');
     });
@@ -200,7 +210,7 @@ describe('createCallbackHandler', () => {
       const onAiButtonClick = mock<ButtonClick>(() => Promise.resolve());
       const ctx = makeCtx('ai_btn:19:00');
       Object.assign(ctx.message, { text: 'Во сколько?' });
-      await aiButtonHandler(onAiButtonClick)(ctx);
+      await aiButtonHandler(ctx, onAiButtonClick)(ctx);
       expect(ctx.editText).toHaveBeenCalledWith('Во сколько?\n\n✅ 19:00', { entities: [] });
       expect(onAiButtonClick).toHaveBeenCalledWith(100, 100, '19:00');
     });
@@ -211,18 +221,20 @@ describe('createCallbackHandler', () => {
       const ctx = makeCtx('ai_btn:100:Да', { from: { id: 100 } });
       ctx.message.chat.type = 'group';
       Object.assign(ctx.message, { text: 'Удалить?' });
-      await aiButtonHandler(onAiButtonClick)(ctx);
+      await aiButtonHandler(ctx, onAiButtonClick)(ctx);
       expect(ctx.editText).toHaveBeenCalledWith('Удалить?\n\n✅ Да', { entities: [] });
       expect(onAiButtonClick).toHaveBeenCalledWith(100, 100, 'Да');
     });
 
     test('with userId restriction blocks wrong user', async () => {
+      const onAiButtonClick = mock<ButtonClick>(() => Promise.resolve());
       // User 200 clicks on button restricted to user 100
       const ctx = makeCtx('ai_btn:100:Нет', { from: { id: 200 } });
       ctx.message.chat.type = 'group';
-      await aiButtonHandler()(ctx);
+      await aiButtonHandler(ctx, onAiButtonClick)(ctx);
       expect(ctx.answer).toHaveBeenCalledWith({ text: 'Не твой вопрос', show_alert: false });
       expect(ctx.editText).not.toHaveBeenCalled();
+      expect(onAiButtonClick).not.toHaveBeenCalled();
     });
   });
 
