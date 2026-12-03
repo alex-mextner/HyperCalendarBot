@@ -7,7 +7,14 @@ import type { AgentContext, ToolHandlerMeta, ToolResult } from '../../types.ts';
 import { formatReminderDuration } from '../reminders.ts';
 import { checkSecretaryAccess } from '../secretary-access.ts';
 import { resolveScope } from '../shared.ts';
-import { eventToSummary, locationParts, occurrenceToSummary, timeParts, weatherSuffix } from './presentation.ts';
+import {
+  eventToSummary,
+  locationParts,
+  occurrenceIdentityParts,
+  occurrenceToSummary,
+  timeParts,
+  weatherSuffix,
+} from './presentation.ts';
 import { resolveRangeInterval } from './range.ts';
 import type { GetEventInput, GetEventsInput, GetUpcomingInput, SearchEventsInput } from './types.ts';
 
@@ -56,6 +63,7 @@ export async function handleGetEvents(ctx: AgentContext, input: GetEventsInput):
     const e = occ.event;
     const parts = [`id: ${e.id}`, `title: ${e.title}`];
     parts.push(...timeParts(occ.occurrence_start, occ.occurrence_end, e.all_day === 1, tz));
+    parts.push(...occurrenceIdentityParts(e, occ.occurrence_start));
     if (e.description) parts.push(`description: ${e.description}`);
     parts.push(...locationParts(e));
     if (e.recurrence_rule) parts.push(`recurrence: ${e.recurrence_rule}`);
@@ -161,6 +169,7 @@ export async function handleGetUpcoming(ctx: AgentContext, input: GetUpcomingInp
     const e = occ.event;
     const parts = [`id: ${e.id}`, `title: ${e.title}`];
     parts.push(...timeParts(occ.occurrence_start, occ.occurrence_end, e.all_day === 1, tz));
+    parts.push(...occurrenceIdentityParts(e, occ.occurrence_start));
     parts.push(...locationParts(e));
     return parts.join(', ') + weatherSuffixes[i]!;
   });
@@ -179,6 +188,7 @@ function eventDetailParts(ctx: AgentContext, event: CalendarEvent): string[] {
   if (event.description) parts.push(`description: ${event.description}`);
   parts.push(...locationParts(event));
   if (event.recurrence_rule) parts.push(`recurrence: ${event.recurrence_rule}`);
+  parts.push(...occurrenceIdentityParts(event));
   if (event.all_day) parts.push('all_day: true');
   return parts;
 }

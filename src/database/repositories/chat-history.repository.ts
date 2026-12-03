@@ -19,6 +19,12 @@ const POSITION_AT =
 const ORDER_ASC = 'position_at ASC, position ASC, id ASC';
 const ORDER_DESC = 'position_at DESC, position DESC, id DESC';
 
+/** A durable dialogue boundary. The replacement request may have been saved immediately before it. */
+export interface ConversationCancellation {
+  id: number;
+  resumeRowId: number | null;
+}
+
 export class ChatHistoryRepository {
   constructor(private db: Database) {}
 
@@ -27,6 +33,51 @@ export class ChatHistoryRepository {
       .prepare('INSERT INTO chat_history (user_id, role, content, chat_id) VALUES (?, ?, ?, ?)')
       .run(userId, role, content, chatId ?? null);
     return Number(result.lastInsertRowid);
+  }
+
+  recordCancellation(userId: number, chatId?: number, resumeRowId?: number): number {
+    return this.save(
+      userId,
+      'assistant',
+      JSON.stringify({ kind: 'conversation_cancelled', resumeRowId: resumeRowId ?? null }),
+      chatId,
+    );
+  }
+
+  latestCancellation(userId: number, chatId?: number): ConversationCancellation | null {
+    return this.db
+      .query<ConversationCancellation, [number, number | null]>(
+        `SELECT id, json_extract(content, '$.resumeRowId') AS resumeRowId
+         FROM chat_history WHERE user_id = ? AND chat_id IS ? AND role = 'assistant'
+           AND json_valid(content) AND json_extract(content, '$.kind') = 'conversation_cancelled'
+         ORDER BY id DESC LIMIT 1`,
+      )
+      .get(userId, chatId ?? null);
+  }
+
+  recordPickerRequest(userId: number, chatId: number, requestId: number, active = true): number {
+    return this.save(
+      userId,
+      'assistant',
+      JSON.stringify({ kind: 'picker_request', requestId, active }),
+      chatId === userId ? undefined : chatId,
+    );
+  }
+
+  /** Claim once, including after a restart; a Cancel boundary revokes every earlier picker. */
+  takePickerRequest(userId: number, chatId: number, requestId: number): boolean {
+    const scope = chatId === userId ? undefined : chatId;
+    const row = this.db
+      .query<{ id: number; active: number }, [number, number | null, number]>(
+        `SELECT id, json_extract(content, '$.active') AS active FROM chat_history
+       WHERE user_id = ? AND chat_id IS ? AND role = 'assistant' AND json_valid(content)
+         AND json_extract(content, '$.kind') = 'picker_request' AND json_extract(content, '$.requestId') = ?
+       ORDER BY id DESC LIMIT 1`,
+      )
+      .get(userId, scope ?? null, requestId);
+    if (!row?.active || row.id < (this.latestCancellation(userId, scope)?.id ?? 0)) return false;
+    this.recordPickerRequest(userId, chatId, requestId, false);
+    return true;
   }
 
   /**

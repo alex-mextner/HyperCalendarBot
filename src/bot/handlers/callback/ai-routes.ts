@@ -5,6 +5,7 @@ import type { Lang } from '../../../config/constants.ts';
 import { CB, t, toLang } from '../../../config/constants.ts';
 import {
   AI_BUTTON_ACTION,
+  AI_CANCEL_ACTION,
   AI_OPTION_ACTION,
   type InlineKeyboardRows,
   parseAiOptionPayload,
@@ -16,7 +17,12 @@ import {
   deleteReportForAgent,
   takeDeleteConfirmation,
 } from '../../../services/ai/delete-confirmation.ts';
-import { confirmRecipientApproval, finishRecipientApproval } from '../../../services/ai/recipient-confirmation.ts';
+import { isCancelAnswer } from '../../../services/ai/dialogue-control.ts';
+import {
+  confirmRecipientApproval,
+  finishRecipientApproval,
+  isRecipientApprovalActive,
+} from '../../../services/ai/recipient-confirmation.ts';
 import { executeTool } from '../../../services/ai/tool-executor.ts';
 import { pauseStateFromGramioRecord } from '../../../services/scene-pause.ts';
 import { cmdLogger } from '../../../utils/logger.ts';
@@ -51,6 +57,7 @@ export function parseAiBtnPayload(
 
 /** What a tap on an ask_user button means: the answer, and the one user allowed to give it in a group. */
 interface AiButtonTap {
+  cancel?: boolean;
   /** Undefined for an `ai_opt` tap whose message no longer carries the tapped button: answered already, or inaccessible to the bot. */
   answerText: string | undefined;
   restrictedToUserId?: number;
@@ -70,11 +77,15 @@ export function readAiButtonTap(
   const action = firstColon === -1 ? data : data.slice(0, firstColon);
   const payload = firstColon === -1 ? '' : data.slice(firstColon + 1);
   if (action === AI_BUTTON_ACTION) return parseAiBtnPayload(payload, inGroup);
-  if (action !== AI_OPTION_ACTION) return undefined;
+  if (action !== AI_OPTION_ACTION && action !== AI_CANCEL_ACTION) return undefined;
   const option = parseAiOptionPayload(payload);
   if (!option) return undefined;
   const tapped = keyboard?.flat().find((button) => button.callback_data === data);
-  return { answerText: tapped?.text, ...option };
+  return {
+    answerText: tapped?.text ?? (action === AI_CANCEL_ACTION ? 'Cancel' : undefined),
+    ...(action === AI_CANCEL_ACTION ? { cancel: true } : {}),
+    ...option,
+  };
 }
 
 interface DeleteReportLabels {
@@ -194,21 +205,32 @@ async function acknowledgeAndContinue(
   userId: number,
   question: string,
   answerText: string,
-  onAiButtonClick: CallbackHandlerOpts['onAiButtonClick'],
+  cancel: boolean,
+  opts: CallbackHandlerOpts,
 ): Promise<void> {
   await ctx.answer().catch((err: unknown) => cmdLogger.warn({ err }, 'Failed to answer the ask_user tap'));
   const recorded = await recordAskUserAnswer(ctx, question, answerText);
   if (!recorded) return;
+  if (cancel) return;
   const cbChatId = ctx.chatId;
-  if (onAiButtonClick && cbChatId) {
-    onAiButtonClick(userId, cbChatId, answerText).catch((e) => {
+  const messageId = ctx.message?.id;
+  if (cbChatId && messageId !== undefined && opts.isAiQuestionActive?.(userId, cbChatId, messageId)) {
+    opts.onAiButtonClick?.(userId, cbChatId, answerText).catch((e) => {
       cmdLogger.error({ err: e }, 'AI button continuation failed');
     });
   }
 }
 
+/** Current question identity, checked synchronously before a tap can change its dialogue. */
+function activeQuestion(ctx: BotCallbackContext, userId: number, opts: CallbackHandlerOpts) {
+  const chatId = ctx.chatId;
+  const messageId = ctx.message?.id;
+  if (!chatId || messageId === undefined || !opts.isAiQuestionActive?.(userId, chatId, messageId)) return undefined;
+  return { chatId, messageId };
+}
+
 /** Handler of both ask_user button forms: records the answer once and hands it to the AI. */
-function createAskUserTapHandler(onAiButtonClick: CallbackHandlerOpts['onAiButtonClick']): CallbackHandler {
+function createAskUserTapHandler(opts: CallbackHandlerOpts): CallbackHandler {
   return async (ctx, _payload, _parts, user, data) => {
     const tap = readAiButtonTap(data, isGroup(ctx), ctx.message?.replyMarkup?.payload.inline_keyboard);
     if (!tap) {
@@ -244,10 +266,21 @@ function createAskUserTapHandler(onAiButtonClick: CallbackHandlerOpts['onAiButto
       await ctx.answer({ text: t(lang).callbackErrors.unavailable, show_alert: true });
       return;
     }
+    const current = activeQuestion(ctx, user.telegram_id, opts);
+    if (!current) {
+      await ctx.answer();
+      return;
+    }
+    const { chatId, messageId } = current;
+    const cancel = tap.cancel === true || isCancelAnswer(answerText);
+    const cancellation = cancel ? opts.onAiQuestionCancel?.(user.telegram_id, chatId, messageId) : undefined;
     // Claimed before the first await: a second tap arriving while the edit is in flight sees it.
     answeredMessages.add(ctx);
     try {
-      await acknowledgeAndContinue(ctx, user.telegram_id, question, answerText, onAiButtonClick);
+      await Promise.resolve(cancellation).catch((err: unknown) =>
+        cmdLogger.warn({ err }, 'Cancelled dialogue state cleanup failed'),
+      );
+      await acknowledgeAndContinue(ctx, user.telegram_id, question, answerText, cancel, opts);
     } catch (err) {
       // The answer never reached the AI: release the claim so the user's retap is processed, not ignored.
       answeredMessages.release(ctx);
@@ -257,7 +290,7 @@ function createAskUserTapHandler(onAiButtonClick: CallbackHandlerOpts['onAiButto
 }
 
 export function registerAiRoutes(dispatch: CallbackDispatch, deps: CallbackRouteDeps): void {
-  const { onAiButtonClick, agentContinuation, scenePauseDeps } = deps.opts;
+  const { agentContinuation, scenePauseDeps } = deps.opts;
 
   dispatch.set('ric', async (ctx, payload, _parts, user) => {
     const answer = async (text?: string) => {
@@ -273,6 +306,7 @@ export function registerAiRoutes(dispatch: CallbackDispatch, deps: CallbackRoute
       return;
     }
     await answer();
+    if (!isRecipientApprovalActive(payload)) return;
     try {
       await continueWithAgent(
         user,
@@ -310,11 +344,7 @@ export function registerAiRoutes(dispatch: CallbackDispatch, deps: CallbackRoute
     }
 
     const chosen = chooseTargets(targets, choice === 'a' ? 'all' : 'upcoming');
-    approveDeletes(
-      user.telegram_id,
-      chatId,
-      chosen.map((target) => target.eventId),
-    );
+    approveDeletes(user.telegram_id, chatId, chosen);
     const groupInfo = chatId === user.telegram_id ? undefined : { isGroup: true, groupChatId: chatId };
     const agentCtx = agentContinuation.buildContext(user, chatId, '', groupInfo);
     const deleted: DeleteTarget[] = [];
@@ -323,6 +353,7 @@ export function registerAiRoutes(dispatch: CallbackDispatch, deps: CallbackRoute
       const result = await executeTool(agentCtx, 'delete_event', {
         event_id: target.eventId,
         scope: target.scope,
+        ...(target.occurrenceStartAt !== undefined && { occurrence_start_at: target.occurrenceStartAt }),
         ...(target.ownerId !== undefined && { owner_id: target.ownerId }),
       });
       (result.success ? deleted : failed).push(target);
@@ -353,6 +384,6 @@ export function registerAiRoutes(dispatch: CallbackDispatch, deps: CallbackRoute
   });
 
   // AI ask_user button responses — trigger AI continuation
-  const handleTap = createAskUserTapHandler(onAiButtonClick);
-  for (const action of [AI_BUTTON_ACTION, AI_OPTION_ACTION]) dispatch.set(action, handleTap);
+  const handleTap = createAskUserTapHandler(deps.opts);
+  for (const action of [AI_BUTTON_ACTION, AI_OPTION_ACTION, AI_CANCEL_ACTION]) dispatch.set(action, handleTap);
 }
