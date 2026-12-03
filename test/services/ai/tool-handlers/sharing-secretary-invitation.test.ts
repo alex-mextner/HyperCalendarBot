@@ -353,7 +353,12 @@ describe('send_invitation on behalf of the calendar owner (secretary)', () => {
 
     const forOwner = await handleSendInvitation(secretaryCtx(unknownPerson, OWNER_ID), input);
     expect(forOwner.awaitingInput).toEqual({ kind: 'chat' });
-    expect(pickerRequests).toEqual([eventId]);
+    expect(pickerRequests).toHaveLength(1);
+    expect(pickerRequests[0]).toBeLessThan(0);
+    expect(secretaryCtx({}, OWNER_ID).chatHistory.takePickerRequest(OWNER_ID, OWNER_ID, pickerRequests[0]!)).toEqual({
+      eventId,
+      originChatId: OWNER_ID,
+    });
   });
 
   test('a failed bot delivery reaches the secretary as a link, never the connected account of anyone', async () => {
