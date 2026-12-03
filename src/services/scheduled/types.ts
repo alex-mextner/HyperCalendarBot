@@ -39,6 +39,10 @@ export interface AiMessageJobData {
   triggerId?: string;
   /** Backoff retry attempt index (1 = first retry, 2 = second, 3 = third/last). Absent on original messages. */
   retryAttempt?: number;
+  /** The dialogue boundary when the original run started; a later Cancel invalidates this retry. */
+  retryCancellationId?: number;
+  /** Retain the original chat of a retry instead of moving group requests into a DM. */
+  chatId?: number;
   /** Set on a retry of a scheduled/trigger run: it still answers no user message and may stay silent. */
   unprompted?: boolean;
 }

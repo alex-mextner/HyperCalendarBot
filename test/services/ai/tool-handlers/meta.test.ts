@@ -558,11 +558,21 @@ describe('meta tool handlers', () => {
 
   describe('handlePickUsers', () => {
     test('returns stopLoop true', async () => {
-      const sendUserPicker = () => Promise.resolve({ message_id: 1 });
+      const issued: number[] = [];
+      const sendUserPicker = async (_chatId: number, _text: string, requestId: number) => {
+        issued.push(requestId);
+        return { message_id: 1 };
+      };
       ctx.sender = { sendMessage: (() => {}) as never, editMessageText: (() => {}) as never, sendUserPicker };
       const result = await handlePickUsers(ctx, { event_id: 1, prompt: 'Pick users' });
       expect(result.success).toBe(true);
       expect(result.stopLoop).toBe(true);
+      expect(issued).toHaveLength(1);
+      expect(issued[0]).toBeLessThan(0);
+      expect(ctx.chatHistory.takePickerRequest(USER_ID, USER_ID, issued[0]!)).toEqual({
+        eventId: 1,
+        originChatId: USER_ID,
+      });
     });
 
     test('returns error when sender has no sendUserPicker', async () => {

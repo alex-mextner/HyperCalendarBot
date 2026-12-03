@@ -15,6 +15,7 @@ import { ParticipantRepository } from '../../../src/database/repositories/partic
 import { ParticipantGoogleSyncRepository } from '../../../src/database/repositories/participant-google-sync.repository.ts';
 import { runMigrations } from '../../../src/database/schema.ts';
 import type { EventChangeNotifier } from '../../../src/services/event/event-change-notifier.ts';
+import { EventService } from '../../../src/services/event/event-service.ts';
 import { expandRecurrence } from '../../../src/services/event/recurrence.ts';
 import type { EventListResult, GoogleCalendarApi } from '../../../src/services/google/calendar-api.ts';
 import { BOT_EVENT_MARKER } from '../../../src/services/google/event-mapper.ts';
@@ -61,6 +62,11 @@ function makeGoogle(pageSize = 250): GoogleDouble {
   };
 
   const api = {
+    getEvent: async (_calendarId: string, eventId: string): Promise<calendar_v3.Schema$Event> => {
+      const event = events.get(eventId);
+      if (!event) throw Object.assign(new Error('Not found'), { code: 404 });
+      return structuredClone(event);
+    },
     insertEvent: async (_calendarId: string, event: calendar_v3.Schema$Event) => touch(`g${events.size + 1}`, event),
     updateEvent: async (_calendarId: string, eventId: string, event: calendar_v3.Schema$Event) => touch(eventId, event),
     deleteEvent: async (_calendarId: string, eventId: string) => {
@@ -752,7 +758,7 @@ describe('Google deletions reach the bot (#844)', () => {
       ).map((occurrence) => occurrence.occurrence_start.slice(0, 10));
     }
 
-    test('a moved occurrence imported as its own event is removed and the series stops listing it', async () => {
+    test('an imported moved occurrence keeps its identity as a tombstone and disappears from calendar reads', async () => {
       const google = makeGoogle();
       google.putInGoogle('series1', SERIES);
       google.putInGoogle('series1_20260609T100000Z', {
@@ -765,12 +771,30 @@ describe('Google deletions reach the bot (#844)', () => {
       await connect(google);
       const master = eventRepo.findByGoogleEventId(USER, PRIMARY, 'series1')!;
       const moved = eventRepo.findByGoogleEventId(USER, PRIMARY, 'series1_20260609T100000Z')!;
-      expect(moved).not.toBeNull();
+      expect(moved).toMatchObject({
+        user_id: USER,
+        parent_event_id: master.id,
+        original_start_at: '2026-06-09T10:00:00.000Z',
+        is_cancelled: 0,
+      });
 
       google.deleteInstanceInGoogle('series1', '2026-06-09T10:00:00Z');
       await service.incrementalPull(google.api, USER, PRIMARY);
 
-      expect(isDeleted(moved.id)).toBe(true);
+      expect(eventRepo.findForSync(moved.id, USER)).toMatchObject({
+        id: moved.id,
+        user_id: USER,
+        google_event_id: 'series1_20260609T100000Z',
+        parent_event_id: master.id,
+        original_start_at: '2026-06-09T10:00:00.000Z',
+        is_cancelled: 1,
+        is_deleted: 0,
+      });
+      expect(eventRepo.getExceptions(master.id).map((row) => row.id)).toEqual([moved.id]);
+      expect(
+        new EventService({ eventRepo }).getEventsInRange(USER, '2026-06-09T00:00:00Z', '2026-06-10T00:00:00Z'),
+      ).toEqual([]);
+      expect(eventRepo.findByGoogleEventId(USER, PRIMARY, 'series1')).toEqual(master);
       expect(isDeleted(master.id)).toBe(false);
       expect(occurrenceDays(master.id)).toEqual(['2026-06-02', '2026-06-16', '2026-06-23', '2026-06-30', '2026-07-07']);
     });
