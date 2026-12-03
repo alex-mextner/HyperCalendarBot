@@ -234,6 +234,7 @@ const RangeInput = z.object({ start_date: z.string(), end_date: z.string() });
 const DayInput = z.object({ date: z.string() });
 const EventRefInput = z.object({
   event_id: z.number(),
+  occurrence_start_at: z.string().optional(),
   owner_id: z.number().optional(),
   scope: z.string().optional(),
 });
@@ -306,9 +307,15 @@ function referencedEvent(ctx: AgentContext, input: unknown, action: string): Cal
 
 function eventTarget(ctx: AgentContext, input: unknown, action: string): Target | null {
   const event = referencedEvent(ctx, input, action);
-  // A series spans many days; changing it is not a single-day action.
-  if (!event || event.recurrence_rule) return null;
-  const day = dayOfStart(event.start_at, ctx.user.timezone);
+  if (!event) return null;
+  const parsed = EventRefInput.safeParse(input);
+  const original = parsed.success ? parsed.data.occurrence_start_at : undefined;
+  // A whole series spans many days. An occurrence is checked on its current displayed day.
+  if (event.recurrence_rule && original === undefined) return null;
+  const occurrence =
+    original === undefined ? null : ctx.eventService.getOccurrence(event.id, original, event.user_id, true);
+  if (original !== undefined && !occurrence) return null;
+  const day = dayOfStart(occurrence?.occurrence_start ?? event.start_at, ctx.user.timezone);
   if (!day) return null;
   return {
     what: `Event ${event.id} «${event.title}» is on ${describeDay(day)}`,

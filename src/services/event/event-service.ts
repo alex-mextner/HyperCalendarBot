@@ -6,6 +6,7 @@ import type { GroupMemberRepository } from '../../database/repositories/group-me
 import type { ParticipantRepository } from '../../database/repositories/participant.repository.ts';
 import type { CalendarEvent, CreateEventData, EventOccurrence, UpdateEventData } from '../../database/types.ts';
 import { getDayRangeUtc, getNDayRangeUtc, getWeekRangeUtc } from '../../utils/date.ts';
+import { eventTimestampSchema } from '../../utils/event-timestamps.ts';
 import { logger } from '../../utils/logger.ts';
 import { computeEventDiff, snapshotFromCalendarEvent } from '../google/change-detection.ts';
 import type { ReminderMaterializer } from '../notification/materializer.ts';
@@ -337,26 +338,92 @@ export class EventService {
     return this.eventRepo.getVisibleUpcoming(userId, limit);
   }
 
-  editOccurrence(templateId: number, occurrenceDate: string, userId: number): CalendarEvent | null {
+  /** The original recurrence instant identifies an occurrence even after it moves. */
+  getOccurrence(
+    templateId: number,
+    originalStartAt: string,
+    userId: number,
+    includeCancelled = false,
+  ): EventOccurrence | null {
     const template = this.eventRepo.findById(templateId, userId);
-    if (!template || !template.recurrence_rule) return null;
+    const instant = Date.parse(originalStartAt);
+    if (
+      !template?.recurrence_rule ||
+      !Number.isFinite(instant) ||
+      !eventTimestampSchema.safeParse(originalStartAt).success
+    )
+      return null;
+    if (!template.all_day && !originalStartAt.includes('T')) return null;
+    const original = new Date(instant).toISOString();
+    const generated = expandRecurrence(template, [], original, original)[0];
+    if (!generated) return null;
+    const exception = this.eventRepo
+      .getExceptions(templateId)
+      .find((event) => event.original_start_at !== null && Date.parse(event.original_start_at) === instant);
+    if (exception?.is_cancelled && !includeCancelled) return null;
+    return exception
+      ? { event: exception, occurrence_start: exception.start_at, occurrence_end: exception.end_at, is_exception: true }
+      : generated;
+  }
 
+  editOccurrence(templateId: number, occurrenceDate: string, userId: number): CalendarEvent | null {
+    const occurrence = this.getOccurrence(templateId, occurrenceDate, userId);
+    if (!occurrence) return null;
+    if (occurrence.is_exception) return occurrence.event;
+    const template = occurrence.event;
     return this.eventRepo.createException(templateId, {
       user_id: userId,
       title: template.title,
       description: template.description ?? undefined,
       category: template.category ?? undefined,
-      start_at: occurrenceDate,
-      end_at: template.end_at
-        ? new Date(
-            new Date(occurrenceDate).getTime() +
-              (new Date(template.end_at).getTime() - new Date(template.start_at).getTime()),
-          ).toISOString()
-        : undefined,
+      start_at: occurrence.occurrence_start,
+      end_at: occurrence.occurrence_end ?? undefined,
+      all_day: template.all_day === 1,
       timezone: template.timezone,
       location: template.location ?? undefined,
-      original_start_at: occurrenceDate,
+      original_start_at: new Date(occurrenceDate).toISOString(),
     });
+  }
+
+  updateOccurrence(
+    templateId: number,
+    originalStartAt: string,
+    userId: number,
+    updates: UpdateEventData,
+  ): CalendarEvent | null {
+    const occurrence = this.getOccurrence(templateId, originalStartAt, userId);
+    if (!occurrence || updates.recurrence_rule !== undefined) return null;
+    const source = occurrence.event;
+    const adjusted = { ...updates };
+    if (updates.start_at !== undefined && updates.end_at === undefined && occurrence.occurrence_end) {
+      const duration = Date.parse(occurrence.occurrence_end) - Date.parse(occurrence.occurrence_start);
+      adjusted.end_at = new Date(Date.parse(updates.start_at) + duration).toISOString();
+    }
+    const exception = this.eventRepo.updateException(
+      templateId,
+      {
+        user_id: userId,
+        title: source.title,
+        description: source.description ?? undefined,
+        category: source.category ?? undefined,
+        start_at: occurrence.occurrence_start,
+        end_at: occurrence.occurrence_end ?? undefined,
+        all_day: source.all_day === 1,
+        timezone: source.timezone,
+        location: source.location ?? undefined,
+        original_start_at: new Date(originalStartAt).toISOString(),
+      },
+      adjusted,
+      (updated) =>
+        this.materializeReminders(
+          { user_id: userId, title: updated.title, start_at: updated.start_at, timezone: updated.timezone },
+          updated,
+        ),
+    );
+    if (exception) {
+      this.domainEvents?.emit('myCalendar.updatedEvent', { userId, updatedEvent: exception, oldEvent: source });
+    }
+    return exception;
   }
 
   splitRecurrence(templateId: number, occurrenceDate: string, userId: number): CalendarEvent | null {
@@ -500,17 +567,21 @@ export class EventService {
   }
 
   cancelOccurrence(templateId: number, userId: number, originalStartAt: string): CalendarEvent | null {
-    const template = this.eventRepo.findById(templateId, userId);
-    if (!template || !template.recurrence_rule) return null;
-
-    return this.eventRepo.createException(templateId, {
+    const occurrence = this.getOccurrence(templateId, originalStartAt, userId, true);
+    if (!occurrence) return null;
+    if (occurrence.event.is_cancelled) return occurrence.event;
+    const exception = this.eventRepo.createException(templateId, {
       user_id: userId,
-      title: template.title,
-      start_at: originalStartAt,
-      timezone: template.timezone,
-      original_start_at: originalStartAt,
+      title: occurrence.event.title,
+      start_at: occurrence.occurrence_start,
+      end_at: occurrence.occurrence_end ?? undefined,
+      all_day: occurrence.event.all_day === 1,
+      timezone: occurrence.event.timezone,
+      original_start_at: new Date(originalStartAt).toISOString(),
       is_cancelled: true,
     });
+    this.materializer?.deleteForEvent(exception.id);
+    return exception;
   }
 
   private materializeRecurringOccurrences(event: CalendarEvent, reminderOverrides: string | null): void {
@@ -530,12 +601,12 @@ export class EventService {
       if (occ.occurrence_start === event.start_at) continue;
 
       this.materializer.materializeForOccurrence(
-        event.id,
+        occ.event.id,
         occ.occurrence_start,
-        event.user_id,
-        reminderOverrides,
-        event.all_day,
-        event.timezone,
+        occ.event.user_id,
+        occ.is_exception ? occ.event.reminder_overrides : reminderOverrides,
+        occ.event.all_day,
+        occ.event.timezone,
         occ.occurrence_end,
       );
     }

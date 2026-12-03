@@ -129,11 +129,23 @@ const toolDefinitions: ToolDefinition[] = [
   {
     name: 'update_event',
     description:
-      'Update an existing calendar event. Omitted fields stay unchanged; explicit null clears nullable fields. Only pass intended changes.',
+      'Update an event. For one recurrence, use series_id as event_id and its original occurrence_start_at from get_events. ' +
+      'Moves preserve the series and reuse the same occurrence on retry. An omitted end preserves the moved occurrence duration. ' +
+      'Whole-series edits require recurrence_scope=series. ' +
+      'Omitted fields stay unchanged; explicit null clears nullable fields. Only pass intended changes.',
     input_schema: {
       type: 'object' as const,
       properties: {
-        event_id: { type: 'number', description: 'ID of the event to update' },
+        event_id: { type: 'number', description: 'Event ID, or series_id for one recurrence.' },
+        occurrence_start_at: {
+          type: 'string',
+          description: 'Original occurrence instant from get_events, with Z/offset; keep this identity after a move.',
+        },
+        recurrence_scope: {
+          type: 'string',
+          enum: ['series'],
+          description: 'Only when the user explicitly requests the entire recurring series. Omit for one occurrence.',
+        },
         title: { type: 'string', description: 'New title.' },
         start_at: { type: 'string', description: 'New start, ISO 8601 UTC.' },
         end_at: { type: ['string', 'null'], description: 'New end, ISO 8601 UTC. null removes it.' },
@@ -171,11 +183,18 @@ const toolDefinitions: ToolDefinition[] = [
   },
   {
     name: 'delete_event',
-    description: 'Delete an event by ID. For a participant it declines instead; the event stays for the others.',
+    description:
+      'Cancel one recurrence with series_id as event_id and occurrence_start_at from get_events; the bot asks for an exact-date confirmation. ' +
+      'For a whole event/series, first use ask_user with event_ids. For a participant it declines instead.',
     input_schema: {
       type: 'object' as const,
       properties: {
-        event_id: { type: 'number', description: 'ID of the event to delete' },
+        event_id: { type: 'number', description: 'Event ID, or series_id for one recurrence.' },
+        occurrence_start_at: {
+          type: 'string',
+          description:
+            'Original occurrence instant from get_events; cancels only that instance after the user taps the bot confirmation.',
+        },
         scope: scopeProperty,
         owner_id: ownerIdProperty,
       },

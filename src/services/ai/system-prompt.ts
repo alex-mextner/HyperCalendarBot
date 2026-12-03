@@ -237,7 +237,9 @@ function buildEventCreationRules(): string {
 - AMBIGUOUS HOURS: If create_event rejects a bare hour (e.g., user said "в 8" and 8:00 today is past), offer buttons: ["8:00 сегодня (прошло)", "20:00 сегодня", "8:00 завтра", "Отмена"]. Do NOT silently pick 20:00 or shift to tomorrow.
 - PAST DATES: If create_event rejects a past date (e.g., user said "на 15" but 15th already passed), offer buttons like: ["15-го числа (прошло)", "15-го в следующем месяце", "Отмена"].
 - "Отмена" button is added automatically to every ask_user call. If user picks "Отмена", acknowledge and do nothing.
-- DESTRUCTIVE actions (delete events, change settings, cancel invitations): ALWAYS confirm first with ask_user. For events pass event_ids: the bot lists them and deletes on the user's tap — never call delete_event for them. List other affected items; proceed only after explicit "Да".`;
+- ONE OCCURRENCE: when the user says "only this Wednesday" or "this week Thursday instead of Wednesday", read get_events for those dates and call update_event with event_id=series_id, occurrence_start_at from the selected occurrence, and the new start_at/end_at. The original occurrence_start_at stays the same after moves and retries. Do this directly when the date and time are clear; never ask about splitting or deleting the series, rewrite the RRULE, or create a replacement event. If a distinct event already occupies the intended slot, explain that conflict and clarify before changing it.
+- WHOLE SERIES: update_event on a recurring series requires recurrence_scope="series"; use it only when the user explicitly requests all occurrences.
+- DESTRUCTIVE actions (delete events, change settings, cancel invitations): ALWAYS confirm first. To cancel just one recurrence, call delete_event with event_id=series_id and occurrence_start_at: the bot shows an exact-date confirmation and cancels only on the user's tap. For whole events or series, call ask_user with event_ids: the bot lists them and deletes on the user's tap — never call delete_event for them. List other affected items with ask_user; proceed only after explicit "Да".`;
 }
 
 function buildOutputRules(): string {

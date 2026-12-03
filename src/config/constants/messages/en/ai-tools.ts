@@ -64,6 +64,7 @@ export const enAiTools = {
         `⚠️ ${count} of them already ended. They are deleted only with “Including past”.`,
       deletePastMark: 'already ended',
       deleteRecurringMark: 'recurring series',
+      deleteOccurrenceMark: 'only this occurrence; series unchanged',
       deleteButton: (count: number) => `🗑 Delete (${count})`,
       deleteUpcomingOnlyButton: (count: number) => `🗑 Upcoming only (${count})`,
       deleteIncludingPastButton: (count: number) => `Including past (${count})`,
@@ -193,6 +194,19 @@ export const enAiTools = {
       eventSameDay: (title: string, id: number, when: string) =>
         `“${title}” (id: ${id}) is already in the calendar on that day (${when}), so nothing was created.`,
       eventUpdated: (parts: string) => `Event updated: ${parts}`,
+      occurrenceUpdated: (parts: string) => `Only this occurrence updated; the series is unchanged: ${parts}`,
+      occurrenceCancelled: (title: string, when: string) =>
+        `Only “${title}” on ${when} cancelled; the series is unchanged.`,
+      occurrenceAlreadyCancelled: (title: string, when: string) =>
+        `“${title}” on ${when} was already cancelled; the series is unchanged.`,
+      occurrenceNotFound:
+        'OCCURRENCE_NOT_FOUND: use the original occurrence_start_at from get_events; a single occurrence cannot change the recurrence rule.',
+      occurrenceConflict: (ids: string) =>
+        `OCCURRENCE_CONFLICT: a separate matching event already exists at the requested time (id: ${ids}). Nothing changed; ask which event to keep.`,
+      occurrenceSharedUnsupported:
+        'Single-occurrence changes are not available for group events or events with participants. Nothing was changed.',
+      recurrenceScopeRequired:
+        'RECURRENCE_SCOPE_REQUIRED: use occurrence_start_at for one occurrence, or recurrence_scope=series only when the user requested the whole series.',
       eventDeleted: (title: string, id: number) => `Event "${title}" (id: ${id}) deleted.`,
       eventDeclined: (id: number) =>
         `You declined the shared event (id: ${id}). It has been removed from your calendar.`,

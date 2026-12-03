@@ -310,11 +310,7 @@ export function registerAiRoutes(dispatch: CallbackDispatch, deps: CallbackRoute
     }
 
     const chosen = chooseTargets(targets, choice === 'a' ? 'all' : 'upcoming');
-    approveDeletes(
-      user.telegram_id,
-      chatId,
-      chosen.map((target) => target.eventId),
-    );
+    approveDeletes(user.telegram_id, chatId, chosen);
     const groupInfo = chatId === user.telegram_id ? undefined : { isGroup: true, groupChatId: chatId };
     const agentCtx = agentContinuation.buildContext(user, chatId, '', groupInfo);
     const deleted: DeleteTarget[] = [];
@@ -323,6 +319,7 @@ export function registerAiRoutes(dispatch: CallbackDispatch, deps: CallbackRoute
       const result = await executeTool(agentCtx, 'delete_event', {
         event_id: target.eventId,
         scope: target.scope,
+        ...(target.occurrenceStartAt !== undefined && { occurrence_start_at: target.occurrenceStartAt }),
         ...(target.ownerId !== undefined && { owner_id: target.ownerId }),
       });
       (result.success ? deleted : failed).push(target);

@@ -68,6 +68,8 @@ export interface ToolInputMap {
   };
   update_event: {
     event_id: number;
+    occurrence_start_at?: string;
+    recurrence_scope?: 'series';
     title?: string;
     start_at?: string;
     end_at?: string | null;
@@ -77,7 +79,7 @@ export interface ToolInputMap {
     scope?: 'personal' | 'group';
   };
   attach_pending_location_to_event: { event_id: number };
-  delete_event: { event_id: number; scope?: 'personal' | 'group' };
+  delete_event: { event_id: number; occurrence_start_at?: string; scope?: 'personal' | 'group' };
   get_free_slots: { date: string; scope?: 'personal' | 'group' };
   search_events: { query?: string; scope?: 'personal' | 'group'; event_type?: 'birthday' | 'regular' };
   create_birthday_event: {
