@@ -22,7 +22,7 @@ export class SharingService {
 
     const result: ShareableEvent[] = [];
     for (const occ of occurrences) {
-      const visibility = this.privacyService.resolveVisibility(userId, occ.event.id);
+      const visibility = this.privacyService.resolveVisibility(userId, occ.event.id, occ.event.parent_event_id);
       if (visibility === 'private') continue;
 
       result.push({

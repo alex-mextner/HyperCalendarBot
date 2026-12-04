@@ -2,6 +2,7 @@
 // is persisted to history, and delivery (or discard) of the reply with the request's metrics.
 import { t } from '../../../config/constants.ts';
 import { logger } from '../../../utils/logger.ts';
+import { flushCreationPreviews } from '../../image/creation-preview.ts';
 import { weekdayMismatchNotice } from '../day-reference-guard.ts';
 import { elapsedMs } from '../request-metrics.ts';
 import { unverifiedResponseNotice } from '../response-validator.ts';
@@ -289,7 +290,7 @@ function reportIncident(
  * Settles a turn whose loop, validation or failure path is over: applies the evidence guard,
  * persists what the user was told, tells them of a failure, and delivers the reply.
  */
-export async function finishTurn(
+async function finishTurnReply(
   env: TurnEnv,
   state: TurnState,
   failure: RunFailure,
@@ -326,4 +327,18 @@ export async function finishTurn(
       : await deliverTurn(env, state, ledger);
   reportIncident(env, state, failure, plan, result, deps);
   return result;
+}
+
+/** A saved event owns its preview even if history persistence or reply bookkeeping fails. */
+export async function finishTurn(
+  env: TurnEnv,
+  state: TurnState,
+  failure: RunFailure,
+  deps: FinishDeps,
+): Promise<AgentRunResult> {
+  try {
+    return await finishTurnReply(env, state, failure, deps);
+  } finally {
+    await flushCreationPreviews(env.ctx);
+  }
 }

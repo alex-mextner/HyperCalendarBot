@@ -49,7 +49,7 @@ function setup(userId: number, group = false) {
     user_id: 1,
     title: 'PRIVATE MEETING',
     location: 'PRIVATE VENUE',
-    description: 'TEXT ONLY SECRET NOTES',
+    description: 'PRIVATE EVENT NOTES',
     start_at: '2099-06-01T10:00:00Z',
     timezone: 'UTC',
   });
@@ -120,7 +120,8 @@ for (const [name, handler] of Object.entries(handlers)) {
       expect((await handler(ctx)).success).toBe(true);
       expect(jobs).toHaveLength(1);
       const payload = JSON.stringify(jobs);
-      expect(payload).not.toContain('TEXT ONLY SECRET NOTES');
+      if (userId === 3) expect(payload).not.toContain('PRIVATE EVENT NOTES');
+      else expect(payload).toContain('PRIVATE EVENT NOTES');
       if (userId === 1) {
         expect(payload).toContain('Attendee: ⏳ pending');
         expect(payload).toContain('Private Other: ⏳ pending');

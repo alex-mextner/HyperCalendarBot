@@ -3,10 +3,18 @@ import { createIntentMatcherLayer } from '../../../src/bot/pipeline/intent-match
 import type { WorkflowSession, WorkflowSessionStore } from '../../../src/bot/pipeline/types.ts';
 import type { BotCommandContext } from '../../../src/bot/types.ts';
 import { t } from '../../../src/config/constants.ts';
+import { EventRepository } from '../../../src/database/repositories/event.repository.ts';
 import type { Intent, User } from '../../../src/database/types.ts';
+import { handleGetFreeSlots } from '../../../src/services/ai/tool-handlers/slots.ts';
 import type { ToolResult } from '../../../src/services/ai/types.ts';
 import type { ToolAnswer } from '../../../src/services/intent/answer-renderers.ts';
+import { IntentExecutor } from '../../../src/services/intent/intent-executor.ts';
 import type { Workflow } from '../../../src/services/intent/workflow-schema.ts';
+import {
+  createEventToolFixture,
+  type EventToolFixture,
+  USER_ID,
+} from '../../services/ai/tool-handlers/events-fixtures.ts';
 
 const TTL_MS = 5 * 60 * 1000;
 
@@ -47,6 +55,7 @@ interface ExecutorResult {
   answer?: ToolAnswer;
   completeResponse?: boolean;
   mutationEvidence?: 'none' | 'applied' | 'unknown';
+  errorCode?: string;
   suspended?: boolean;
   suspendedAt?: number;
   stepResults?: { [key: string]: unknown };
@@ -643,5 +652,275 @@ describe('needsSupplement', () => {
 
     expect(result.handled).toBe(true);
     expect('needsSupplement' in result).toBe(false);
+  });
+
+  describe('unavailable availability remains a private expected outcome', () => {
+    const GROUP = -100999;
+    const MESSAGE = 'PRIVATE_PIPELINE_MESSAGE dentist tomorrow at 3pm';
+    let fixture: EventToolFixture;
+    let workflowSessions: ReturnType<typeof makeWorkflowStore>;
+
+    beforeEach(() => {
+      workflowSessions = makeWorkflowStore();
+      fixture = createEventToolFixture();
+      fixture.ctx.user.language = 'en';
+    });
+    afterEach(() => fixture.db.close());
+
+    function corruptCalendar(scope: 'personal' | 'group') {
+      fixture.ctx.isGroup = scope === 'group';
+      fixture.ctx.chatId = scope === 'group' ? GROUP : USER_ID;
+      fixture.ctx.groupChatId = scope === 'group' ? GROUP : undefined;
+      const template = fixture.ctx.eventService.createEvent({
+        user_id: USER_ID,
+        title: 'Recurring fixture',
+        start_at: '2019-12-02T09:00:00Z',
+        timezone: 'UTC',
+        recurrence_rule: 'FREQ=WEEKLY;COUNT=1',
+        ...(scope === 'group' ? { owner_type: 'group' as const, group_id: GROUP } : {}),
+      });
+      new EventRepository(fixture.db).createException(template.id, {
+        user_id: USER_ID,
+        title: 'PRIVATE_ROW_TITLE',
+        description: 'PRIVATE_ROW_DESCRIPTION',
+        start_at: 'not-a-date',
+        original_start_at: 'not-a-date',
+        timezone: 'UTC',
+      });
+      return fixture.ctx.eventService.createEvent({
+        user_id: USER_ID,
+        title: 'Write canary',
+        start_at: '2020-06-01T15:00:00Z',
+        timezone: 'UTC',
+      }).id;
+    }
+
+    function availabilityWorkflow(
+      level: 'L1' | 'L2',
+      scope: 'personal' | 'group',
+      eventId: number,
+      priorWrite = false,
+    ): Workflow {
+      const read = { name: 'get_free_slots', input: { date: '2020-06-01', scope } };
+      const write = { name: 'delete_event', input: { event_id: eventId } };
+      const calls = priorWrite ? [write, read, write] : [read, write];
+      return level === 'L1'
+        ? { version: 2, tools: calls }
+        : { version: 2, steps: calls.map(({ name, input }) => ({ call: name, input })) };
+    }
+
+    // One boundary between executor input and the concrete handler exercised by this fixture.
+    function readAvailability(input: unknown): ToolResult {
+      return handleGetFreeSlots(fixture.ctx, input as Parameters<typeof handleGetFreeSlots>[1]);
+    }
+
+    function realLayer(workflow: Workflow, executeTool: (name: string, input: unknown) => ToolResult) {
+      const notifyAdmin = mock((_text: string) => Promise.resolve());
+      const botCtx = makeCtx(fixture.ctx.user);
+      Object.assign(botCtx, { chatId: fixture.ctx.chatId });
+      const layer = createIntentMatcherLayer(
+        makeMatcher({ intentId: 71, captures: {} }) as unknown as Parameters<typeof createIntentMatcherLayer>[0],
+        makeIntentRepo({
+          id: 71,
+          canonical_name: 'fixture.availability',
+          workflow: JSON.stringify(workflow),
+          format: 'text',
+        }) as unknown as Parameters<typeof createIntentMatcherLayer>[1],
+        new IntentExecutor(),
+        executeTool,
+        workflowSessions,
+        notifyAdmin,
+      );
+      return { layer, botCtx, notifyAdmin };
+    }
+
+    test.each([
+      ['L1', 'personal'],
+      ['L1', 'group'],
+      ['L2', 'personal'],
+      ['L2', 'group'],
+    ] as const)('%s %s read falls through without an admin alert or a write', async (level, scope) => {
+      const canaryId = corruptCalendar(scope);
+      const calls: string[] = [];
+      const reads: ToolResult[] = [];
+      const executeTool = (name: string, input: unknown): ToolResult => {
+        calls.push(name);
+        if (name === 'get_free_slots') {
+          const result = readAvailability(input);
+          reads.push(result);
+          return result;
+        }
+        fixture.ctx.eventService.deleteEvent(canaryId, USER_ID);
+        return { success: true, output: 'Deleted canary', mutationState: 'confirmed' };
+      };
+      const before = fixture.db.prepare('SELECT total_changes() AS changes').get();
+      const { layer, botCtx, notifyAdmin } = realLayer(availabilityWorkflow(level, scope, canaryId), executeTool);
+
+      const result = await layer(botCtx, MESSAGE);
+
+      expect(calls).toEqual(['get_free_slots']);
+      expect(result).toEqual({ handled: false });
+      expect(notifyAdmin).not.toHaveBeenCalled();
+      expect(botCtx.send).not.toHaveBeenCalled();
+      expect(workflowSessions.has(fixture.ctx.chatId, USER_ID)).toBe(false);
+      expect(fixture.db.prepare('SELECT total_changes() AS changes').get()).toEqual(before);
+      expect(fixture.ctx.eventService.getEvent(canaryId, USER_ID)).not.toBeNull();
+      expect(reads[0]?.errorCode).toBe('AVAILABILITY_UNAVAILABLE');
+      expect(reads[0]?.data).toBeUndefined();
+      expect(reads[0]?.output).toBeUndefined();
+    });
+
+    test.each([
+      'applied',
+      'unknown',
+    ] as const)('a prior %s write stops safely without an admin alert or replay', async (evidence) => {
+      const canaryId = corruptCalendar('personal');
+      const calls: string[] = [];
+      let writes = 0;
+      const executeTool = (name: string, input: unknown): ToolResult => {
+        calls.push(name);
+        if (name === 'get_free_slots') {
+          return readAvailability(input);
+        }
+        writes++;
+        fixture.ctx.eventService.deleteEvent(canaryId, USER_ID);
+        return {
+          success: true,
+          output: 'Delete attempted',
+          mutationState: evidence === 'applied' ? 'confirmed' : 'uncertain',
+        };
+      };
+      const { layer, botCtx, notifyAdmin } = realLayer(
+        availabilityWorkflow('L2', 'personal', canaryId, true),
+        executeTool,
+      );
+
+      const result = await layer(botCtx, MESSAGE);
+
+      expect(calls).toEqual(['delete_event', 'get_free_slots']);
+      expect(writes).toBe(1);
+      expect(fixture.ctx.eventService.getEvent(canaryId, USER_ID)).toBeNull();
+      expect(result).toEqual({ handled: true });
+      expect(notifyAdmin).not.toHaveBeenCalled();
+      expect(botCtx.send).toHaveBeenCalledTimes(1);
+      expect(botCtx.send).toHaveBeenCalledWith(
+        evidence === 'applied' ? t('en').intentWorkflow.appliedIncomplete : t('en').intentWorkflow.outcomeUnknown,
+      );
+      expect(workflowSessions.has(USER_ID, USER_ID)).toBe(false);
+    });
+
+    test.each([
+      ['personal', 'en', 'Nothing was changed.'],
+      ['group', 'en', 'Nothing was changed.'],
+      ['personal', 'ru', 'Ничего не изменилось.'],
+      ['group', 'ru', 'Ничего не изменилось.'],
+    ] as const)('a resumed %s read preserves its %s explanation without replaying', async (scope, language, nothingChanged) => {
+      const canaryId = corruptCalendar(scope);
+      fixture.ctx.user.language = language;
+      const calls: string[] = [];
+      const reads: ToolResult[] = [];
+      const executeTool = (name: string, input: unknown): ToolResult => {
+        calls.push(name);
+        if (name === 'get_free_slots') {
+          const result = readAvailability(input);
+          reads.push(result);
+          return result;
+        }
+        fixture.ctx.eventService.deleteEvent(canaryId, USER_ID);
+        return { success: true, output: 'Deleted canary', mutationState: 'confirmed' };
+      };
+      const workflow: Workflow = {
+        version: 2,
+        steps: [
+          { call: 'ask_user', input: { question: 'Check this calendar?', options: ['Yes', 'No'] }, as: 'answer' },
+          { call: 'get_free_slots', input: { date: '2020-06-01', scope } },
+          { call: 'delete_event', input: { event_id: canaryId } },
+        ],
+      };
+      const before = fixture.db.prepare('SELECT total_changes() AS changes').get();
+      const { layer, botCtx, notifyAdmin } = realLayer(workflow, executeTool);
+
+      expect(await layer(botCtx, MESSAGE)).toEqual({ handled: true });
+      expect(calls).toEqual([]);
+      expect(workflowSessions.has(fixture.ctx.chatId, USER_ID)).toBe(true);
+
+      expect(await layer(botCtx, 'Yes')).toEqual({ handled: true });
+      expect(calls).toEqual(['get_free_slots']);
+      expect(reads[0]?.errorCode).toBe('AVAILABILITY_UNAVAILABLE');
+      expect(reads[0]?.error).toBeDefined();
+      expect(botCtx.send).toHaveBeenCalledTimes(2);
+      expect(botCtx.send).toHaveBeenLastCalledWith(`${reads[0]?.error}\n\n${nothingChanged}`, {
+        parse_mode: 'HTML',
+        reply_markup: { remove_keyboard: true, selective: true },
+      });
+      expect(notifyAdmin).not.toHaveBeenCalled();
+      expect(workflowSessions.has(fixture.ctx.chatId, USER_ID)).toBe(false);
+      expect(fixture.db.prepare('SELECT total_changes() AS changes').get()).toEqual(before);
+      expect(fixture.ctx.eventService.getEvent(canaryId, USER_ID)).not.toBeNull();
+    });
+
+    test.each([
+      'applied',
+      'unknown',
+      undefined,
+    ] as const)('a resumed unavailable read with %s evidence keeps the mutation guard', async (evidence) => {
+      const botCtx = makeCtx(makeUser({ language: 'en' }));
+      const notifyAdmin = mock((_text: string) => Promise.resolve());
+      const executeTool = makeToolExecutor();
+      const executor = makeExecutor({
+        success: false,
+        response: 'SAFE_CONTEXT_MESSAGE',
+        errorCode: 'AVAILABILITY_UNAVAILABLE',
+        ...(evidence !== undefined ? { mutationEvidence: evidence } : {}),
+      });
+      workflowSessions.set(1, 1, {
+        intentId: 71,
+        ruleFingerprint: RULE,
+        stepIndex: 0,
+        stepResults: {},
+        workflow: { version: 2, steps: [{ call: 'ask_user', as: 'answer' }] },
+        captures: {},
+        pendingPrompt: { text: 'Check this calendar?', options: ['Yes', 'No'], delivered: true },
+        createdAt: Date.now(),
+      });
+      const layer = callLayer(
+        makeMatcher(null),
+        makeIntentRepo({ id: 71, format: 'text' }),
+        executor,
+        executeTool,
+        workflowSessions,
+        notifyAdmin,
+      );
+
+      expect(await layer(botCtx, 'Yes')).toEqual({ handled: true });
+      expect(executor.run).toHaveBeenCalledTimes(1);
+      expect(executeTool).not.toHaveBeenCalled();
+      expect(notifyAdmin).not.toHaveBeenCalled();
+      expect(botCtx.send).toHaveBeenCalledTimes(1);
+      expect(botCtx.send).toHaveBeenCalledWith(
+        evidence === 'applied' ? t('en').intentWorkflow.appliedIncomplete : t('en').intentWorkflow.outcomeUnknown,
+        { parse_mode: 'HTML', reply_markup: { remove_keyboard: true, selective: true } },
+      );
+      expect(workflowSessions.has(1, 1)).toBe(false);
+    });
+
+    test('missing mutation evidence is a safe stop, never an implicit abstention', async () => {
+      const botCtx = makeCtx(makeUser({ language: 'en' }));
+      const notifyAdmin = mock((_text: string) => Promise.resolve());
+      const layer = callLayer(
+        makeMatcher({ intentId: 71, captures: {} }),
+        makeIntentRepo({ id: 71, canonical_name: 'fixture.availability', workflow: '{"steps":[]}', format: 'text' }),
+        makeExecutor({ success: false, response: 'Availability unavailable', errorCode: 'AVAILABILITY_UNAVAILABLE' }),
+        makeToolExecutor(),
+        workflowSessions,
+        notifyAdmin,
+      );
+
+      const result = await layer(botCtx, MESSAGE);
+
+      expect(result).toEqual({ handled: true });
+      expect(notifyAdmin).not.toHaveBeenCalled();
+      expect(botCtx.send).toHaveBeenCalledWith(t('en').intentWorkflow.outcomeUnknown);
+    });
   });
 });

@@ -1,0 +1,385 @@
+{
+  "schema": 3,
+  "issue": "https://github.com/alex-mextner/HyperCalendarBot/issues/1026",
+  "synthetic": true,
+  "clock": "2026-11-21T12:00:00.000Z",
+  "timezone": "Europe/Belgrade",
+  "week_start": "2026-11-16",
+  "highlighted_event_ids": [
+    5,
+    8
+  ],
+  "renderer": "processRenderJob",
+  "runtime": "Bun 1.4.2+744846f84, normal server-run snapshot, actual PlaywrightPool",
+  "source_sha256": {
+    "src/services/image/render-week.ts": "e383ecb8a83b5311f8b18311318079730a9ebdb5463dbe2a8e9711c6163d0b6b",
+    "src/services/image/data-mapper.ts": "b7a9586e02160f6f045e270675b1d9f28abd0ccae96e717ba841b72ae84f4c76",
+    "src/worker/templates/types.ts": "c06e33027e73a01e50378738238d71e28b6da26eed4d0c6e3389235c31b58e89",
+    "src/worker/templates/weekly-overview.ts": "02bc6ea037a1a3abd2328167af7a5bc1d9cb561bb75c7c63aa1941a8c83e9ba1",
+    "src/worker/templates/event-details.ts": "e34d434215a194f4464bac3d873b06d97c7dbccca8a25f75d72577c743c0e408",
+    "src/worker/templates/daily-agenda.ts": "5cf0ad38b6933b67524e38fd8604cc56163d2b7f0be3e66b1666ee19fb16d474",
+    "src/worker/templates/monthly-calendar.ts": "71629d7a53fc40d00d0e58da78f44d54973aeb13239f796b615ec4e9be6ecb6e",
+    "src/worker/templates/event-card.ts": "d16262ff15a6ee83d80aaf0d47f27261c0b2305ad94af5df0848b1482e5b8887",
+    "src/services/event/week-window.ts": "836292253acd91926db4c72ae6ac4d17ba07145dcf84f4f5d1fa5585454f6de1",
+    "src/services/event/agenda-enrichment.ts": "d4bc26e98e5f7607115d72dce769398efcdc5806ab4251001d68a8047968b21f",
+    "src/database/types.ts": "237575bbfd4d6893ba0ab8ad23222948bb2ea940f51574c990cf173355387ad6",
+    "src/worker/templates/labels.ts": "d88094f0ef1226564671384c02fc2d9d3d71a42eab01b8509cb99a5e6908c7f4"
+  },
+  "artifacts": {
+    "before": {
+      "png": "before.png",
+      "sha256": "07466d3cf8650b6063947e5dbbe1787eb2f86897225ab4e08bea43e2841a8151",
+      "width": 2160,
+      "height": 2000,
+      "receipt_sha256": "eaf83e5e1d3e45532fca900a7899fa7ae23e31c847dbf215df72ebf70839e779"
+    },
+    "after": {
+      "png": "after.png",
+      "sha256": "2a596116e8d37fe14feb8c53c59ce7cc83407688f9cd4ca9655192a3c99e9475",
+      "width": 2160,
+      "height": 1710,
+      "receipt": "after.json",
+      "receipt_sha256": "9281e0217eafee786dd9febee539babcfbb6bb29ace24b5cc38b73ba958d8725"
+    },
+    "dense-week": {
+      "png": "dense-week.png",
+      "sha256": "642f8be88a0810d2d7859bba98cfc317f250d1c0b6341f4e8a88e4eebbd1c671",
+      "width": 2160,
+      "height": 2186,
+      "receipt": "adaptive-layout.json",
+      "receipt_sha256": "5b5fc815b6593ea8458051d584eeb4d9668482c697fa01d8e32c810ce30de2cc"
+    },
+    "day": {
+      "png": "day.png",
+      "sha256": "7a8097e9be6c850a5763e92826acf9727ef329c1c9f19db054341b802c1a0761",
+      "width": 2160,
+      "height": 3204,
+      "receipt": "adaptive-layout.json",
+      "receipt_sha256": "5b5fc815b6593ea8458051d584eeb4d9668482c697fa01d8e32c810ce30de2cc"
+    },
+    "month": {
+      "png": "month.png",
+      "sha256": "0c1911d57e8e11bbee1ed7db5dfbb14b32b3723f66adab01c7271ba5a9e97b55",
+      "width": 2160,
+      "height": 1698,
+      "receipt": "adaptive-layout.json",
+      "receipt_sha256": "5b5fc815b6593ea8458051d584eeb4d9668482c697fa01d8e32c810ce30de2cc"
+    }
+  },
+  "original_receipt_sha256": {
+    "before": "6071b0cca0da87a17514364791e931a3a454aea9335086d561ce26b95ba528c5",
+    "after": "4072e48669f9970a3754d95515398c8b6f4b806cfea3341980b0086ec95eeb30",
+    "adaptive": "5b5fc815b6593ea8458051d584eeb4d9668482c697fa01d8e32c810ce30de2cc"
+  },
+  "receipt_sanitization": "The existing public before.png and before.json are retained byte-for-byte. The new after receipt omits only logPath and fontEnvironment.source_host, proof_runtime_host, proof_font_directory, proof_fontconfig; all remaining fields exactly match the raw receipt. The supplemental receipt contains no private paths and is copied byte-for-byte. Public native visual reports omit only stamp_path and artifact_check.dir; raw report hashes remain recorded.",
+  "fixture_note": "The retained BEFORE uses pre-in-card-layout tree aaaa7f8c2dd0a9e7f8160dca02c7dd3f4d244a4b and already includes weekly fading/highlights. Comparison isolates card-detail layout and legibility. All seven canonical main inputs and production font bytes match the new AFTER. Its original historical native recipe, logs and overlay remain bound to the original BEFORE run; no new BEFORE render or retroactive rebinding is claimed.",
+  "fixture_sha256": "1f2a3fda4540e3427f0bf8148cd7db86417636ea64fbe3a61d9693b9ae105c08",
+  "visual_metrics": {
+    "threshold": 4.5,
+    "min": 5.569678108742179,
+    "max": 5.708136776510689,
+    "sample_count": 25,
+    "method": "Browser computed colors and opacity with ancestor background composition. Visible past labels, titles and in-card text.",
+    "continuation": {
+      "label": "Continued",
+      "labelBottom": 198.59375,
+      "titleTop": 200.59375,
+      "titleText": "Overnight trip",
+      "overnightWordRectCount": 1,
+      "titleWidth": 103,
+      "titleScrollWidth": 103
+    },
+    "fontUsage": [
+      {
+        "familyName": "Noto Color Emoji",
+        "postScriptName": "NotoColorEmoji",
+        "isCustomFont": false,
+        "glyphCount": 2
+      },
+      {
+        "familyName": "Inter",
+        "postScriptName": "Inter-Regular",
+        "isCustomFont": true,
+        "glyphCount": 28
+      }
+    ],
+    "adaptive_layout": {
+      "dense-week": {
+        "footer_lists": 0,
+        "violations": [],
+        "modes": {
+          "text": 20,
+          "icons": 2,
+          "none": 1
+        },
+        "metadata_contrast_samples": 63,
+        "metadata_min_contrast": 5.569678108742179,
+        "metadata_max_contrast": 14.311994571497248
+      },
+      "day": {
+        "footer_lists": 0,
+        "violations": [],
+        "modes": {
+          "none": 1,
+          "text": 2,
+          "inline-icons": 2,
+          "icons": 4
+        },
+        "metadata_contrast_samples": 21,
+        "metadata_min_contrast": 13.833737463151802,
+        "metadata_max_contrast": 17.057478355515048
+      },
+      "month": {
+        "footer_lists": 0,
+        "violations": [],
+        "modes": {
+          "text": 3,
+          "icons": 12,
+          "none": 1
+        },
+        "metadata_contrast_samples": 45,
+        "metadata_min_contrast": 14.281328003365063,
+        "metadata_max_contrast": 15.626532481208319
+      }
+    },
+    "self_invitation_compact_card": {
+      "scenario": "day",
+      "title": "Полчаса: проверить материалы",
+      "mode": "inline-icons",
+      "invitation_indicator_texts": [
+        "✅"
+      ],
+      "roster_count_displayed": false,
+      "rect_css_pixels": {
+        "x": 128,
+        "y": 785,
+        "width": 896,
+        "height": 60,
+        "right": 1024,
+        "bottom": 845
+      },
+      "image_pixels_per_css_pixel": 2,
+      "detail_crop_contains_entire_card": true
+    }
+  },
+  "visual_metrics_sha256": "6dc92afac089f8dd669818d72bb12c01d381f03a0c067ac44a2dc7490f756747",
+  "fonts": [
+    {
+      "production_path": "/usr/share/fonts/truetype/noto/NotoColorEmoji.ttf",
+      "file": "NotoColorEmoji.ttf",
+      "sha256": "e5899ed38b8ed83e08bd3ac5de09791e9d19d288333a796de1d35ad17396f1ec",
+      "bytes": 10980856
+    },
+    {
+      "production_path": "/usr/share/fonts/opentype/unifont/unifont_upper.otf",
+      "file": "unifont_upper.otf",
+      "sha256": "29adae95e09d12c0169319669f82ae814dcafef029526c7c1304d07dd0e6fe1c",
+      "bytes": 858848
+    }
+  ],
+  "verification": "Actual production-renderer execution completed the main week, dense week, day and month with native exit 0. Each supplemental case has zero appended lists and zero geometry violations; all measured metadata contrast meets 4.5:1. Separate strict native vision passed observable criteria 7/8 on all five full images, artifact membership 5/5, without override. Original criteria 1–6, functional/source/auth checks, exact-head CI, independent code review, normal ship and exact production revision verification retain their separate obligations.",
+  "focused_tests": {
+    "adaptive_cards": {
+      "pass": 12,
+      "fail": 0,
+      "assertions": 59
+    },
+    "weekly_compatibility": {
+      "pass": 20,
+      "fail": 0,
+      "assertions": 60
+    },
+    "agenda_compatibility": {
+      "pass": 18,
+      "fail": 0,
+      "assertions": 87
+    },
+    "authorized_invitation_summary": {
+      "pass": 27,
+      "fail": 0,
+      "assertions": 211
+    },
+    "scope": "Historical one-file data/HTML checks recorded before this renderer refresh, on Bun 1.4.4; not newly executed here. The current evidence integration dispatched no tests. Current geometry is from the actual renderer on pinned Bun 1.4.2."
+  },
+  "limitations": [
+    "Production font coverage is verified; the proof environment is not an identical production OS/architecture.",
+    "Geometry and contrast measurements apply to the recorded fixtures and theme."
+  ],
+  "integration_verified_at": "2026-12-03T22:05:50.011598+00:00",
+  "renderer_base_index_tree": "a7857fe85750b1092226d73dc60f5f1cc05ca35a",
+  "source_snapshot_fingerprint": "a26ca5b92fb0e3d60717417e2bddfbbcd3f5dd1f34a441e37403a671af0649b6",
+  "prior_after_png_sha256": "90a422fa3e1de8ed9d27293b9ca22ff0049fe9ff1876373b505e1ac41e64cb91",
+  "baseline_tree": "aaaa7f8c2dd0a9e7f8160dca02c7dd3f4d244a4b",
+  "historical_weekly_baseline_sha": "0850fd11830f3caa6d5759a61186618b9197eab3",
+  "baseline_source_sha256": {
+    "src/services/image/render-week.ts": "e383ecb8a83b5311f8b18311318079730a9ebdb5463dbe2a8e9711c6163d0b6b",
+    "src/services/image/data-mapper.ts": "e246d963c8c627a8e0608b657085dd9ed1563c020778bc9f30820ea16b3d6ee4",
+    "src/worker/templates/types.ts": "e8fb9724ac3fd9cc5b78bd9cbb72d4934db017d402b800fe052ca1f5e9f96215",
+    "src/worker/templates/weekly-overview.ts": "125c6ac3f2d51bf9c32e6f5b54cd914f5e808a975a20f46a80a544f239564008",
+    "src/worker/templates/agenda-details.ts": "fd11cb66b11f0590cd8660c79a68363fd074b00f4edd34f64d870d815c9777ac",
+    "src/worker/templates/labels.ts": "d88094f0ef1226564671384c02fc2d9d3d71a42eab01b8509cb99a5e6908c7f4"
+  },
+  "fixture_hash_encoding": "UTF-8 JSON of occurrences, sorted object keys, compact separators, Unicode retained.",
+  "crops": {
+    "receipt": "crops.json",
+    "receipt_sha256": "a38867459701cc4231a2bcbbfdd127919a2d076881d86b3389a059589a1aad0b",
+    "pixel_content_unchanged": true,
+    "rescaled": false,
+    "purpose": "Supplementary contextual close-ups; complete images alone were used for strict native vision."
+  },
+  "review_history": "Prior public manifest and the strict six-criterion review failure are preserved as separate history records. Observable criteria 7/8 were appended without modifying original criteria 1–6 or scoped post-merge criterion 5; the new strict native pass applies to observable image requirements only.",
+  "current_native_render": {
+    "recipe_sha256": "31ec9252cf1fdee93380c01a2a523ba1d183d74e8bdebb41982ae29b8360d843",
+    "green_receipt_sha256": "cfaf926e97c4d74d8efa944b360f6af2768360e5c1ed3a282cd5c1459aee5158",
+    "render_source_receipt_sha256": "d6739a9c1b10720140824bc6d0a5b9f1d6e089e6a403b8d30a28bdcd02c488a9",
+    "native_launch_sha256": "fef3eb479ed35937759cad131e1104d89c0a1692f298826c7bc2dd02e824c23b",
+    "native_stdout_sha256": "22fc4af6d8396a4f6b637f6a79dbb2563eb787861abf68ced10d1f8f4858cf3f",
+    "native_exit_code": 0,
+    "started_at": "2026-12-03T21:44:36.183050+00:00",
+    "finished_at": "2026-12-03T21:45:05.129525+00:00",
+    "native_binary_sha256": "aadebd91026c4fdace6ac3321c53b66f749649f5b54331276cb74ffa28714976",
+    "runner_sha256": "87336a8df0b09a1b56e20e08608581a6723288498c2a51e0a1161c0e4fe6ba27",
+    "input_manifest_sha256": "998cdbac7f5bb1e5dc7d8bc47a313b9b8f1b116d1f58b6e55ee3f0c144fe48d6",
+    "source_verified_before": true,
+    "source_verified_after": true,
+    "before_rerendered": false,
+    "tests_dispatched": false,
+    "vision_review_performed_by_renderer": false
+  },
+  "matched_before_reuse": {
+    "scope": "Historical BEFORE reused unchanged after new exact-input and font validation; original BEFORE native execution records retain their historical bindings.",
+    "current_input_binding_sha256": "720c46fa73f7f9062b6469e098515ae0a2d0e40db0c438d5458601ffbe3b19d4",
+    "prior_input_equivalence_sha256": "52f8f6551e851b318817c865502f2de29769fdd5632646685a43fd579cc971f0",
+    "historical_integration_sha256": "f25cc70aea595a2e67b82ad911e55c66cdb25ce522ab61240671fc6d4a9f2b3a",
+    "original_matched_before_sha256": "9fcdedc10917007f16e18f4c68d5a05af7e46b2de3c33157fb55eb313673b257",
+    "original_before_native_sha256": {
+      "raw_before": "6071b0cca0da87a17514364791e931a3a454aea9335086d561ce26b95ba528c5",
+      "render_source_receipt": "1778fe980a367bbca505bb8d031862c4e9e1b1cb92999e93e58ccddcf53aef65",
+      "native_exit": "b9a2e11e79041c19f9e2ea36e828539caf1021fa536e609ccb581ae4e608dcf2",
+      "native_launch": "1070f7341e175eae079e1c531314f8c7dfa035c1bf8b132eb18e1804b4d6d14b",
+      "native_stdout": "6a8b9f8fdcc295b0e2e01a0f18c93c4b6818d5b4edae40fbddba9ff696ba204b",
+      "native_stderr": "510b902afc4d37a8f69fef480dd4256c4ee656f901689cf9ec8421ed7503dd7e",
+      "recipe": "cab511c4ad17fad8f70fa807ba4a5e7db7eb5c83fdb2246770e47d7d498f2e4d",
+      "capture": "07466d3cf8650b6063947e5dbbe1787eb2f86897225ab4e08bea43e2841a8151",
+      "source_manifest": "bb9f781167b040bb58a1bc5bb6362e3644ceb75d64a2cfbb466c57112e5c8094",
+      "runner": "35964a348b030d5611c34a3b824d6ed460625fa63d7ef86ba1fa5bfe3a8d718d"
+    },
+    "original_matched_after_sha256": {
+      "matched_after": "94417d010c0713df61488967fa3e5926be8a3cad4353b593cd0776a180546b93",
+      "matched_after_capture": "90a422fa3e1de8ed9d27293b9ca22ff0049fe9ff1876373b505e1ac41e64cb91",
+      "matched_after_recipe": "2657a771911fa4882e39dae905ca62eb4c88e31222f21ae667253dc230e2ea9a",
+      "matched_after_harness": "2dc337deba747e7c15e862f025c711eb8814c68b97c2e02e5be20c087a9e20ad"
+    },
+    "baseline_source_tree": "aaaa7f8c2dd0a9e7f8160dca02c7dd3f4d244a4b",
+    "baseline_approved_overlays": {
+      "docs/reviews/GH-1026/render-proof.ts": "644579ec0c6b6eaff85e1b0657aa1517aac03c2b8b3cc855442f34cbff7ffa0a"
+    },
+    "matched_inputs_canonical_sha256": "bc7bb66e43acf494bf82d64a12b6c717d2e8005f963d272660612f92f0514300",
+    "matched_fields": [
+      "now",
+      "timezone",
+      "weekStart",
+      "highlightedEventIds",
+      "occurrences",
+      "locale",
+      "requestUserId"
+    ],
+    "previous_public_after_png_sha256": "90a422fa3e1de8ed9d27293b9ca22ff0049fe9ff1876373b505e1ac41e64cb91",
+    "current_after_png_sha256": "2a596116e8d37fe14feb8c53c59ce7cc83407688f9cd4ca9655192a3c99e9475",
+    "fonts_equal": true,
+    "passed": true,
+    "before_rerendered": false
+  },
+  "proof_harness_sha256": {
+    "render-proof.ts": "2dc337deba747e7c15e862f025c711eb8814c68b97c2e02e5be20c087a9e20ad",
+    "adaptive-layout-proof.ts": "52efd4ef80210d1d661ce62371c7176d4260f7d71f3362ed8251bea5ca2d4036"
+  },
+  "native_visual_review": {
+    "public_receipt": "visual-proof.json",
+    "public_receipt_sha256": "c85a72ebf7cfc1766f0cc9faa105e3d4dab61caf15d42a49b9b6043e930a08af",
+    "raw_stdout_sha256": "10158e201c16da45bd197c3074791580aad15abdb90a151690c3091f8ae92a1e",
+    "native_invocation_sha256": "bd544cd01c324c86e4e282cc6bc05a6c94f4d822e5620f77bf04c6ae097895ab",
+    "canonical_card": "canonical-card.md",
+    "card_sha256": "ab6aeb7d788d0d4234d38816e8326c044f370c1d5759d50d194e465753aaf967",
+    "created_at": "2026-12-03T22:00:03Z",
+    "overall": "pass",
+    "native_exit_code": 0,
+    "visual_criteria": [
+      7,
+      8
+    ],
+    "complete_images_passed": 5,
+    "artifact_images_matched": 5,
+    "asserted_only_override": null,
+    "append_receipt_sha256": "29aa8f295b84439ad4048e03d8437c4825047293f72292da97233dccff1ea071",
+    "original_six_preserved": true,
+    "scoped_post_merge_criterion_5_preserved": true,
+    "scope": "Observable image checks only; original functional, source, authorization and release obligations remain separately required."
+  },
+  "history": [
+    {
+      "path": "history/manifest-before-2ef13739c407fe48.json",
+      "sha256": "2ef13739c407fe48377625e5d5b2d3c952900fef0a571de74d0b3d37c87881a6",
+      "scope": "Exact preceding public manifest including its historical renderer, review and baseline references."
+    },
+    {
+      "path": "history/visual-proof-20261203T215237Z.json",
+      "sha256": "2df6d14095ca21286741b2374056cc208949d0c1675ba2a9bf8419fca70ed27e",
+      "raw_stdout_sha256": "0062ad3cb164153db921a0645639b5f8a2893d4958f2015dd6c8fa9025d5cd04",
+      "native_invocation_sha256": "0c9a2ca621de0bef36001029f3156b2f8d8f7216587be1f42c836f18a4596910",
+      "overall": "fail",
+      "complete_images_passed": 5,
+      "visual_criteria": [
+        4,
+        6
+      ],
+      "card_sha256": "fa505fa95faf9768e1d73e48fd24685cf7d4c5b353c4a18f2d08b326a67323e0",
+      "asserted_only_override": null
+    }
+  ],
+  "harness_type_refinement": {
+    "path": "docs/reviews/GH-1026/adaptive-layout-proof.ts",
+    "change": "Replace an opaque result-record annotation with the concrete LayoutProofResult interface; runtime statements and fixtures unchanged.",
+    "rendered_harness_sha256": "52efd4ef80210d1d661ce62371c7176d4260f7d71f3362ed8251bea5ca2d4036",
+    "current_reproduction_harness_sha256": "6f8ae38483e0705a1cc8b0923a0f48c7343a8d949e7af9bffc62d148046fe504",
+    "original_harness_content_at_commit": "4eff3626b3c61e9cfbee35d2bdd27871bc1af325",
+    "observed_at": "2026-12-04T00:23:53.391375+00:00",
+    "transpilation_comparisons": [
+      {
+        "tool": "Bun.Transpiler.transformSync",
+        "version": "1.4.4",
+        "options": {
+          "loader": "ts",
+          "target": "bun"
+        },
+        "byte_identical": true,
+        "emitted_js_sha256": "b0f730d5cb5ecda602138bd22b5b889e08e315e44d6f56423411d0217af584be",
+        "emitted_js_bytes": 17510,
+        "raw_comparison_receipt_sha256": "46e8ceedab4bd2ecf50e7a19170c8e0e8668e857bb92c08fc5248a81b936122f"
+      },
+      {
+        "tool": "TypeScript transpileModule",
+        "version": "5.9.3",
+        "options": {
+          "target": 99,
+          "module": 200,
+          "jsx": 4,
+          "verbatimModuleSyntax": true,
+          "isolatedModules": true,
+          "sourceMap": false,
+          "inlineSourceMap": false,
+          "declaration": false,
+          "removeComments": false,
+          "newLine": 1
+        },
+        "byte_identical": true,
+        "emitted_js_sha256": "bad7bd79e2ffb7acbf9b0b6d915b7f8bd81c51715c34ff9d55b6f79c93770b85",
+        "emitted_js_bytes": 15940,
+        "raw_comparison_receipt_sha256": "34c7d19790fc83930331c90feb6be3a7bdc9fec43ac2f796f91ef28eda031c27"
+      }
+    ],
+    "production_renderer_sources_and_images_unchanged": true,
+    "new_render_performed": false,
+    "scope": "Type erasure comparison only; the actual image runtime remains the recorded Bun 1.4.2 render. The existing proof_harness_sha256 field keeps its original executed-harness binding."
+  }
+}

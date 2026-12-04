@@ -80,6 +80,9 @@ export const enAiTools = {
       deleteCancelled: '❌ Cancelled, nothing was deleted.',
       dayImageQueued: (date: string) =>
         `Day calendar image for ${date} is being prepared and will arrive in the chat as a separate message.`,
+      creationWeekPending: 'The current-week overview will be sent when this request finishes.',
+      creationWeekNeedsGroupTimezone: (count: number) =>
+        `${count === 1 ? 'Event saved' : 'Events saved'}. Set the group timezone in /settings to view the weekly overview.`,
       weekImageQueued: (week: string) =>
         `Weekly calendar image for ${week} is being prepared and will arrive in the chat as a separate message.`,
       monthImageQueued: (month: string) =>
@@ -137,6 +140,8 @@ export const enAiTools = {
       telegramNotConnectedStatus: 'Telegram account not connected. Connect via /connect_telegram',
     },
     slots: {
+      unavailable: (dateLabel: string, scope: 'personal' | 'group' | 'delegated') =>
+        `Cannot reliably check availability in the ${scope === 'group' ? 'group' : scope === 'delegated' ? 'selected' : 'personal'} calendar for ${dateLabel}: an event time could not be read. Contact the bot administrator to check stored event dates.`,
       noFreeSlots: 'No free slots — the entire day is busy.',
       invalidDate: 'Invalid date. Use a real calendar date like 2026-03-15.',
       freeSlots: (lines: string) => `Free slots:\n${lines}`,

@@ -362,7 +362,9 @@ def run_local_fallback(repo, sha, acquired, call):
         )
 
 
-def run_release(repo, name, sha, probe, acquired, state_path, call, sleep):
+def run_release(
+    repo, name, sha, probe, acquired, state_path, call, sleep, *, hosted_deploy_only=False
+):
     """The release phases under the lock; every state, including failure, is recorded."""
     result = functools.partial(write_result, state_path, sha)
     try:
@@ -383,6 +385,11 @@ def run_release(repo, name, sha, probe, acquired, state_path, call, sleep):
             )
         if current_main(repo, call) != sha:
             return result("superseded")
+        if hosted_deploy_only:
+            return result(
+                "hosted_required",
+                reason="Hosted deployment required; inspect CI/CD status and availability; local fallback disabled",
+            )
         result("local_verifying_and_deploying")
         run_local_fallback(repo, sha, acquired, call)
         return result(
@@ -396,7 +403,7 @@ def run_release(repo, name, sha, probe, acquired, state_path, call, sleep):
         raise
 
 
-def deploy(repo, pr, sha, *, call=run, sleep=time.sleep):
+def deploy(repo, pr, sha, *, call=run, sleep=time.sleep, hosted_deploy_only=False):
     repo, git_dir, name = merged_target(repo, pr, sha, call)
     host, directory = deploy_destination()
     with release_lock(git_dir) as acquired:
@@ -404,7 +411,10 @@ def deploy(repo, pr, sha, *, call=run, sleep=time.sleep):
             return {"state": "busy", "target": sha}
         probe = functools.partial(snapshot_remote, repo, host, directory, call)
         state_path = git_dir / "post-ship-release.json"
-        return run_release(repo, name, sha, probe, acquired, state_path, call, sleep)
+        return run_release(
+            repo, name, sha, probe, acquired, state_path, call, sleep,
+            hosted_deploy_only=hosted_deploy_only,
+        )
 
 
 def main():
@@ -412,9 +422,16 @@ def main():
     parser.add_argument("--repo", required=True)
     parser.add_argument("--pr", required=True, type=int)
     parser.add_argument("--sha", required=True)
+    parser.add_argument(
+        "--hosted-deploy-only",
+        action="store_true",
+        help="Require hosted deployment; never run the local build/deploy fallback",
+    )
     args = parser.parse_args()
     try:
-        outcome = deploy(args.repo, args.pr, args.sha)
+        outcome = deploy(
+            args.repo, args.pr, args.sha, hosted_deploy_only=args.hosted_deploy_only
+        )
     except (DeploymentError, OSError, subprocess.TimeoutExpired) as error:
         print(
             json.dumps({"state": "failed", "target": args.sha, "reason": str(error)}),

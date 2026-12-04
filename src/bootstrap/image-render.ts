@@ -19,6 +19,8 @@
 //    delivered, expired with one note, or marked unknown (never re-sent).
 
 import type { Queue } from 'bullmq';
+import { TelegramError } from 'gramio';
+import type { GroupChatRepository } from '../database/repositories/group-chat.repository.ts';
 import type { TelegramSender } from '../services/ai/types.ts';
 import { ImageDelivery } from '../services/image/image-delivery.ts';
 import { RenderFailureReporter } from '../services/image/render-failure-reporter.ts';
@@ -86,16 +88,46 @@ export async function initImageRender(ctx: StartupContext): Promise<ImageRender 
  * previous process left unfinished. Fire-and-forget: startup must not wait on Telegram, and a failure
  * here is logged, never fatal.
  */
-export function recoverImageDeliveries(imageDelivery: ImageDelivery, sender: TelegramSender): void {
+export function recoverImageDeliveries(
+  imageDelivery: ImageDelivery,
+  sender: TelegramSender,
+  groupChats?: Pick<GroupChatRepository, 'setPinHintShown'>,
+): void {
   imageDelivery.attachTransport({
-    notify: (chatId, text) => sender.sendMessage(chatId, text),
-    sendImage: async (chatId, png, language) => {
+    notify: (chatId, text, topicThreadId) =>
+      topicThreadId ? sender.sendMessage(chatId, text, undefined, topicThreadId) : sender.sendMessage(chatId, text),
+    pinMessage: sender.pinChatMessage
+      ? (chatId, messageId) => sender.pinChatMessage!(chatId, messageId, { disable_notification: true })
+      : undefined,
+    onPinFailure: groupChats
+      ? async (chatId, error, topicThreadId) => {
+          if (
+            chatId >= 0 ||
+            !(error instanceof TelegramError) ||
+            (error.code !== 400 && error.code !== 403) ||
+            !/CHAT_ADMIN_REQUIRED|not enough rights to (?:manage pinned messages|pin\b)/i.test(error.message) ||
+            !groupChats.setPinHintShown(chatId)
+          )
+            return;
+          const hint = 'Если дать мне права админа, я буду закреплять актуальный календарь автоматически 📌';
+          if (topicThreadId) await sender.sendMessage(chatId, hint, undefined, topicThreadId);
+          else await sender.sendMessage(chatId, hint);
+        }
+      : undefined,
+    unpinMessage: sender.unpinChatMessage
+      ? (chatId, messageId) => sender.unpinChatMessage!(chatId, messageId)
+      : undefined,
+    sendImage: async (chatId, png, language, topicThreadId) => {
       const file = new File([png], 'picture.png', { type: 'image/png' });
       const sent = await sendAgendaImage(file, {
         language,
-        sendPhoto: (photo) => sender.sendPhoto!(chatId, photo),
+        sendPhoto: (photo) =>
+          topicThreadId ? sender.sendPhoto!(chatId, photo, topicThreadId) : sender.sendPhoto!(chatId, photo),
         sendDocument: sender.sendDocument
-          ? (document, options) => sender.sendDocument!(chatId, document, options.caption)
+          ? (document, options) =>
+              topicThreadId
+                ? sender.sendDocument!(chatId, document, options.caption, topicThreadId)
+                : sender.sendDocument!(chatId, document, options.caption)
           : undefined,
       });
       return sent.message_id;

@@ -375,7 +375,7 @@ describe('mapEventCardData', () => {
     });
     expect(result.title).toBe('Test Event');
     expect(result.location).toBe('Room 42');
-    expect(result.description).toBeUndefined();
+    expect(result.description).toBe('Review proposals');
     expect(result.timeFormatted).toContain('11:00');
     expect(result.duration).toBe('1h');
   });
@@ -435,8 +435,20 @@ describe('place on the daily agenda image', () => {
     return dailyAgendaTemplate.render(data);
   }
 
-  test('a place confirmed with a pin on an event without typed text shows in the agenda details', () => {
-    expect(renderDay(pinPlace)).toContain('<div>📍 Damrak 1, Amsterdam</div>');
+  test('a confirmed pin location appears inside its daily event card without typed text', async () => {
+    const locations: string[] = [];
+    await new HTMLRewriter()
+      .on('.event-block .event-card-details__row--location', {
+        element() {
+          locations.push('');
+        },
+        text(chunk) {
+          locations[locations.length - 1] += chunk.text;
+        },
+      })
+      .transform(new Response(renderDay(pinPlace)))
+      .text();
+    expect(locations).toEqual(['Damrak 1, Amsterdam']);
   });
 
   test('a stale unconfirmed place on an event without typed text shows no place', () => {

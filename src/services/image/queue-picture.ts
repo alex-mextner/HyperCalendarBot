@@ -11,7 +11,12 @@ import { t } from '../../config/constants.ts';
 import { sendAgendaImage } from '../../utils/agenda-image.ts';
 import { imageLogger } from '../../utils/logger.ts';
 import type { ImageRenderJob } from '../../worker/image-render.queue.ts';
-import type { ImageDelivery, ImageEnqueueResult, ImageKind } from './image-delivery.ts';
+import {
+  type ImageDelivery,
+  type ImageEnqueueResult,
+  type ImageKind,
+  ImagePreUploadGuardError,
+} from './image-delivery.ts';
 
 export interface PictureRequest {
   chatId: number;
@@ -23,11 +28,18 @@ export interface PictureRequest {
   slot: string;
   /** The Telegram message id (command) or callback query id (button): half of the deterministic delivery id. */
   requestId: number | string;
+  creationGeneration?: number;
+  weeklyPinGeneration?: number;
+  topicThreadId?: number;
   /** Whose calendar the picture shows, so a write meanwhile rebuilds it from the current data. */
   dataOwner?: number | 'group';
   filename: string;
   /** Reads the CURRENT data and builds the render job; called again once if the calendar changes while it renders. */
   buildJob(): ImageRenderJob;
+  /** False when restart cannot revalidate caller authorization. */
+  recoverable?: boolean | ((job: ImageRenderJob) => boolean);
+  /** Synchronously validates this exact rendered job immediately before each upload. */
+  beforeSend?(job: ImageRenderJob): void;
   /** Each returns the Telegram message id of what it sent. */
   sendPhoto(file: File): Promise<number>;
   sendDocument?(file: File, options: { caption: string }): Promise<number>;
@@ -37,8 +49,32 @@ export interface PictureRequest {
   failureNote?: string;
   /** Sends a short note to the same chat. */
   notify(text: string): Promise<unknown>;
-  /** Runs after the picture is delivered (the best-effort pin); must not throw. */
+  /** Runs after the picture is delivered; must not throw. */
   onSent?(messageId: number): void;
+}
+
+function runBeforeUpload(request: PictureRequest, job: ImageRenderJob): void {
+  try {
+    request.beforeSend?.(job);
+  } catch (err) {
+    throw err instanceof ImagePreUploadGuardError ? err : new ImagePreUploadGuardError(err);
+  }
+}
+
+function guardedImageSenders(request: PictureRequest, job: ImageRenderJob) {
+  const sendDocument = request.sendDocument;
+  return {
+    sendPhoto: async (file: File) => {
+      runBeforeUpload(request, job);
+      return request.sendPhoto(file);
+    },
+    sendDocument: sendDocument
+      ? async (file: File, options: { caption: string }) => {
+          runBeforeUpload(request, job);
+          return sendDocument(file, options);
+        }
+      : undefined,
+  };
 }
 
 async function say(request: PictureRequest, text: string): Promise<void> {
@@ -64,14 +100,17 @@ export async function queuePicture(delivery: ImageDelivery, request: PictureRequ
       label: request.label,
       slot: request.slot,
       requestId: request.requestId,
+      creationGeneration: request.creationGeneration,
+      weeklyPinGeneration: request.weeklyPinGeneration,
+      topicThreadId: request.topicThreadId,
       dataOwner: request.dataOwner,
+      recoverable: request.recoverable,
       buildJob: request.buildJob,
-      send: async (png) => {
+      send: async (png, job) => {
         const file = new File([png], request.filename, { type: 'image/png' });
         const messageId = await sendAgendaImage(file, {
           language: request.language,
-          sendPhoto: request.sendPhoto,
-          sendDocument: request.sendDocument,
+          ...guardedImageSenders(request, job),
         });
         request.onSent?.(messageId);
         return messageId;

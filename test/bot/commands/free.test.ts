@@ -1,4 +1,8 @@
-import { describe, expect, mock, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, mock, setSystemTime, test } from 'bun:test';
+
+import type { BotCommandContext } from '../../../src/bot/types.ts';
+import type { GroupChatRepository } from '../../../src/database/repositories/group-chat.repository.ts';
+import type { EventService } from '../../../src/services/event/event-service.ts';
 
 const user = { telegram_id: 100, language: 'en' as const, timezone: 'UTC' };
 const userRu = { telegram_id: 100, language: 'ru' as const, timezone: 'UTC' };
@@ -10,6 +14,19 @@ function makeCtx(overrides = {}) {
     send: mock(() => Promise.resolve()),
     ...overrides,
   };
+}
+
+function makeFreeCallArgs(
+  ctx: ReturnType<typeof makeCtx>,
+  eventService: Partial<EventService>,
+  groupRepo: Partial<GroupChatRepository>,
+): [BotCommandContext, EventService, undefined, GroupChatRepository] {
+  return [
+    ctx as unknown as BotCommandContext,
+    eventService as unknown as EventService,
+    undefined,
+    groupRepo as unknown as GroupChatRepository,
+  ];
 }
 
 function makeSlot(start: string, end: string, durationMinutes: number) {
@@ -183,5 +200,70 @@ describe('handleFree', () => {
     expect(svc.getFreeSlotsForGroup).toHaveBeenCalledTimes(1);
     const text = (ctx.send.mock.calls[0] as unknown[])[0] as string;
     expect(text).toContain('Full day busy');
+  });
+
+  describe('unreadable availability', () => {
+    beforeEach(() => {
+      setSystemTime(new Date('2026-12-01T00:00:00Z'));
+    });
+
+    afterEach(() => {
+      setSystemTime();
+    });
+
+    test.each([
+      ['personal', 'en', 'Cannot reliably check availability'],
+      ['personal', 'ru', 'Не могу надёжно проверить занятость'],
+      ['group', 'en', 'Cannot reliably check availability'],
+      ['group', 'ru', 'Не могу надёжно проверить занятость'],
+    ] as const)('reports %s availability as unavailable in %s', async (scope, language, expected) => {
+      const { handleFree } = await import('../../../src/bot/commands/free.ts');
+      const { AvailabilityUnavailableError } = await import('../../../src/services/event/event-service.ts');
+      const ctx = makeCtx({
+        dbUser: { ...user, language, timezone: 'Europe/Belgrade' },
+        args: language === 'ru' ? '2 декабря' : 'dec 2',
+        ...(scope === 'group' ? { chat: { type: 'group', id: -200 } } : {}),
+      });
+      const fail = () => {
+        throw new AvailabilityUnavailableError();
+      };
+      const svc = { getFreeSlots: mock(fail), getFreeSlotsForGroup: mock(fail) };
+      const groupRepo = { getTimezone: mock(() => 'Pacific/Kiritimati') };
+
+      await handleFree(...makeFreeCallArgs(ctx, svc, groupRepo));
+
+      expect(ctx.send).toHaveBeenCalledTimes(1);
+      const text = (ctx.send.mock.calls[0] as unknown[])[0] as string;
+      expect(text).toContain(expected);
+      expect(text).toContain(language === 'ru' ? 'декабря 2' : 'December 2');
+      expect(text).toContain(
+        language === 'ru'
+          ? scope === 'group'
+            ? 'групповом календаре'
+            : 'личном календаре'
+          : scope === 'group'
+            ? 'group calendar'
+            : 'personal calendar',
+      );
+      expect(text).toContain(language === 'ru' ? 'администратору бота' : 'bot administrator');
+      expect(text).toContain(language === 'ru' ? 'сохранённые даты событий' : 'stored event dates');
+      expect(text).not.toMatch(/\byour\b|тво[её]м|not-a-date/);
+      expect(text).not.toMatch(/Full day busy|Весь день занят/);
+      expect(scope === 'group' ? svc.getFreeSlotsForGroup : svc.getFreeSlots).toHaveBeenCalledTimes(1);
+    });
+
+    test.each(['personal', 'group'] as const)('preserves unrelated %s service failures', async (scope) => {
+      const { handleFree } = await import('../../../src/bot/commands/free.ts');
+      const ctx = makeCtx(scope === 'group' ? { chat: { type: 'group', id: -200 } } : {});
+      const failure = new Error('Unexpected database read failure');
+      const fail = () => {
+        throw failure;
+      };
+      const svc = { getFreeSlots: mock(fail), getFreeSlotsForGroup: mock(fail) };
+      const groupRepo = { getTimezone: mock(() => 'UTC') };
+
+      await expect(handleFree(...makeFreeCallArgs(ctx, svc, groupRepo))).rejects.toBe(failure);
+      expect(ctx.send).not.toHaveBeenCalled();
+    });
   });
 });

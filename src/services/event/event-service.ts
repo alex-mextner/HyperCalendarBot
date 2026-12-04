@@ -4,8 +4,14 @@ import type { AgendaRepository } from '../../database/repositories/agenda.reposi
 import type { CreateOutcome, EventRepository } from '../../database/repositories/event.repository.ts';
 import type { GroupMemberRepository } from '../../database/repositories/group-member.repository.ts';
 import type { ParticipantRepository } from '../../database/repositories/participant.repository.ts';
-import type { CalendarEvent, CreateEventData, EventOccurrence, UpdateEventData } from '../../database/types.ts';
-import { getDayRangeUtc, getNDayRangeUtc, getWeekRangeUtc } from '../../utils/date.ts';
+import type {
+  CalendarEvent,
+  CreateEventData,
+  EventOccurrence,
+  GroupMember,
+  UpdateEventData,
+} from '../../database/types.ts';
+import { getDayRangeUtc, getNDayRangeUtc } from '../../utils/date.ts';
 import { logger } from '../../utils/logger.ts';
 import { computeEventDiff, snapshotFromCalendarEvent } from '../google/change-detection.ts';
 import type { ReminderMaterializer } from '../notification/materializer.ts';
@@ -14,10 +20,14 @@ import type { ChangeNotifierOptions, EventChangeNotifier } from './event-change-
 import {
   computeFreeSpans,
   isWithinMembership,
+  malformedOriginBusyOccurrences,
   movedExceptionOccurrences,
   recurrenceExpansionRange,
 } from './free-slots.ts';
 import { expandRecurrence } from './recurrence.ts';
+import { floatingDateCandidates, occurrenceOverlapsWindow, weekWindow } from './week-window.ts';
+
+export { AvailabilityUnavailableError } from './free-slots.ts';
 
 /**
  * How recently an identical event (same calendar, title, start, end) must have been created for a
@@ -220,8 +230,19 @@ export class EventService {
   }
 
   getEventsForWeek(userId: number, date: Date, timezone: string): EventOccurrence[] {
-    const { start, end } = getWeekRangeUtc(date, timezone);
-    return this.getEventsInRange(userId, start, end);
+    const window = weekWindow(date, timezone);
+    const candidates = floatingDateCandidates(window);
+    return this.getOverlapCandidates(userId, candidates.start, candidates.end)
+      .filter((occurrence) => occurrenceOverlapsWindow(occurrence, window.start, window.end, timezone))
+      .sort((a, b) => a.occurrence_start.localeCompare(b.occurrence_start));
+  }
+
+  getEventsForWeekForGroup(groupId: number, date: Date, timezone: string): EventOccurrence[] {
+    const window = weekWindow(date, timezone);
+    const candidates = floatingDateCandidates(window);
+    return this.getOverlapCandidatesForGroup(groupId, candidates.start, candidates.end)
+      .filter((occurrence) => occurrenceOverlapsWindow(occurrence, window.start, window.end, timezone))
+      .sort((a, b) => a.occurrence_start.localeCompare(b.occurrence_start));
   }
 
   getEventsForNDays(userId: number, date: Date, days: number, timezone: string): EventOccurrence[] {
@@ -285,15 +306,25 @@ export class EventService {
    * started earlier and run into it. Candidates can extend beyond the range; free-slot
    * computation clips them to their exact occupied time.
    */
-  private getOverlapCandidates(userId: number, startUtc: string, endUtc: string): EventOccurrence[] {
+  private getOverlapCandidates(
+    userId: number,
+    startUtc: string,
+    endUtc: string,
+    forAvailability = false,
+  ): EventOccurrence[] {
     const oneOff = this.eventRepo.getVisibleOverlapping(userId, startUtc, endUtc).map(asOneOffOccurrence);
     const recurring: EventOccurrence[] = [];
     for (const template of this.eventRepo.getVisibleRecurringTemplates(userId)) {
-      let expanded = this.expandTemplateForOverlap(template, startUtc, endUtc);
       const membership =
         template.owner_type === 'group' && template.group_id && this.groupMemberRepo
           ? this.groupMemberRepo.getMembership(template.group_id, userId)
           : null;
+      let expanded = this.expandTemplateForOverlap(
+        template,
+        startUtc,
+        endUtc,
+        forAvailability ? { membership } : undefined,
+      );
       if (membership) {
         expanded = expanded.filter((occ) => isWithinMembership(occ.occurrence_start, membership));
       }
@@ -302,30 +333,48 @@ export class EventService {
     return [...oneOff, ...recurring];
   }
 
-  private getOverlapCandidatesForGroup(groupId: number, startUtc: string, endUtc: string): EventOccurrence[] {
+  private getOverlapCandidatesForGroup(
+    groupId: number,
+    startUtc: string,
+    endUtc: string,
+    forAvailability = false,
+  ): EventOccurrence[] {
     const oneOff = this.eventRepo.getOverlappingForGroup(groupId, startUtc, endUtc).map(asOneOffOccurrence);
     const recurring = this.eventRepo
       .getRecurringTemplatesForGroup(groupId)
-      .flatMap((template) => this.expandTemplateForOverlap(template, startUtc, endUtc));
+      .flatMap((template) =>
+        this.expandTemplateForOverlap(template, startUtc, endUtc, forAvailability ? { membership: null } : undefined),
+      );
     return [...oneOff, ...recurring];
   }
 
-  private expandTemplateForOverlap(template: CalendarEvent, startUtc: string, endUtc: string): EventOccurrence[] {
+  private expandTemplateForOverlap(
+    template: CalendarEvent,
+    startUtc: string,
+    endUtc: string,
+    availability?: { membership: GroupMember | null },
+  ): EventOccurrence[] {
     const exceptions = this.eventRepo.getExceptions(template.id);
     const { fromUtc, toUtc } = recurrenceExpansionRange(template, startUtc, endUtc);
     const expanded = expandRecurrence(template, exceptions, fromUtc, toUtc);
-    return [...expanded, ...movedExceptionOccurrences(template, exceptions, expanded)];
+    return [
+      ...expanded,
+      ...movedExceptionOccurrences(template, exceptions, expanded),
+      ...(availability
+        ? malformedOriginBusyOccurrences(template, exceptions, startUtc, endUtc, availability.membership)
+        : []),
+    ];
   }
 
   getFreeSlots(userId: number, date: Date, timezone: string): FreeSlot[] {
     const { start: dayStart, end: dayEnd } = getDayRangeUtc(date, timezone);
-    const candidates = this.getOverlapCandidates(userId, dayStart, dayEnd);
+    const candidates = this.getOverlapCandidates(userId, dayStart, dayEnd, true);
     return this.computeFreeSlots(candidates, dayStart, dayEnd, timezone);
   }
 
   getFreeSlotsForGroup(groupId: number, date: Date, timezone: string): FreeSlot[] {
     const { start: dayStart, end: dayEnd } = getDayRangeUtc(date, timezone);
-    const candidates = this.getOverlapCandidatesForGroup(groupId, dayStart, dayEnd);
+    const candidates = this.getOverlapCandidatesForGroup(groupId, dayStart, dayEnd, true);
     return this.computeFreeSlots(candidates, dayStart, dayEnd, timezone);
   }
 

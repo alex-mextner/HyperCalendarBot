@@ -4,6 +4,7 @@ import { t, toLang } from '../../config/constants.ts';
 import type { User } from '../../database/types.ts';
 import { agentGiveUpMessage, type CalendarBotAgent } from '../../services/ai/agent.ts';
 import type { AgentContext } from '../../services/ai/types.ts';
+import { flushCreationPreviews } from '../../services/image/creation-preview.ts';
 import type { IntentLearner } from '../../services/intent/intent-learner.ts';
 import type { ScenePauseService } from '../../services/scene-pause.ts';
 import type { AiMessageJobData, RetryJobStore } from '../../services/scheduled/types.ts';
@@ -154,6 +155,15 @@ export function createAiAgentLayer(deps: AgentLayerDeps) {
       }
       cmdLogger.error({ err: error, userId: user.telegram_id }, 'AI agent error');
       await ctx.send(t(toLang(user.language)).something_wrong);
+    } finally {
+      const batch = agentContext.creationPreview;
+      if (extra?.supplementMode && batch && !batch.flushed && batch.events.length > 0) {
+        await flushCreationPreviews({
+          ...agentContext,
+          supplementMode: false,
+          sender: deps.agent.getSender(),
+        });
+      }
     }
   }
 

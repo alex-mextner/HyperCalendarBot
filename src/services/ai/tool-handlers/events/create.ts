@@ -4,6 +4,7 @@ import { t } from '../../../../config/constants.ts';
 import type { CalendarEvent } from '../../../../database/types.ts';
 import { eventTimestampError } from '../../../../utils/event-timestamps.ts';
 import { logger } from '../../../../utils/logger.ts';
+import { recordCreationPreview } from '../../../image/creation-preview.ts';
 import type { AgentContext, ToolResult } from '../../types.ts';
 import { checkSecretaryAccess } from '../secretary-access.ts';
 import { resolveScope, type Scope } from '../shared.ts';
@@ -145,6 +146,7 @@ async function executeCreateEvent(ctx: AgentContext, input: CreateEventInput, us
     if (outcome === 'same_day') return sameDayConflict(ctx, event);
     ctx.createdEventIds ??= new Set();
     ctx.createdEventIds.add(event.id);
+    recordCreationPreview(ctx, event);
     const parts = [`id: ${event.id}`, `title: ${event.title}`];
     parts.push(...timeParts(event.start_at, event.end_at, event.all_day === 1, ctx.user.timezone));
     if (event.description) parts.push(`description: ${event.description}`);

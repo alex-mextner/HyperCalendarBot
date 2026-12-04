@@ -103,7 +103,7 @@ describe('handleMonth', () => {
     expect(opts.reply_markup).toBeDefined();
   });
 
-  test('the month picture is queued after the text, delivered later and pinned', async () => {
+  test('the month picture is queued after the text, delivered later and stays unpinned', async () => {
     const { handleMonth } = await import('../../../src/bot/commands/month.ts');
     const pinChatMessage = mock(() => Promise.resolve());
     const ctx = {
@@ -117,20 +117,23 @@ describe('handleMonth', () => {
     };
     const svc = makeEventService();
     const { delivery, release } = gatedDelivery();
+    const pinMessage = mock(async (): Promise<true> => true);
+    delivery.attachTransport({
+      sendImage: async () => 999,
+      notify: async () => {},
+      pinMessage,
+      unpinMessage: async () => true,
+    });
 
     // yearMonth undefined -> queues the picture (only on the initial /month command)
     await handleMonth(asCommandContext(ctx), asEventService(svc), undefined, delivery);
     expect(ctx.sendPhoto).not.toHaveBeenCalled();
     release();
     await delivery.whenIdle();
-    await new Promise<void>((resolve) => setImmediate(resolve)); // flush the fire-and-forget autoPin
-
+    await new Promise<void>((resolve) => setImmediate(resolve));
     expect(ctx.sendPhoto).toHaveBeenCalledTimes(1);
-    expect(pinChatMessage).toHaveBeenCalledWith({
-      chat_id: user.telegram_id,
-      message_id: 55,
-      disable_notification: true,
-    });
+    expect(pinChatMessage).not.toHaveBeenCalled();
+    expect(pinMessage).not.toHaveBeenCalled();
   });
 
   test('month navigation does not queue a picture', async () => {

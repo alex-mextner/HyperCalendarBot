@@ -1,5 +1,6 @@
 // src/bot/pipeline/intent-matcher-layer.ts
 
+import { t, toLang } from '../../config/constants.ts';
 import type { ActionLogRepository } from '../../database/repositories/action-log.repository.ts';
 import type { IntentRepository } from '../../database/repositories/intent.repository.ts';
 import type { Intent, User } from '../../database/types.ts';
@@ -188,6 +189,24 @@ export function createIntentMatcherLayer(
     await finishResumedRun(turn, session, row.format, result);
     return { handled: true };
   }
+  async function respondToResumedFailure(turn: Turn, session: WorkflowSession, result: Result): Promise<void> {
+    const { ctx, user, chatId, userId } = turn;
+    const evidence =
+      result.mutationEvidence === 'none' || result.mutationEvidence === 'applied' ? result.mutationEvidence : 'unknown';
+    cmdLogger.warn(
+      { intentId: session.intentId, userId, chatId, errorCode: result.errorCode, evidence },
+      'Resumed intent workflow failed',
+    );
+    if (result.errorCode === 'AVAILABILITY_UNAVAILABLE') {
+      const message =
+        evidence === 'none' && result.response
+          ? `${result.response}\n\n${t(toLang(user.language)).intentWorkflow.nothingChanged}`
+          : evidenceMessage(user.language, evidence);
+      await deliverResponse(ctx, message, session.workflow.version === 2);
+    } else {
+      await ctx.send(evidenceMessage(user.language, evidence));
+    }
+  }
   /** Delivers what a resumed workflow produced: a new suspension, a failure report or its response. */
   async function finishResumedRun(turn: Turn, session: WorkflowSession, format: string, result: Result): Promise<void> {
     const { ctx, user, chatId, userId } = turn;
@@ -196,12 +215,8 @@ export function createIntentMatcherLayer(
       return;
     }
     // The answer was consumed by the resumed workflow, so it cannot be replayed as a fresh request.
-    if (!result.success && result.mutationEvidence !== undefined) {
-      cmdLogger.warn(
-        { intentId: session.intentId, userId, errorCode: result.errorCode, evidence: result.mutationEvidence },
-        'Resumed intent workflow failed',
-      );
-      await ctx.send(evidenceMessage(user.language, result.mutationEvidence));
+    if (!result.success && (result.mutationEvidence !== undefined || result.errorCode === 'AVAILABILITY_UNAVAILABLE')) {
+      await respondToResumedFailure(turn, session, result);
       return;
     }
     if (result.response) {
@@ -322,6 +337,17 @@ export function createIntentMatcherLayer(
     // alert carrying the user's text, the AI agent answers.
     if ((result.errorCode === 'ABSTAIN' || result.errorCode === 'INVALID_INPUT') && result.mutationEvidence === 'none')
       return { handled: false };
+
+    if (result.errorCode === 'AVAILABILITY_UNAVAILABLE') {
+      if (result.mutationEvidence === 'none') return { handled: false };
+      const evidence = result.mutationEvidence === 'applied' ? 'applied' : 'unknown';
+      cmdLogger.warn(
+        { intentId: match.intentId, userId, chatId, errorCode: result.errorCode, evidence },
+        'Intent workflow stopped because availability could not be read',
+      );
+      await ctx.send(evidenceMessage(user.language, evidence));
+      return { handled: true };
+    }
 
     if (!result.success) return handleFailedRun(turn, rule, result);
 

@@ -313,7 +313,7 @@ function buildProactiveSection(): string {
 Be a proactive assistant, not a passive tool executor. After completing any action, scan for what logically comes next and surface it. The examples below are not exhaustive — use judgment.
 
 **After any event create, update, or delete:**
-- Affected date(s): all on one day → call \`render_day_image\` for it; several days or a different week → call \`render_week_image\` for that week. Always pair the image with a text summary; the picture arrives as a separate message after your text.
+- For the affected date(s): one day → call render_day_image; several days → call render_week_image for that week. Eligible current-week creations coalesce into one automatic Monday–Sunday overview after the batch, with new events outlined; the tool will tell you when the overview replaces the day image. Pair the picture with a text summary; it arrives separately.
 - When the image covers a specific day, describe the free windows naturally: morning before the first event, gaps ≥ 30 min between events, evening after the last event. Example: "Свободное утро до 11:00, перерыв с 12:00 до 13:45, и вечер после 14:45." Skip gaps under 30 min — they're not actionable.
 
 **When creating events:**

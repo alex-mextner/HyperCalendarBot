@@ -17,6 +17,7 @@ import {
 } from '../../../services/voice/stress-marker.ts';
 import { cmdLogger } from '../../../utils/logger.ts';
 import { escapeHtml } from '../../../utils/telegram.ts';
+import { forumTopicId } from '../../forum-topic.ts';
 import type { BotCommandContext } from '../../types.ts';
 import { buildAgentContextFactory } from './agent-context.ts';
 import { downloadTelegramFile, TG_API } from './telegram-api.ts';
@@ -158,8 +159,14 @@ export async function handleVoiceMessage(
 
     let responseText: string | undefined;
     try {
+      const isGroup = ctx.chat.type === 'group' || ctx.chat.type === 'supergroup';
       const agentContext: AgentContext = {
-        ...buildAgentContextFactory(deps)(user, Number(chatId), transcription),
+        ...buildAgentContextFactory(deps)(user, Number(chatId), transcription, {
+          isGroup,
+          groupChatId: isGroup ? Number(chatId) : undefined,
+          groupTitle: ctx.chat.title ?? undefined,
+          topicThreadId: forumTopicId(ctx),
+        }),
         inputMode: 'voice_message',
         incomingMessageId: ctx.id,
         chatHistoryId,

@@ -84,6 +84,9 @@ export const ruAiTools = {
       deleteFailed: (titles: string) => `⚠️ Не удалось удалить: ${titles}`,
       deleteCancelled: '❌ Отменено, ничего не удалено.',
       dayImageQueued: (date: string) => `Картинка календаря за ${date} готовится и придёт в чат отдельным сообщением.`,
+      creationWeekPending: 'Обзор текущей недели придёт после завершения запроса.',
+      creationWeekNeedsGroupTimezone: (count: number) =>
+        `${count === 1 ? 'Событие сохранено' : 'События сохранены'}. Для обзора недели укажите часовой пояс группы в /settings.`,
       weekImageQueued: (week: string) => `Недельная картинка за ${week} готовится и придёт в чат отдельным сообщением.`,
       monthImageQueued: (month: string) =>
         `Месячная картинка за ${month} готовится и придёт в чат отдельным сообщением.`,
@@ -139,6 +142,8 @@ export const ruAiTools = {
       telegramNotConnectedStatus: 'Telegram-аккаунт не подключён. Подключить: /connect_telegram',
     },
     slots: {
+      unavailable: (dateLabel: string, scope: 'personal' | 'group' | 'delegated') =>
+        `Не могу надёжно проверить занятость в ${scope === 'group' ? 'групповом' : scope === 'delegated' ? 'выбранном' : 'личном'} календаре (${dateLabel}): не удалось прочитать время события. Обратись к администратору бота, чтобы проверить сохранённые даты событий.`,
       noFreeSlots: 'Свободных окон нет — весь день занят.',
       invalidDate: 'Некорректная дата. Нужна реальная дата вида 2026-03-15.',
       freeSlots: (lines: string) => `Свободные слоты:\n${lines}`,

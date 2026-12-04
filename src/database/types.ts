@@ -32,6 +32,9 @@ export interface User {
 /** Authorized, preformatted view data only; never persisted or fetched by renderers. */
 export interface EventDisplayMetadata {
   invitationStatus?: string;
+  invitationSummary?: { status: InvitationStatus; count: number }[];
+  /** Self-only rows never describe the full roster; absent preserves legacy full-summary behavior. */
+  invitationSummaryScope?: 'self' | 'full';
 }
 
 export interface CalendarEvent {

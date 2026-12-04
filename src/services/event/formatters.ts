@@ -1,6 +1,6 @@
 // src/services/event/formatters.ts
 
-import { TZDate } from '@date-fns/tz';
+import { addDays, startOfDay } from 'date-fns';
 import { type Lang, type Messages, t, toLang } from '../../config/constants.ts';
 import type { CalendarEvent, EventOccurrence } from '../../database/types.ts';
 import {
@@ -19,6 +19,7 @@ import { formatLocationHtml } from '../location/format-location.ts';
 import type { InvitationRoster, RosterPerson } from '../sharing/invitation-roster.ts';
 import { formatDayWeatherLine, formatEventWeatherLine, formatWeekWeatherLine } from '../weather/format.ts';
 import type { DayWeather, EventForecast } from '../weather/types.ts';
+import { occurrenceOverlapsWindow } from './week-window.ts';
 
 /** Telegram's limit for one text message. */
 const TELEGRAM_MESSAGE_LIMIT = 4096;
@@ -90,17 +91,24 @@ export function formatWeekAgenda(
   weatherByDate?: { [date: string]: DayWeather },
 ): string {
   const l = t(lang as Lang).eventCard;
-  const byDay = groupOccurrencesByLocalDay(occurrences, timezone);
-
   const days = localCalendarWeekDays(startDateIso, timezone);
   const lines: string[] = [];
 
   for (const dayKey of days) {
-    const dayLabel = formatDateShort(localCalendarDate(dayKey, timezone).toISOString(), timezone, lang);
+    const dayStart = startOfDay(localCalendarDate(dayKey, timezone));
+    const dayLabel = formatDateShort(dayStart.toISOString(), timezone, lang);
     const dayW = weatherByDate?.[dayKey];
     const wSuffix = dayW ? `  ${formatWeekWeatherLine(lang as Lang, dayW)}` : '';
     lines.push(
-      ...weekDayLines(dayLabel, wSuffix, byDay.get(dayKey) ?? [], holidaysByDate?.get(dayKey) ?? [], timezone, l),
+      ...weekDayLines(
+        dayLabel,
+        wSuffix,
+        weekDayOccurrences(occurrences, dayStart, timezone),
+        holidaysByDate?.get(dayKey) ?? [],
+        timezone,
+        l,
+        dayStart.getTime(),
+      ),
     );
     lines.push('');
   }
@@ -112,15 +120,10 @@ export function formatWeekAgenda(
 
 type EventCardMessages = Messages['eventCard'];
 
-function groupOccurrencesByLocalDay(occurrences: EventOccurrence[], timezone: string): Map<string, EventOccurrence[]> {
-  const byDay = new Map<string, EventOccurrence[]>();
-  for (const occ of occurrences) {
-    const dayKey = new TZDate(new Date(occ.occurrence_start), timezone).toISOString().slice(0, 10);
-    const arr = byDay.get(dayKey) ?? [];
-    arr.push(occ);
-    byDay.set(dayKey, arr);
-  }
-  return byDay;
+function weekDayOccurrences(occurrences: EventOccurrence[], dayStart: Date, timezone: string): EventOccurrence[] {
+  const from = dayStart.toISOString();
+  const until = addDays(dayStart, 1).toISOString();
+  return occurrences.filter((occurrence) => occurrenceOverlapsWindow(occurrence, from, until, timezone));
 }
 
 /** Lines of one week-agenda day: holidays first, then either the empty marker or the event count plus event lines. */
@@ -131,6 +134,7 @@ function weekDayLines(
   dayHolidays: HolidayEntry[],
   timezone: string,
   l: EventCardMessages,
+  dayStart: number,
 ): string[] {
   const lines: string[] = [];
   // Weather rides on the first holiday line only when the day has no event-count line to carry it.
@@ -143,14 +147,18 @@ function weekDayLines(
     lines.push(`${dayLabel}${wSuffix}  ${l.weekAgendaDayEmpty}`);
   } else if (dayEvents.length > 0) {
     lines.push(`${dayLabel}${wSuffix}  ▪ ${dayEvents.length} ${l.eventsWord(dayEvents.length)}`);
-    for (const occ of dayEvents) lines.push(weekEventLine(occ, timezone, l));
+    for (const occ of dayEvents) lines.push(weekEventLine(occ, timezone, l, dayStart));
   }
   return lines;
 }
 
-function weekEventLine(occ: EventOccurrence, timezone: string, l: EventCardMessages): string {
+function weekEventLine(occ: EventOccurrence, timezone: string, l: EventCardMessages, dayStart: number): string {
   const isAllDay = occ.event.all_day === 1;
-  const time = isAllDay ? l.allDayInline : formatTime(occ.occurrence_start, timezone);
+  const time = isAllDay
+    ? l.allDayInline
+    : Date.parse(occ.occurrence_start) < dayStart
+      ? '↳'
+      : formatTime(occ.occurrence_start, timezone);
   const isBirthday = occ.event.event_type === 'birthday';
   const isRecurring = !isBirthday && !!(occ.event.recurrence_rule || occ.event.parent_event_id);
   let title = escapeHtml(occ.event.title);

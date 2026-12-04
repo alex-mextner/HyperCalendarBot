@@ -19,7 +19,23 @@ root="${root:-${AGENT_TOOLS_ROOT:-}}"
   exit 127
 }
 shared="$root/ci/ship/ship.sh"
+# This repo-only option changes post-merge deployment, never the shared ship gates.
+shared_args=("$shared")
+hosted_deploy_only=false
+for argument in "$@"; do
+  if [[ "$argument" == --hosted-deploy-only ]]; then
+    hosted_deploy_only=true
+  else
+    shared_args+=("$argument")
+  fi
+done
+set -- "${shared_args[@]}"
+shift # The command sentinel keeps the array nonempty under Bash 3.2 nounset.
 pr="${1:-}"
+if [[ "$hosted_deploy_only" == true && ! "$pr" =~ ^[0-9]+$ ]]; then
+  echo '--hosted-deploy-only requires a PR number before shared ship options' >&2
+  exit 2
+fi
 [[ "$pr" =~ ^[0-9]+$ ]] || exec "$shared" "$@"
 for argument in "$@"; do
   [[ "$argument" != --dry-run ]] || exec "$shared" "$@"
@@ -63,6 +79,10 @@ after_merge() {
   temp="$(mktemp -d)"
   trap 'rm -rf "$temp"' EXIT
   git show "$sha:scripts/post-ship-deploy.py" >"$temp/post-ship-deploy.py"
-  python3 -B "$temp/post-ship-deploy.py" --repo "$canonical" --pr "$pr" --sha "$sha"
+  deploy_args=(--repo "$canonical" --pr "$pr" --sha "$sha")
+  if [[ "$hosted_deploy_only" == true ]]; then
+    deploy_args+=(--hosted-deploy-only)
+  fi
+  python3 -B "$temp/post-ship-deploy.py" "${deploy_args[@]}"
 }
 after_merge "$@"

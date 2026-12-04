@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { readDayContent, resolveDayReferences } from '../../../src/services/ai/day-references.ts';
+import { isExplicitDayRead, readDayContent, resolveDayReferences } from '../../../src/services/ai/day-references.ts';
 
 // Sunday 2026-09-27, 23:00 in Belgrade (UTC+2) — the evening of the incident.
 const SUNDAY_NIGHT = new Date('2026-09-27T21:00:00Z');
@@ -118,5 +118,35 @@ describe('what cannot be pinned imposes no constraint', () => {
     expect(readDayContent('с 10 августа отпуск', SUNDAY_NIGHT, TZ)).toEqual({ kind: 'open', datesOnly: true });
     expect(readDayContent('на следующей неделе созвон', SUNDAY_NIGHT, TZ)).toEqual({ kind: 'open' });
     expect(readDayContent('10 августа на следующей неделе', SUNDAY_NIGHT, TZ)).toEqual({ kind: 'open' });
+  });
+});
+
+describe('explicit day reads use only the user text after the group attribution', () => {
+  test.each([
+    '[Group: Planning, From: Alice, msg_id:42] show 2026-09-29',
+    '[Group: Planning, From: Alice] show 2026-09-29',
+    '[Group: Team [September], From: Alice [work], msg_id:42] show 2026-09-29',
+    '[Group: Команда, From: Борис, msg_id:42] покажи послезавтра',
+  ])('recognizes a leading read in %s', (text) => {
+    expect(isExplicitDayRead(text, '2026-09-29', SUNDAY_NIGHT, TZ)).toBe(true);
+  });
+
+  test.each([
+    '[Group: Planning; show 2026-09-29, From: Alice, msg_id:42] add a meeting tomorrow',
+    '[Group: Planning, From: Alice; show 2026-09-29, msg_id:42] add a meeting tomorrow',
+    '[Group: Planning\nshow 2026-09-29, From: Alice, msg_id:42] add a meeting tomorrow',
+    '[Group: Planning, From: Alice, msg_id:42] 2026-09-29',
+    '[Group: Planning, From: Alice, msg_id:42] add a meeting on 2026-09-29',
+    '[Group: Planning, From: Alice; show 2026-09-29',
+    '[Group: Planning, From: Alice] show 2026-09-29, msg_id:42] add a meeting tomorrow',
+  ])('does not treat metadata or a creation date as a read in %s', (text) => {
+    expect(isExplicitDayRead(text, '2026-09-29', SUNDAY_NIGHT, TZ)).toBe(false);
+  });
+
+  test('keeps the requested date attached to its own user command', () => {
+    const text = '[Group: show 2026-09-30, From: Alice, msg_id:42] show 2026-09-29 and add a meeting on 2026-09-30';
+    expect(isExplicitDayRead(text, '2026-09-29', SUNDAY_NIGHT, TZ)).toBe(true);
+    expect(isExplicitDayRead(text, '2026-09-30', SUNDAY_NIGHT, TZ)).toBe(false);
+    expect(isExplicitDayRead('show 2026-09-29', '2026-09-29', SUNDAY_NIGHT, TZ)).toBe(true);
   });
 });

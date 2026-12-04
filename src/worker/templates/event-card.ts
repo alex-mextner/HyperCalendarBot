@@ -57,6 +57,13 @@ function css(data: EventCardData): string {
     }
     .card__title, .card__row { overflow-wrap: anywhere; }
     .card__row > span:last-child { min-width: 0; white-space: pre-wrap; }
+    .card__description { align-items: flex-start; }
+    .card__description > span:last-child {
+      display: -webkit-box;
+      -webkit-line-clamp: 8;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+    }
     .card__attendees {
       display: flex;
       gap: 8px;
@@ -114,6 +121,7 @@ function render(data: EventCardData): string {
     duration,
     location,
     displayMetadata,
+    description,
     attendees,
     attendeeOverflow,
     conferenceLink,
@@ -123,6 +131,10 @@ function render(data: EventCardData): string {
 
   const locationRow = location?.trim()
     ? `<div class="card__row card__location"><span class="card__icon">📍</span><span>${escapeHtml(location)}</span></div>`
+    : '';
+
+  const descriptionRow = description?.trim()
+    ? `<div class="card__row card__description"><span class="card__icon">📝</span><span>${escapeHtml(description)}</span></div>`
     : '';
 
   const status = displayMetadata?.invitationStatus;
@@ -152,6 +164,7 @@ function render(data: EventCardData): string {
     <div class="card__row"><span class="card__icon">🕐</span><span>${escapeHtml(timeFormatted)} · ${escapeHtml(duration)}</span></div>
     ${locationRow}
     ${statusRow}
+    ${descriptionRow}
     ${attendeesBlock}
     ${conferenceRow}
     <div class="card__calendar">

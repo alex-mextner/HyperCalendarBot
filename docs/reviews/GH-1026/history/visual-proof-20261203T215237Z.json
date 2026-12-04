@@ -1,0 +1,121 @@
+{
+  "schema": 1,
+  "task": "#1026",
+  "created_at": "2026-12-03T21:52:37Z",
+  "card_sha256": "fa505fa95faf9768e1d73e48fd24685cf7d4c5b353c4a18f2d08b326a67323e0",
+  "model": "codex:gpt-6.1-sol",
+  "overall": "fail",
+  "images": [
+    {
+      "role": "before",
+      "sha256": "07466d3cf8650b6063947e5dbbe1787eb2f86897225ab4e08bea43e2841a8151",
+      "md5": "8fb07b677644853b80cae085468c83f1",
+      "claim": null,
+      "verdict": "pass",
+      "reasons": [
+        "Settled, readable baseline showing compact calendar cards and an appended event-details section."
+      ]
+    },
+    {
+      "role": "after",
+      "sha256": "2a596116e8d37fe14feb8c53c59ce7cc83407688f9cd4ca9655192a3c99e9475",
+      "md5": "dfc52c7062536fe6f0a0f1f8b67e76e3",
+      "claim": null,
+      "verdict": "pass",
+      "reasons": [
+        "Complete weekly render with details inside cards, visible outlines and readable faded events. Secondary details use visible ellipses."
+      ]
+    },
+    {
+      "role": "after",
+      "sha256": "642f8be88a0810d2d7859bba98cfc317f250d1c0b6341f4e8a88e4eebbd1c671",
+      "md5": "caf173033168225196dc3c3e1cbc92aa",
+      "claim": null,
+      "verdict": "pass",
+      "reasons": [
+        "Complete dense weekly render showing text and compact indicators inside cards. Sunday’s title wraps awkwardly but remains visible."
+      ]
+    },
+    {
+      "role": "after",
+      "sha256": "7a8097e9be6c850a5763e92826acf9727ef329c1c9f19db054341b802c1a0761",
+      "md5": "eadfc3007a1c521f12c79ca9098318d3",
+      "claim": null,
+      "verdict": "pass",
+      "reasons": [
+        "Complete day render showing all-day cards, timed events, overlaps and compact indicators without an appended details section."
+      ]
+    },
+    {
+      "role": "after",
+      "sha256": "0c1911d57e8e11bbee1ed7db5dfbb14b32b3723f66adab01c7271ba5a9e97b55",
+      "md5": "20c52e1b3aa16786cf2dfdb0a28df3eb",
+      "claim": null,
+      "verdict": "pass",
+      "reasons": [
+        "Complete month render with details and indicators inside cards and visible overflow counts. No obvious partially clipped icons."
+      ]
+    }
+  ],
+  "reasons": [
+    "All supplied images show settled, readable calendar renders.",
+    "The matching weekly before/after visibly replaces appended event details with details inside event cards.",
+    "Image quality passes; delivery, pinning, authorization and release behavior remain unproven by these screenshots.",
+    "criterion 4 is asserted only, no image shows it: Past days and ended event segments fade readably while ongoing events remain active and newly created past events retain a visible outline, demonstrated by synthetic before and after images from the production renderer.",
+    "criterion 6 is asserted only, no image shows it: Day, week and month images contain no appended event lists. Available authorized details appear inside their event cards as text or compact indicators according to space. Titles and times fit their cards, and visible icons and counts are not partially clipped."
+  ],
+  "duplicates": [],
+  "artifact_check": {
+    "hashes": [
+      "07466d3cf8650b6063947e5dbbe1787eb2f86897225ab4e08bea43e2841a8151"
+    ],
+    "checked": 5,
+    "unmatched": [],
+    "ok": true
+  },
+  "asserted_only": [
+    {
+      "n": 1,
+      "text": "A real creation overlapping the recipient local Monday-through-Sunday week sends one current-week image with all newly created visible events outlined; timezone, DST, all-day exclusive ends, long events and recurring occurrences are covered.",
+      "reason": "Weekly images and outlines are visible. Real creation, delivery count, recipient timezone, DST, exclusive ends and recurring-occurrence handling are not demonstrated.",
+      "exempt": true
+    },
+    {
+      "n": 2,
+      "text": "Creation-related day previews are coalesced; ordinary day, month and outside-week previews remain unpinned and unrelated explicit calendar reads still work.",
+      "reason": "Day and month renders are shown, but preview coalescing, pin state, outside-week behavior and explicit-read functionality are not visible.",
+      "exempt": true
+    },
+    {
+      "n": 3,
+      "text": "Duplicate-create receipts and delivery retries do not duplicate the weekly picture. Only the known prior bot weekly pin is replaced after successful send and pin; failure and out-of-order completion preserve the correct pin.",
+      "reason": "No message history, pin transitions, retry sequences, failures or out-of-order completions are shown.",
+      "exempt": true
+    },
+    {
+      "n": 4,
+      "text": "Past days and ended event segments fade readably while ongoing events remain active and newly created past events retain a visible outline, demonstrated by synthetic before and after images from the production renderer.",
+      "reason": "Past days and breakfast appear faded, ongoing events remain colored, and the past Friday event retains its outline. Screenshots do not establish production-renderer provenance or demonstrate fading across segments of a long event.",
+      "exempt": false
+    },
+    {
+      "n": 5,
+      "text": "Required CI, independent review and normal gh ship pass; the exact release revision is verified healthy on production.",
+      "reason": "No CI results, independent review, shipping results, release revision or production health verification are visible.",
+      "exempt": true
+    },
+    {
+      "n": 6,
+      "text": "Day, week and month images contain no appended event lists. Available authorized details appear inside their event cards as text or compact indicators according to space. Titles and times fit their cards, and visible icons and counts are not partially clipped.",
+      "reason": "The visible layout supports removal of appended lists and placement of details inside cards across all three views. Authorization boundaries and the own-status-only attendee case are not demonstrated, so the full criterion remains unsupported.",
+      "exempt": false
+    }
+  ],
+  "asserted_only_override": null,
+  "visual_criteria": [
+    4,
+    6
+  ],
+  "stamp_written": true,
+  "exit_code": 1
+}

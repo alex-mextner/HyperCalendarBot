@@ -37,7 +37,8 @@ export function expandRecurrence(
   // so we can reconstruct the correct UTC for each occurrence's DST offset.
   const adjustDst = !template.all_day && !!template.timezone;
 
-  const durationMs = template.end_at ? new Date(template.end_at).getTime() - dtstart.getTime() : 0;
+  const rawDurationMs = template.end_at ? new Date(template.end_at).getTime() - dtstart.getTime() : Number.NaN;
+  const durationMs = Number.isFinite(rawDurationMs) ? rawDurationMs : null;
   const exceptionMap = buildExceptionMap(exceptions, adjustDst, template.timezone);
 
   const utcDates = expandUtcDates(rule, template, dtstart, new Date(rangeStartUtc), new Date(rangeEndUtc));
@@ -84,8 +85,9 @@ function templateLocalTime(dtstart: Date, timezone: string): { h: number; m: num
 /**
  * Match exceptions by local calendar date when adjusting for DST — handles both
  * old exceptions (stored with pre-DST UTC) and new ones (stored with post-DST UTC).
+ * The newest inserted row wins independently of the repository result order.
  */
-function buildExceptionMap(
+export function buildExceptionMap(
   exceptions: CalendarEvent[],
   adjustDst: boolean,
   timezone: string,
@@ -93,10 +95,12 @@ function buildExceptionMap(
   const exceptionMap = new Map<string, CalendarEvent>();
   for (const exc of exceptions) {
     if (!exc.original_start_at) continue;
-    const key = adjustDst
-      ? toLocalDateKey(exc.original_start_at, timezone)
-      : new Date(exc.original_start_at).toISOString();
-    exceptionMap.set(key, exc);
+    const original = new Date(exc.original_start_at);
+    // Legacy exception rows can contain unvalidated callback origins.
+    if (!Number.isFinite(original.getTime())) continue;
+    const key = adjustDst ? toLocalDateKey(exc.original_start_at, timezone) : original.toISOString();
+    const previous = exceptionMap.get(key);
+    if (!previous || exc.id > previous.id) exceptionMap.set(key, exc);
   }
   return exceptionMap;
 }
@@ -106,22 +110,22 @@ function buildOccurrence(
   template: CalendarEvent,
   exception: CalendarEvent | undefined,
   utcDate: Date,
-  durationMs: number,
+  durationMs: number | null,
 ): EventOccurrence | null {
   if (!exception) {
     return {
       event: template,
       occurrence_start: utcDate.toISOString(),
-      occurrence_end: durationMs ? new Date(utcDate.getTime() + durationMs).toISOString() : null,
+      occurrence_end: durationMs !== null ? new Date(utcDate.getTime() + durationMs).toISOString() : null,
       is_exception: false,
     };
   }
   if (exception.is_cancelled) return null;
   const occEnd =
     exception.end_at ??
-    (durationMs ? new Date(new Date(exception.start_at).getTime() + durationMs).toISOString() : null);
+    (durationMs !== null ? new Date(new Date(exception.start_at).getTime() + durationMs).toISOString() : null);
   return {
-    event: exception,
+    event: { ...exception, owner_type: template.owner_type, group_id: template.group_id },
     occurrence_start: exception.start_at,
     occurrence_end: occEnd,
     is_exception: true,
@@ -158,4 +162,26 @@ function adjustOccurrenceForDst(date: Date, timezone: string, h: number, m: numb
 function toLocalDateKey(utcIso: string, timezone: string): string {
   const tz = new TZDate(new Date(utcIso), timezone);
   return `${tz.getFullYear()}-${String(tz.getMonth() + 1).padStart(2, '0')}-${String(tz.getDate()).padStart(2, '0')}`;
+}
+
+/** Validate an exception with the same UTC/local-day identity used by recurrence expansion. */
+export function hasCurrentRecurrenceOrigin(template: CalendarEvent, exception: CalendarEvent): boolean {
+  if (!exception.original_start_at) return false;
+  const original = new Date(exception.original_start_at);
+  if (!Number.isFinite(original.getTime())) return false;
+  if (template.all_day || !template.timezone) {
+    const instant = original.toISOString();
+    return expandRecurrence(template, [], instant, instant).length > 0;
+  }
+  const dayStart = new TZDate(original, template.timezone);
+  dayStart.setHours(0, 0, 0, 0);
+  const dayEnd = new TZDate(dayStart, template.timezone);
+  dayEnd.setDate(dayEnd.getDate() + 1);
+  const originalKey = toLocalDateKey(exception.original_start_at, template.timezone);
+  return expandRecurrence(
+    template,
+    [],
+    new Date(dayStart.getTime()).toISOString(),
+    new Date(dayEnd.getTime()).toISOString(),
+  ).some((occurrence) => toLocalDateKey(occurrence.occurrence_start, template.timezone) === originalKey);
 }

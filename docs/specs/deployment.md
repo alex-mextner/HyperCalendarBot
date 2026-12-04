@@ -125,7 +125,7 @@ manual bootstrap — never run from service startup or as recovery from a user's
 
 On every push to `main` (`.github/workflows/deploy.yml`):
 
-1. **test** — `bun test`, lint, typecheck (ubuntu-latest)
+1. **test** — `bun test`, lint, typecheck (ubuntu-24.04)
 2. **build** — linux/arm64 image → push to ghcr.io; `docker save` release artifact + checksums, and a
    `release-artifact` commit status that names the uploaded artifact's id and digest (ubuntu-24.04-arm)
 3. **deploy** — the Banana runner `bananapi-hcb` pipes its token to `sudo -n /usr/local/sbin/hypercal-activate-release <sha>`.

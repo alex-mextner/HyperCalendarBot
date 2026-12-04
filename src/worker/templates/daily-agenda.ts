@@ -1,4 +1,4 @@
-import { agendaDetailsCSS, renderAgendaDetails } from './agenda-details.ts';
+import { eventDetailsCSS, renderEventDetails, renderEventIndicators } from './event-details.ts';
 import {
   COMPACT_PX,
   computeEventColumns,
@@ -18,16 +18,29 @@ function renderAllDaySection(events: AgendaEvent[], locale: string): string {
   if (events.length === 0) return '';
   const labels = getLabels(locale);
   const items = events
-    .map(
-      (ev) => `
-    <div class="allday__item">
-      <div class="allday__dot" style="background:${escapeHtml(ev.calendarColor)};"></div>
-      <div class="allday__title">${escapeHtml(ev.title)}</div>
-      <div class="allday__label">${labels.allDay}</div>
-    </div>`,
-    )
+    .map((ev) => {
+      const details = renderEventDetails(ev, locale);
+      return `<div class="allday__item${details ? '' : ' allday__item--plain'}" style="${details ? 'height:180px;' : 'min-height:64px;'}">
+      <div class="allday__heading">
+        <div class="allday__dot" style="background:${escapeHtml(ev.calendarColor)};"></div>
+        <div class="allday__title">${escapeHtml(ev.title)}</div>
+        <div class="allday__label">${labels.allDay}</div>
+      </div>
+      ${details}
+    </div>`;
+    })
     .join('');
   return `<div class="allday">${items}</div>`;
+}
+
+function renderBlockContent(event: AgendaEvent, locale: string): string {
+  const time = `${formatTime(event.startMinutes)} – ${formatTime(event.endMinutes)}`;
+  return `<div class="event-block__heading">
+    <div class="event-block__title">${escapeHtml(event.title)}</div>
+    <div class="event-block__indicators">${renderEventIndicators(event, locale)}</div>
+  </div>
+  <div class="event-block__meta">${time}</div>
+  ${renderEventDetails(event, locale)}`;
 }
 
 function renderTimeline(data: DailyAgendaData): string {
@@ -66,6 +79,7 @@ function renderTimeline(data: DailyAgendaData): string {
   const cols = computeEventColumns(visualRanges);
 
   type OverflowItem = {
+    event: AgendaEvent;
     top: number;
     endPx: number;
     height: number;
@@ -84,6 +98,7 @@ function renderTimeline(data: DailyAgendaData): string {
     const height = computeEventHeight(ev);
     return [
       {
+        event: ev,
         top,
         endPx: top + height,
         height,
@@ -143,13 +158,10 @@ function renderTimeline(data: DailyAgendaData): string {
       const border = ev.calendarColor;
       const color = ev.calendarColor;
 
-      const timeStr = `${formatTime(ev.startMinutes)} – ${formatTime(ev.endMinutes)}`;
-      const locationStr = ev.location ? ` · ${escapeHtml(ev.location)}` : '';
       const isCompact = height <= COMPACT_PX;
 
       return `<div class="event-block${isCompact ? ' event-block--compact' : ''}" style="top:${top}px;height:${height}px;left:calc(${leftPct}%);width:calc(${widthPct}% - 8px);background:${bg};border-left:4px solid ${border};color:${color};">
-      <div class="event-block__title">${escapeHtml(ev.title)}</div>
-      <div class="event-block__meta">${timeStr}${locationStr}</div>
+      ${renderBlockContent(ev, data.locale)}
     </div>`;
     })
     .join('');
@@ -168,10 +180,8 @@ function renderTimeline(data: DailyAgendaData): string {
             const leftPct = (MAX_OVERLAP_COLUMNS + idx) * widthPct;
             const isCompact = item.height <= COMPACT_PX;
             const bg = `${item.calendarColor}20`;
-            const timeStr = `${formatTime(item.startMinutes)} – ${formatTime(item.endMinutes)}`;
             return `<div class="event-block${isCompact ? ' event-block--compact' : ''}" style="top:${item.top}px;height:${item.height}px;left:calc(${leftPct}%);width:calc(${widthPct}% - 8px);background:${bg};border-left:4px solid ${item.calendarColor};color:${item.calendarColor};">
-      <div class="event-block__title">${escapeHtml(item.title)}</div>
-      <div class="event-block__meta">${timeStr}</div>
+      ${renderBlockContent(item.event, data.locale)}
     </div>`;
           })
           .join('');
@@ -181,7 +191,12 @@ function renderTimeline(data: DailyAgendaData): string {
       const isCompact = h <= COMPACT_PX;
       const visible = items.slice(0, MAX_OVERFLOW_LABELS);
       const remaining = items.length - visible.length;
-      const labelsHtml = visible.map((it) => `<div class="overflow-item">${escapeHtml(it.title)}</div>`).join('');
+      const labelsHtml = visible
+        .map(
+          (it) =>
+            `<div class="overflow-item"><span class="overflow-item__title">${escapeHtml(it.title)}</span><span class="overflow-item__indicators">${renderEventIndicators(it.event, data.locale)}</span></div>`,
+        )
+        .join('');
       const moreHtml = remaining > 0 ? `<div class="overflow-more">+${remaining} more</div>` : '';
       return `<div class="event-block event-block--overflow${isCompact ? ' event-block--compact' : ''}" style="top:${top}px;height:${h}px;left:calc(${ovfGroupLeftPct}%);width:calc(${ovfGroupWidthPct}% - 8px);">${labelsHtml}${moreHtml}</div>`;
     })
@@ -256,13 +271,35 @@ function css(data: DailyAgendaData): string {
       margin: 24px 0;
     }
     .allday__item {
+      --event-details-color: ${t.textPrimary};
       display: flex;
-      align-items: center;
-      gap: 12px;
+      flex-direction: column;
+      gap: 8px;
       padding: 16px;
       border-radius: 12px;
       background: ${t.cardBg};
       margin-bottom: 8px;
+    }
+    .allday__heading {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      min-width: 0;
+      width: 100%;
+      flex-shrink: 0;
+    }
+    .allday__title {
+      flex: 1;
+      min-width: 0;
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+      overflow-wrap: anywhere;
+    }
+    .allday__item--plain .allday__title {
+      display: block;
+      -webkit-line-clamp: unset;
     }
     .allday__dot {
       width: 12px;
@@ -299,14 +336,30 @@ function css(data: DailyAgendaData): string {
       flex: 1;
     }
     .event-block {
+      --event-details-color: ${t.textPrimary};
       position: absolute;
+      container-name: timeline-event;
+      container-type: size;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
       border-radius: 10px;
       padding: 10px 14px;
       overflow: hidden;
       font-size: 14px;
       min-height: ${COMPACT_PX}px;
     }
+    .event-block__heading {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+      flex-shrink: 0;
+    }
+    .event-block__indicators { display: none; flex: 0 1 48%; min-width: 0; }
     .event-block__title {
+      flex: 1;
+      min-width: 0;
       font-weight: 600;
       font-size: 16px;
       white-space: nowrap;
@@ -314,6 +367,7 @@ function css(data: DailyAgendaData): string {
       text-overflow: ellipsis;
     }
     .event-block__meta {
+      flex-shrink: 0;
       font-size: 13px;
       opacity: 0.8;
       margin-top: 2px;
@@ -327,9 +381,11 @@ function css(data: DailyAgendaData): string {
     .event-block--compact .event-block__title {
       font-size: 13px;
     }
-    .event-block--compact .event-block__meta {
+    .event-block--compact .event-block__meta,
+    .event-block--compact > .event-card-details {
       display: none;
     }
+    .event-block--compact .event-block__indicators { display: block; }
     .event-block--overflow {
       display: flex;
       flex-direction: column;
@@ -341,15 +397,31 @@ function css(data: DailyAgendaData): string {
       z-index: 5;
     }
     .overflow-item {
-      font-size: 11px;
+      display: flex;
+      gap: 4px;
+      flex-shrink: 0;
+      font-size: 13px;
       font-weight: 500;
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
       line-height: 1.4;
     }
+    .overflow-item__title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+    .overflow-item__indicators { flex: 0 1 44%; min-width: 0; }
+    .event-block__indicators,
+    .overflow-item__indicators {
+      container-name: event-card-details;
+      container-type: inline-size;
+    }
+    @container timeline-event (max-height: 68px) {
+      .event-block__indicators { display: block; }
+      .event-card-details { display: none; }
+    }
+    .event-block__indicators:empty,
+    .overflow-item__indicators:empty { display: none; }
     .overflow-more {
-      font-size: 11px;
+      font-size: 13px;
       opacity: 0.6;
       margin-top: 2px;
     }
@@ -443,7 +515,7 @@ function render(data: DailyAgendaData): string {
 <html>
 <head>
 <meta charset="utf-8">
-<style>${css(data)}${agendaDetailsCSS}</style>
+<style>${css(data)}${eventDetailsCSS}</style>
 </head>
 <body>
 <div id="__root">
@@ -452,7 +524,6 @@ function render(data: DailyAgendaData): string {
     ${metaHtml}
   </div>
   ${bodyHtml}
-  ${renderAgendaDetails([...allDayEvents, ...timedEvents], data.locale)}
   <div class="footer">HyperCalendar</div>
 </div>
 </body>

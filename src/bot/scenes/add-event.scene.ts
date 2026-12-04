@@ -1,8 +1,10 @@
+import { forumTopicId } from '../forum-topic.ts';
 // src/bot/scenes/add-event.scene.ts
 
 import { Scene } from '@gramio/scenes';
 import type { ActionLogRepository } from '../../database/repositories/action-log.repository.ts';
 import type { EventService } from '../../services/event/event-service.ts';
+import type { CreationPreviewNotifier } from '../../services/image/creation-preview.ts';
 import type { LocationVerificationService } from '../../services/location/location-verification-service.ts';
 import type { UserResolverComposer } from '../middleware/user-resolver.ts';
 import { type AddEventDeps, runAddEventStep } from './add-event-steps.ts';
@@ -18,12 +20,14 @@ export function createAddEventScene(
   actionLogRepo?: ActionLogRepository,
   onEventCreated?: (userId: number, eventId: number) => Promise<void>,
   locationVerification?: Pick<LocationVerificationService, 'verifyEventLocation'>,
+  previewCreatedEvents?: CreationPreviewNotifier,
 ) {
   const deps: AddEventDeps = {
     eventService,
     actionLogRepo,
     onEventCreated,
     locationVerification,
+    previewCreatedEvents,
     submissions: new Map<string, Promise<number>>(),
   };
   const scene = new Scene('add_event').params<AddEventParams>().state<AddEventState>().extend(userComposer);
@@ -43,6 +47,7 @@ export function createAddEventScene(
           params,
           timezone: state.timezone ?? params?.timezone ?? user.timezone,
           chatId: context.chatId,
+          topicThreadId: forumTopicId(context),
           message: context.is('message') ? { text: context.text } : undefined,
           callback: context.is('callback_query')
             ? {

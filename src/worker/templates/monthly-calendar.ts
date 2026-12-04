@@ -1,17 +1,18 @@
-import { agendaDetailsCSS, renderAgendaDetails } from './agenda-details.ts';
+import { eventDetailsCSS, renderEventDetails } from './event-details.ts';
 import { escapeHtml, formatTime } from './helpers.ts';
 import { sharedCSS } from './shared-css.ts';
 import type { MiniEvent, MonthDay, MonthlyCalendarData, TemplateRenderer } from './types.ts';
 
-function renderEventDot(ev: MiniEvent): string {
+function renderEventDot(ev: MiniEvent, locale: string): string {
   const timeStr = ev.isAllDay ? '' : formatTime(ev.startMinutes);
   const timeHtml = timeStr ? `<span class="ev-time">${timeStr}</span>` : '';
   return `<div class="ev-dot" style="background:${ev.color}18;border-left:2px solid ${ev.color};color:${ev.color};">
     <span class="ev-inner">${timeHtml}<span class="ev-title">${escapeHtml(ev.title)}</span></span>
+    ${renderEventDetails(ev, locale)}
   </div>`;
 }
 
-function renderDay(day: MonthDay): string {
+function renderDay(day: MonthDay, locale: string, rowHeight: number): string {
   const classes = ['cell'];
   if (day.isOtherMonth) classes.push('cell--other');
   if (day.isWeekend) classes.push('cell--weekend');
@@ -23,10 +24,10 @@ function renderDay(day: MonthDay): string {
   const maxShow = 3;
   const shown = day.events.slice(0, maxShow);
   const overflow = day.eventCount - maxShow;
-  const eventsHtml = shown.map(renderEventDot).join('');
+  const eventsHtml = shown.map((event) => renderEventDot(event, locale)).join('');
   const overflowHtml = overflow > 0 ? `<div class="ev-overflow">+${overflow}</div>` : '';
 
-  return `<div class="${classes.join(' ')}">
+  return `<div class="${classes.join(' ')}" style="height:${rowHeight}px;">
     ${numberHtml}
     <div class="cell__events">${eventsHtml}${overflowHtml}</div>
   </div>`;
@@ -62,7 +63,7 @@ function css(data: MonthlyCalendarData): string {
       background: ${t.cardBg};
       border-radius: 12px;
       padding: 8px 6px;
-      min-height: 110px;
+      min-height: 72px;
       display: flex;
       flex-direction: column;
       min-width: 0;
@@ -94,14 +95,20 @@ function css(data: MonthlyCalendarData): string {
       gap: 2px;
     }
     .ev-dot {
+      --event-details-color: ${t.textPrimary};
       border-radius: 4px;
       padding: 2px 4px;
-      font-size: 10px;
+      font-size: 12px;
       line-height: 1.3;
-      display: block;
+      display: flex;
+      flex-direction: column;
+      flex: 1 1 0;
+      min-height: 32px;
+      gap: 2px;
       overflow: hidden;
     }
     .ev-inner {
+      flex-shrink: 0;
       display: -webkit-box;
       -webkit-line-clamp: 2;
       -webkit-box-orient: vertical;
@@ -110,7 +117,7 @@ function css(data: MonthlyCalendarData): string {
     }
     .ev-time {
       font-weight: 600;
-      font-size: 9px;
+      font-size: 11px;
       opacity: 0.8;
       margin-right: 2px;
     }
@@ -118,7 +125,7 @@ function css(data: MonthlyCalendarData): string {
       font-weight: 500;
     }
     .ev-overflow {
-      font-size: 10px;
+      font-size: 12px;
       color: ${t.textSecondary};
       padding-left: 4px;
     }
@@ -137,13 +144,18 @@ function render(data: MonthlyCalendarData): string {
     .map((d, i) => `<div class="dow${i >= 5 ? ' dow--weekend' : ''}">${escapeHtml(d)}</div>`)
     .join('');
 
-  const weeksHtml = data.weeks.map((week) => week.map(renderDay).join('')).join('');
+  const weeksHtml = data.weeks
+    .map((week) => {
+      const rowHeight = week.some((day) => day.events.length > 0) ? 224 : 72;
+      return week.map((day) => renderDay(day, data.locale, rowHeight)).join('');
+    })
+    .join('');
 
   return `<!DOCTYPE html>
 <html>
 <head>
 <meta charset="utf-8">
-<style>${css(data)}${agendaDetailsCSS}</style>
+<style>${css(data)}${eventDetailsCSS}</style>
 </head>
 <body>
 <div id="__root">
@@ -154,10 +166,6 @@ function render(data: MonthlyCalendarData): string {
     ${dowHtml}
     ${weeksHtml}
   </div>
-  ${renderAgendaDetails(
-    data.weeks.flat().flatMap((day) => day.events.map((event) => ({ ...event, context: String(day.dayNumber) }))),
-    data.locale,
-  )}
   <div class="footer">HyperCalendar</div>
 </div>
 </body>

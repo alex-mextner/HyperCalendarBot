@@ -2,7 +2,7 @@
 
 import { t } from '../../config/constants.ts';
 import type { GroupChatRepository } from '../../database/repositories/group-chat.repository.ts';
-import type { EventService, FreeSlot } from '../../services/event/event-service.ts';
+import { AvailabilityUnavailableError, type EventService, type FreeSlot } from '../../services/event/event-service.ts';
 import type { HolidayService } from '../../services/holiday/holiday-service.ts';
 import { formatDateHeader, formatTime, parseSimpleDate } from '../../utils/date.ts';
 import { getGroupId, isGroup } from '../group-context.ts';
@@ -35,13 +35,21 @@ async function sendFreeSlots(
   lang: 'en' | 'ru',
   date: Date,
   timezone: string,
-  slots: FreeSlot[],
+  readSlots: () => FreeSlot[],
 ): Promise<void> {
+  const dateLabel = formatDateHeader(date.toISOString(), timezone, lang);
+  let slots: FreeSlot[];
+  try {
+    slots = readSlots();
+  } catch (error) {
+    if (!(error instanceof AvailabilityUnavailableError)) throw error;
+    await ctx.send(t(lang).aiTools.slots.unavailable(dateLabel, isGroup(ctx) ? 'group' : 'personal'));
+    return;
+  }
   if (slots.length === 0) {
     await ctx.send(lang === 'ru' ? 'Весь день занят!' : 'Full day busy!');
     return;
   }
-  const dateLabel = formatDateHeader(date.toISOString(), timezone, lang);
   await ctx.send(`${t(lang).free_header(dateLabel)}\n\n${formatFreeSlotLines(slots, timezone)}`);
 }
 
@@ -64,7 +72,7 @@ async function handleGroupFree(
     return;
   }
   const date = resolveFreeDate(args, timezone);
-  await sendFreeSlots(ctx, lang, date, timezone, eventService.getFreeSlotsForGroup(groupId, date, timezone));
+  await sendFreeSlots(ctx, lang, date, timezone, () => eventService.getFreeSlotsForGroup(groupId, date, timezone));
 }
 
 export async function handleFree(
@@ -91,5 +99,7 @@ export async function handleFree(
     return;
   }
 
-  await sendFreeSlots(ctx, lang, date, user.timezone, eventService.getFreeSlots(user.telegram_id, date, user.timezone));
+  await sendFreeSlots(ctx, lang, date, user.timezone, () =>
+    eventService.getFreeSlots(user.telegram_id, date, user.timezone),
+  );
 }

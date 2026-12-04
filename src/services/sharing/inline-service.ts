@@ -25,7 +25,7 @@ interface EventServiceDep {
 }
 
 interface PrivacyServiceDep {
-  resolveVisibility(userId: number, eventId: number): Visibility;
+  resolveVisibility(userId: number, eventId: number, parentEventId?: number | null): Visibility;
 }
 
 export class InlineService {
@@ -68,7 +68,7 @@ export class InlineService {
     const results: InlineResultItem[] = [];
     for (const occ of occurrences) {
       const event = occ.event;
-      const visibility = this.privacyService.resolveVisibility(userId, event.id);
+      const visibility = this.privacyService.resolveVisibility(userId, event.id, event.parent_event_id);
       if (visibility === 'private') continue;
 
       const title = visibility === 'free_busy' ? 'Busy' : event.title;
@@ -99,7 +99,7 @@ export class InlineService {
     const events = this.eventService.searchEvents(userId, query);
     const results: InlineResultItem[] = [];
     for (const event of events) {
-      const visibility = this.privacyService.resolveVisibility(userId, event.id);
+      const visibility = this.privacyService.resolveVisibility(userId, event.id, event.parent_event_id);
       if (visibility === 'private') continue;
 
       const title = visibility === 'free_busy' ? 'Busy' : event.title;

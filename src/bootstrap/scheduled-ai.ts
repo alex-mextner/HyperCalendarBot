@@ -33,7 +33,7 @@ import type { StartupContext } from './runtime.ts';
 export interface ScheduledAiInputs {
   domainEventBus: DomainEventBus;
   agentContextBuilder: AgentContextBuilder;
-  agent: Pick<CalendarBotAgent, 'run'>;
+  agent: Pick<CalendarBotAgent, 'run' | 'getSender'>;
   intentMatcher: IntentMatcher;
   intentExecutor: IntentExecutor;
   scheduleRepo: ScheduledAiCallRepository;
@@ -127,6 +127,7 @@ export async function initScheduledAi(ctx: StartupContext, inputs: ScheduledAiIn
     intentRun: (agentCtx, message) =>
       runSyntheticIntent(
         {
+          getSender: () => inputs.agent.getSender(),
           matcher: inputs.intentMatcher,
           intentRepo: msgDeps.intentRepo,
           executor: inputs.intentExecutor,

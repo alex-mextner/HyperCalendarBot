@@ -1,0 +1,65 @@
+{
+  "scope": "Faithful contextual crops of actual production-renderer images; complete images are the primary visual proof. No crop was submitted as a complete image to the strict native review.",
+  "crops": [
+    {
+      "source": "dense-week.png",
+      "source_sha256": "642f8be88a0810d2d7859bba98cfc317f250d1c0b6341f4e8a88e4eebbd1c671",
+      "source_dimensions": [
+        2160,
+        2186
+      ],
+      "crop": "dense-week-detail.png",
+      "crop_sha256": "dbaafee96da95fae4c25bee5631067ba4ab0efd36e633b67dd0e13efd0dc828b",
+      "box_xyxy": [
+        96,
+        348,
+        922,
+        1048
+      ],
+      "pixel_content_unchanged": true,
+      "rescaled": false,
+      "rgba_sha256": "8f3f0d61b5c8256644ba2649c416341eb7edfca133802c5f1a12fdc604f6f095",
+      "evidence_role": "supplementary contextual close-up"
+    },
+    {
+      "source": "day.png",
+      "source_sha256": "7a8097e9be6c850a5763e92826acf9727ef329c1c9f19db054341b802c1a0761",
+      "source_dimensions": [
+        2160,
+        3204
+      ],
+      "crop": "day-detail.png",
+      "crop_sha256": "b32aaa17eaeb4b5288a15cc4e2da0c7335f9d8bf2cd79bc98b83440db21e2734",
+      "box_xyxy": [
+        240,
+        1480,
+        2072,
+        2780
+      ],
+      "pixel_content_unchanged": true,
+      "rescaled": false,
+      "rgba_sha256": "088f82dd1ef8e25009812b4e381a41bb1b83b62544c260a870cc9f11cc59ebd9",
+      "evidence_role": "supplementary contextual close-up"
+    },
+    {
+      "source": "month.png",
+      "source_sha256": "0c1911d57e8e11bbee1ed7db5dfbb14b32b3723f66adab01c7271ba5a9e97b55",
+      "source_dimensions": [
+        2160,
+        1698
+      ],
+      "crop": "month-detail.png",
+      "crop_sha256": "3b64c9d48418de84c9aae815444f467d274d9bfb06652f94e818e69775152f15",
+      "box_xyxy": [
+        96,
+        758,
+        2068,
+        1210
+      ],
+      "pixel_content_unchanged": true,
+      "rescaled": false,
+      "rgba_sha256": "19f4fc435e126d4427e952aa4ecd61567d265ceb765d6c5432443e7cd112ac96",
+      "evidence_role": "supplementary contextual close-up"
+    }
+  ]
+}

@@ -22,6 +22,7 @@ export interface AgendaEvent {
   startMinutes: number; // minutes since midnight in user TZ
   endMinutes: number;
   location?: string;
+  description?: string;
   calendarColor: string;
   calendarName?: string;
   isAllDay: boolean;
@@ -44,7 +45,12 @@ export interface DailyAgendaData {
 }
 
 export interface MiniEvent {
+  id?: number;
+  isPast?: boolean;
+  isHighlighted?: boolean;
+  continuesFromPreviousDay?: boolean;
   location?: string;
+  description?: string;
   displayMetadata?: EventDisplayMetadata;
   title: string;
   startMinutes: number;
@@ -54,6 +60,7 @@ export interface MiniEvent {
 }
 
 export interface WeekDay {
+  isPast?: boolean;
   dayNumber: number;
   dayName: string;
   eventCount: number;

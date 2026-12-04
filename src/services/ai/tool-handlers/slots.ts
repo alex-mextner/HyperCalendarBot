@@ -1,6 +1,6 @@
 import { t } from '../../../config/constants.ts';
 import { formatDateHeader, formatTime, localCalendarDate } from '../../../utils/date.ts';
-import type { FreeSlot } from '../../event/event-service.ts';
+import { AvailabilityUnavailableError, type FreeSlot } from '../../event/event-service.ts';
 import type { AgentContext, ToolHandlerMeta, ToolResult } from '../types.ts';
 import { checkSecretaryAccess } from './secretary-access.ts';
 import { resolveScope } from './shared.ts';
@@ -36,6 +36,11 @@ function formatSlotLine(slot: FreeSlot, timezone: string): string {
   return `${formatTime(slot.start, timezone)}–${formatTime(slot.end, timezone)} (${duration})`;
 }
 
+function availabilityCalendarScope(scope: Scope, userId: number, callerId: number): Scope | 'delegated' {
+  if (scope === 'group') return 'group';
+  return userId === callerId ? 'personal' : 'delegated';
+}
+
 export function handleGetFreeSlots(ctx: AgentContext, input: GetFreeSlotsInput): ToolResult {
   const access = checkSecretaryAccess(
     ctx.user.telegram_id,
@@ -58,10 +63,21 @@ export function handleGetFreeSlots(ctx: AgentContext, input: GetFreeSlotsInput):
   }
 
   let slots: FreeSlot[];
-  if (scope === 'group') {
-    slots = ctx.eventService.getFreeSlotsForGroup(ctx.groupChatId!, date, timezone);
-  } else {
-    slots = ctx.eventService.getFreeSlots(userId, date, timezone);
+  try {
+    if (scope === 'group') {
+      slots = ctx.eventService.getFreeSlotsForGroup(ctx.groupChatId!, date, timezone);
+    } else {
+      slots = ctx.eventService.getFreeSlots(userId, date, timezone);
+    }
+  } catch (error) {
+    if (!(error instanceof AvailabilityUnavailableError)) throw error;
+    const calendar = availabilityCalendarScope(scope, userId, ctx.user.telegram_id);
+    return {
+      success: false,
+      errorCode: 'AVAILABILITY_UNAVAILABLE',
+      error: t(lang).aiTools.slots.unavailable(formatDateHeader(date.toISOString(), timezone, lang), calendar),
+      mutationState: 'not_applied',
+    };
   }
 
   if (slots.length === 0) {

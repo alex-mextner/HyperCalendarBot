@@ -1,3 +1,4 @@
+import { forumTopicId } from '../forum-topic.ts';
 // src/bot/handlers/message.handler.ts
 
 import { TZDate } from '@date-fns/tz';
@@ -394,6 +395,7 @@ export function createMessageHandler(deps: MessageHandlerDeps) {
   async function runMessagePipeline(turn: TextTurn, messageText: string): Promise<void> {
     const { ctx, user, chatId, chatTitle, isGroup, admission } = turn;
     const incomingMsgId = ctx.id;
+    const topicThreadId = forumTopicId(ctx);
     const intentLayer = createIntentLayerFor(intentLayerShared, {
       user,
       chatId,
@@ -401,6 +403,7 @@ export function createMessageHandler(deps: MessageHandlerDeps) {
       isGroup,
       messageText,
       incomingMessageId: incomingMsgId,
+      topicThreadId,
     });
     const layers = [...(intentLayer ? [intentLayer] : []), ...staticLayers];
 
@@ -409,10 +412,12 @@ export function createMessageHandler(deps: MessageHandlerDeps) {
           isGroup: true as const,
           groupChatId: chatId,
           groupTitle: chatTitle,
-          topicThreadId: ctx.threadId,
+          topicThreadId,
           onBotResponse: groupSessionResponseTracker(deps, chatId, user.telegram_id),
         }
-      : undefined;
+      : topicThreadId !== undefined
+        ? { isGroup: false as const, topicThreadId }
+        : undefined;
 
     cmdLogger.info(
       { userId: user.telegram_id, chatId, msgPreview: messageText.slice(0, 100) },

@@ -13,7 +13,7 @@ import { getGroupId, isGroup } from '../group-context.ts';
 import { monthNavKeyboard } from '../keyboards.ts';
 import type { BotCallbackContext, BotCommandContext } from '../types.ts';
 import { isCallbackContext } from '../types.ts';
-import { commandPictureTransport, pinPicture } from './picture-transport.ts';
+import { commandPictureTransport } from './picture-transport.ts';
 
 /** Calendar month being shown, with the UTC bounds used for the single range query over it. */
 interface MonthWindow {
@@ -152,12 +152,11 @@ interface MonthImageInput {
   window: MonthWindow;
   user: User;
   lang: 'en' | 'ru';
-  groupRepo: GroupChatRepository | undefined;
 }
 
-/** Queue the month picture (it is sent and pinned when ready); the text answer is already out. */
+/** Queue the month picture (it is sent when ready); the text answer is already out. */
 async function queueMonthImage(ctx: BotCommandContext | BotCallbackContext, input: MonthImageInput): Promise<void> {
-  const { imageDelivery, load, window, user, lang, groupRepo } = input;
+  const { imageDelivery, load, window, user, lang } = input;
   const chatId = user.telegram_id;
   await queuePicture(imageDelivery, {
     ...commandPictureTransport(ctx, chatId),
@@ -169,7 +168,6 @@ async function queueMonthImage(ctx: BotCommandContext | BotCallbackContext, inpu
     filename: 'month.png',
     buildJob: () =>
       monthImageJob(load(), window.monthStart.getFullYear(), window.monthStart.getMonth(), user.timezone, lang, chatId),
-    onSent: (messageId) => pinPicture(ctx, chatId, messageId, groupRepo, false),
   });
 }
 
@@ -205,6 +203,6 @@ export async function handleMonth(
 
   // Month picture (only on the initial /month command, not nav callbacks)
   if (!yearMonth && imageDelivery) {
-    await queueMonthImage(ctx, { imageDelivery, load, window, user, lang, groupRepo });
+    await queueMonthImage(ctx, { imageDelivery, load, window, user, lang });
   }
 }

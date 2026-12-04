@@ -61,7 +61,7 @@ async function handleGroupWeek(
   const now = new Date();
   const { start, end } = getWeekRangeUtc(now, timezone);
   const occurrences = enrichAgenda(
-    eventService.getEventsInRangeForGroup(groupId, start, end),
+    eventService.getEventsForWeekForGroup(groupId, now, timezone),
     { userId: user.telegram_id, language: lang, groupId },
     eventService.agendaRepository,
   );
@@ -80,11 +80,12 @@ interface WeekImageInput {
   weatherByDate: { [date: string]: DayWeather } | undefined;
   user: User;
   lang: 'en' | 'ru';
+  now: Date;
 }
 
 /** Queue the week agenda picture (it is sent when ready); the text answer is already out. */
 async function queueWeekImage(ctx: BotCommandContext, input: WeekImageInput): Promise<void> {
-  const { imageDelivery, load, weekStartIso, weatherByDate, user, lang } = input;
+  const { imageDelivery, load, weekStartIso, weatherByDate, user, lang, now } = input;
   const chatId = user.telegram_id;
   await queuePicture(imageDelivery, {
     ...commandPictureTransport(ctx, chatId),
@@ -94,7 +95,7 @@ async function queueWeekImage(ctx: BotCommandContext, input: WeekImageInput): Pr
     slot: `week:user:${chatId}:${weekStartIso}`,
     dataOwner: chatId,
     filename: 'week.png',
-    buildJob: () => weekImageJob(load(), weekStartIso, user.timezone, lang, chatId, weatherByDate),
+    buildJob: () => weekImageJob(load(), weekStartIso, user.timezone, lang, chatId, weatherByDate, { now }),
   });
 }
 
@@ -119,7 +120,7 @@ export async function handleWeek(
   const { start, end } = getWeekRangeUtc(now, user.timezone);
   const load = () =>
     enrichAgenda(
-      eventService.getEventsInRange(user.telegram_id, start, end),
+      eventService.getEventsForWeek(user.telegram_id, now, user.timezone),
       { userId: user.telegram_id, language: lang },
       eventService.agendaRepository,
     );
@@ -132,7 +133,7 @@ export async function handleWeek(
 
   if (imageDelivery) {
     const weekStartIso = startOfWeek(new TZDate(now, user.timezone), { weekStartsOn: 1 }).toISOString().slice(0, 10);
-    await queueWeekImage(ctx, { imageDelivery, load, weekStartIso, weatherByDate, user, lang });
+    await queueWeekImage(ctx, { imageDelivery, load, weekStartIso, weatherByDate, user, lang, now });
   }
 }
 

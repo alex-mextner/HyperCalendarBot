@@ -2,11 +2,13 @@
 import { Scene } from '@gramio/scenes';
 import type { Lang } from '../../config/constants.ts';
 import type { ActionLogRepository } from '../../database/repositories/action-log.repository.ts';
-import type { User } from '../../database/types.ts';
+import type { CalendarEvent, User } from '../../database/types.ts';
 import type { EventService } from '../../services/event/event-service.ts';
 import { ruPlural } from '../../services/event/formatters.ts';
 import { type IcsEvent, parseIcs } from '../../services/ics/parser.ts';
+import type { CreationPreviewNotifier } from '../../services/image/creation-preview.ts';
 import { botLogger } from '../../utils/logger.ts';
+import { forumTopicId } from '../forum-topic.ts';
 import type { UserResolverComposer } from '../middleware/user-resolver.ts';
 import type { GramIOFileContext } from '../types.ts';
 
@@ -21,14 +23,20 @@ async function readIcsEvents(file: GramIOFileContext, botToken: string): Promise
   return parseIcs(await response.text());
 }
 
-function importEvents(eventService: EventService, user: User, params: ImportParams, parsed: IcsEvent[]): number {
+function importEvents(
+  eventService: EventService,
+  user: User,
+  params: ImportParams,
+  parsed: IcsEvent[],
+  created: { events: CalendarEvent[]; now?: Date },
+): number {
   const timezone = params.groupTimezone ?? user.timezone;
   const groupFields =
     params.groupId !== undefined
       ? { owner_type: 'group' as const, group_id: params.groupId, created_by: user.telegram_id }
       : {};
   for (const icsEvent of parsed) {
-    eventService.createEvent({
+    const event = eventService.createEvent({
       user_id: user.telegram_id,
       title: icsEvent.title,
       start_at: icsEvent.start_at,
@@ -39,6 +47,8 @@ function importEvents(eventService: EventService, user: User, params: ImportPara
       recurrence_rule: icsEvent.recurrence_rule,
       ...groupFields,
     });
+    created.now ??= new Date();
+    created.events.push(event);
   }
   return parsed.length;
 }
@@ -54,6 +64,7 @@ export function createImportScene(
   botToken: string,
   userComposer: UserResolverComposer,
   actionLogRepo?: ActionLogRepository,
+  previewCreatedEvents?: CreationPreviewNotifier,
 ) {
   return (
     new Scene('import')
@@ -83,6 +94,8 @@ export function createImportScene(
           return;
         }
 
+        const created: { events: CalendarEvent[]; now?: Date } = { events: [] };
+        const chatId = Number(context.chatId ?? user.telegram_id);
         try {
           const parsed = await readIcsEvents(ctx, botToken);
 
@@ -92,11 +105,11 @@ export function createImportScene(
             return;
           }
 
-          const imported = importEvents(eventService, user, context.scene.params ?? {}, parsed);
+          const imported = importEvents(eventService, user, context.scene.params ?? {}, parsed, created);
 
           actionLogRepo?.insert({
             user_id: user.telegram_id,
-            chat_id: Number(context.chatId ?? user.telegram_id),
+            chat_id: chatId,
             action_type: 'scene',
             action_name: 'import_events',
             message_id: context.id,
@@ -108,6 +121,8 @@ export function createImportScene(
         } catch (err: unknown) {
           botLogger.warn({ err }, 'import scene: failed to read ICS file');
           await context.send(lang === 'ru' ? 'Не удалось прочитать файл.' : 'Failed to read file.');
+        } finally {
+          await previewCreatedEvents?.(user, chatId, created.events, forumTopicId(context), created.now);
         }
 
         await context.scene.exit();

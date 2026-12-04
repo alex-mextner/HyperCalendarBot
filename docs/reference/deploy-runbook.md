@@ -173,11 +173,13 @@ GramIO hands every Telegram update to its handler without waiting for the previo
 
 Why: on 2026-11-01 (prod `bb7a9d47`) `render_day_image` / `render_week_image` / `render_month_image` / `render_table` waited for the BullMQ render inside the agent turn. On the loaded odroid real renders took 73–80 s (`Job wait render timed out ... 45000ms`, `Day image render failed`); two waits plus model rounds spent the ~90 s turn budget, the answer validator timed out and the user got the aborted-run notice instead of the text the model had already written (tracked in [#799](https://github.com/alex-mextner/HyperCalendarBot/issues/799) and [#800](https://github.com/alex-mextner/HyperCalendarBot/issues/800)).
 
-Now the tool only enqueues (`src/services/image/image-delivery.ts`, `ImageDelivery`) and returns at once: `success`, an output that says the picture "is being prepared and will arrive in the chat as a separate message", and a hint to the model that it is queued, NOT sent, and must not be called "attached". The turn ends with the text. In the background the service renders, sends the picture to the same chat as its own message (photo, or document when oversized, then the best-effort pin) and logs exactly one line `Image delivery outcome` with `outcome` = `delivered` (with the Telegram `messageId`) / `failed` / `timed_out` / `superseded` / `interrupted`. The line carries the picture kind, job type, chat id and timings, never user text.
+Now the tool only enqueues (`src/services/image/image-delivery.ts`, `ImageDelivery`) and returns at once: `success`, an output that says the picture "is being prepared and will arrive in the chat as a separate message", and a hint to the model that it is queued, NOT sent, and must not be called "attached". The turn ends with the text. In the background the service renders, sends the picture to the same chat as its own message (photo, or document when oversized) and logs exactly one line `Image delivery outcome` with `outcome` = `delivered` (with the Telegram `messageId`) / `failed` / `timed_out` / `superseded` / `interrupted`. The line carries the picture kind, job type, chat id and timings, never user text.
+
+Only a current-week overview queued after event creation can replace the bot's weekly pin. For an eligible overview with a confirmed delivery, the service pins the message silently, then removes the previous weekly pin recorded by the bot for the same chat or forum topic. It leaves all other pins alone. Pin recovery uses the recorded message id without rendering or sending the picture again.
 
 Owner instruction of 2026-11-01 (Telegram message 26331): ALL pictures are asynchronous, and every timeout goes to the repair flow. So the same service now carries every other picture the bot sends; nothing in the bot awaits a render any more (`RenderService.renderDirect` is called only inside `ImageDelivery`):
 
-- `/today`, `/tomorrow`, `/week`, `/month` (`src/bot/commands/*.ts`): the text answer goes out first, then the picture is queued with `queuePicture` (`src/services/image/queue-picture.ts`) and arrives as its own message when ready (`/today` and `/month` pin it, as before). Without `imageDelivery` (no Redis, Playwright failed to start) the commands stay text-only.
+- `/today`, `/tomorrow`, `/week`, `/month` (`src/bot/commands/*.ts`): the text answer goes out first, then the picture is queued with `queuePicture` (`src/services/image/queue-picture.ts`) and arrives as its own message when ready. These requested pictures remain unpinned. Without `imageDelivery` (no Redis, Playwright failed to start) the commands stay text-only.
 - The agenda buttons (`imd:` daily, `imw:` weekly, `src/bot/handlers/callback/agenda-routes.ts`): the callback query is answered at once, the picture follows as a reply to the tapped message. A second tap on the same picture while it is pending is a duplicate and gives no second picture.
 - The conflict picture the inviter gets when an invitee accepts (`invitation-notify.ts`): queued the same way, sent to the inviter's chat, with the note "schedule comparison" if it fails. Before this change a failed or timed-out render was only logged.
 - The scheduled morning/evening digest has no picture path: the `image` format is still sent as text (`TODO(#863)` in `src/services/notification/scheduler.ts`), so it never waited for a render. When #863 adds a photo it MUST go through `queuePicture`.
@@ -210,7 +212,7 @@ Start-up reconciliation (`ImageDelivery.reconcile()`, called from `src/index.ts`
 
 - `sending` (the upload started, its end is unknown): marked `unknown`, never retried because a retry could send a second picture, and the user is not told (known gap, ticket #969: `reconcile` holds `transport.notify`, but `markNoteSent` claims only `failed`/`expired` rows, so a note for an `unknown` row needs its own once-only claim; the same gap exists for an upload the shutdown grace gave up on). One aggregated `render-failure` alert (`errorName: UncertainSend`) so the owner's repair flow hears of it. Whether the picture reached the chat is only visible in the chat; the `messageId` is not known.
 - A `sending` row whose last update is more than `RECOVERY_NOTE_MAX_AGE_MS` (10 minutes) old (a rollback, a long outage) ends `unknown` as well, with no alert: the cause was downtime.
-- `queued` or `rendered`, still within `expires_at`: the same BullMQ job id is awaited again. A render that finished while the bot was down is delivered at once, one still waiting or running is waited for, one the queue lost (a finished render is kept 3 minutes, a flushed Redis loses it) is rendered anew from the stored payload. The picture is then sent exactly once and recorded `delivered`. A recovered picture is not rebuilt from fresh calendar data (no request context after a restart) and is not pinned.
+- `queued` or `rendered`, still within `expires_at`: the same BullMQ job id is awaited again. A render that finished while the bot was down is delivered at once, one still waiting or running is waited for, one the queue lost (a finished render is kept 3 minutes, a flushed Redis loses it) is rendered anew from the stored payload. The picture is then sent exactly once and recorded `delivered`. A recovered picture is not rebuilt from fresh calendar data (no request context after a restart). Ordinary pictures remain unpinned; a creation-week preview retains its recorded pin generation and uses the same per-chat/topic pin replacement flow when eligible.
 - A resumed picture keeps the slot and the payload hash stored on its row (`image_deliveries.slot`, `payload_hash`), so it is deduplicated and superseded exactly like a live one: the same picture asked again after a restart is `duplicate` (no second render, no second picture), and a newer one of the same slot replaces it.
 - A rebuild that already started (a calendar write while the picture rendered) is recorded on the row before its render (`rebuilds`, the rebuilt `job_json` and `payload_hash`): a restart in between resumes the rebuilt `-r<N>` BullMQ job, never the stale one that had already finished. A rebuild is not started again after a restart.
 - Past its bound, or without a payload (still `queued` or `rendered`): `expired`, ONE note to the user (`note_sent` guards a second one) saying the bot was restarting (`imageNoteInterrupted`), and NO timeout alert. A running process records `expired` itself when the bound passes, so a row still unfinished at start-up past its bound means the previous process stopped before the bound: downtime, not a slow render, and a deploy with a picture in flight must not open a render-timeout investigation. A row the previous process already ended as `expired` (it died before telling the user) still gets the "did not get ready in time" note.
@@ -272,13 +274,49 @@ Rollback (the odroid's `/opt/hypercal` and redis volume stay untouched until the
 
 ## Normal ship deployment
 
-`gh ship <PR>` first delegates to the shared review, acceptance, merge and local-CI gates. The post-merge step loads its own code from the exact merged Git commit, so removing a PR worktree cannot remove the deployment runner. It reuses the local prebuilt-image fallback and repeats its exact-source tests; no `--skip-tests` is passed automatically.
+`gh ship <PR>` first delegates to the shared review, acceptance, merge and local-CI gates. The post-merge step loads its own code from the exact merged Git commit, so removing a PR worktree cannot remove the deployment runner. By default, it reuses the local prebuilt-image fallback and repeats its exact-source tests; no `--skip-tests` is passed automatically.
 
 The post-merge runner uses a nonblocking local release lock, then compares the production receipt, actual running image/revision, health and readiness. An already verified target is a no-op. A newer main is reported as superseded. An active hosted deployment remains its owner; an actual executed failing hosted step is not bypassed. A failed platform run with zero executable steps/runner or a bounded absence of a run may use the local gate. API errors are not treated as proof CI is down.
 
 Since 2026-11-20 the `deploy` job runs on the Banana's self-hosted runner `bananapi-hcb` (from 2026-10-09 to then on the odroid's). While that runner is offline the job stays queued and the run is `in_progress`, so post-ship reports `hosted_pending` (exit 75) and the queued job deploys when the runner returns. A run that was cancelled, or whose build ran, is never treated as runner unavailability; deploy such a commit with `scripts/deploy-local-fallback.sh` directly.
 
-Set the existing `HYPERCAL_BUN_BIN` operator variable before shipping when the default `bun` differs from the pinned local toolchain. `HYPERCAL_DOCKER_BIN`/`HYPERCAL_DOCKER_CONTEXT` are only for building with a real Docker Engine instead of Apple `container`: setting `HYPERCAL_DOCKER_CONTEXT` alone switches the builder to Docker, so do not leave a stale value (e.g. `colima`) exported — the post-merge runner inherits the environment. Status is recorded under the common Git directory as `post-ship-release.json`. `hosted_pending`, `busy` and `superseded` return exit 75, not a false deployment success. `ok (unverified)` remains runtime-only verification.
+Set the existing `HYPERCAL_BUN_BIN` operator variable before shipping when the default `bun` differs from the pinned local toolchain. `HYPERCAL_DOCKER_BIN`/`HYPERCAL_DOCKER_CONTEXT` are only for building with a real Docker Engine instead of Apple `container`: setting `HYPERCAL_DOCKER_CONTEXT` alone switches the builder to Docker, so do not leave a stale value (e.g. `colima`) exported — the post-merge runner inherits the environment. Status is recorded under the common Git directory as `post-ship-release.json`. `hosted_pending`, `hosted_required`, `busy` and `superseded` return exit 75, not a false deployment success. `ok (unverified)` remains runtime-only verification.
+
+### Hosted deployment only
+
+Use `gh ship 42 --task '#1026' --hosted-deploy-only` with the actual PR and task when deployment must use hosted CI. After this repository's `--hosted-deploy-only` flag is removed, the first remaining argument must be the numeric PR; other shared ship options follow it. The flag may appear before or after the PR. An invalid or missing PR exits 2 before Stage QA or shared ship runs.
+
+This option changes only the post-merge deployment choice. Review, acceptance, Stage QA and merge gates remain in place, including the shared pre-merge local-CI fallback. When local test/build fallback is forbidden, obtain actual successful hosted PR tests and Stage QA for the exact reviewed head before invoking ship; the option does not disable that pre-merge fallback. Without the option, the default behavior above is unchanged.
+
+| Post-merge state | Meaning and next action |
+|---|---|
+| `hosted_pending` (75) | An actual queued or running hosted run owns deployment. Monitor that run. |
+| `hosted_required` (75) | Bounded discovery found no run, or a completed platform failure proved runner unavailability, and local fallback is disabled. Inspect CI/CD status and availability; no active deployment is implied. |
+
+The `CI/CD` workflow in `.github/workflows/deploy.yml` runs only on a push to `main`; it has no `workflow_dispatch` trigger. If no run is listed for the merged SHA, allow GitHub time to register the push run, then repeat the exact-merge postscript below to recheck discovery and current main. If it remains absent, inspect the workflow's status and GitHub Actions availability. For an existing failed run, inspect its jobs and runner availability before retrying that run.
+
+An executed failing step, cancellation, API error or invalid metadata remains a refusal. Hosted success still requires matching live revision, image, receipt, health and readiness.
+
+After the PR is merged, `gh ship` refuses to ship it again. Recheck deployment with the script from that exact merge commit in the stable canonical repository. The same command completes verification after hosted deployment finishes. Replace the example path and PR number with the observed values:
+
+```bash
+release_repo=/path/to/canonical/HyperCalendarBot
+release_pr=42
+(
+  set -eu
+  cd "$release_repo"
+  release_sha="$(gh pr view "$release_pr" --json mergeCommit --jq '.mergeCommit.oid // empty')"
+  [[ "$release_sha" =~ ^[a-f0-9]{40}$ ]] || exit 1
+  git fetch origin main
+  release_runner="$(mktemp /tmp/hcb-post-ship.XXXXXX)"
+  trap 'rm -f "$release_runner"' EXIT
+  git show "$release_sha:scripts/post-ship-deploy.py" >"$release_runner"
+  python3 -B "$release_runner" --repo "$release_repo" --pr "$release_pr" \
+    --sha "$release_sha" --hosted-deploy-only
+)
+```
+
+The native runner rechecks the merged PR, exact SHA, current main and live evidence, retaining its release lock and refusing local fallback. Only `verified` or `already_deployed` returns success; pending, required, busy and superseded states remain exit 75.
 
 ## Local deploy fallback
 
@@ -424,6 +462,8 @@ To roll back: stop the bot on the odroid first. If the odroid wrote anything aft
 ## PR CI (full test, lint and typecheck gate)
 
 `.github/workflows/pr-ci.yml` (job `test`) runs on every same-repository pull request to `main` the same gate that `deploy.yml`'s `test` job runs after merge: Bun 1.4.2, ffmpeg, `bun install --frozen-lockfile` as the first and only dependency install (a `package.json` change without the matching `bun.lock` fails the job, GH-870), Playwright `chromium-headless-shell`, full `bun test`, `bun run lint` and `tsc --noEmit`. Before this, a PR ran none of them and a red suite surfaced only on the push to `main`, after merge. The workflow has a read-only token, no secrets and no self-hosted runner, skips fork PRs, and cancels the previous run when a PR gets a new push. It replaces the branch-gated GH-359 stub `pr-gh359-validation.yml`, which was always skipped. `test/scripts/bun-version-pin.test.ts` keeps its Bun pin equal to the other pins; `test/scripts/workflow-install-order.test.ts` keeps this install step identical in `deploy.yml` and `pr-ci.yml`.
+
+Both test jobs pin `ubuntu-24.04` because the locked Playwright 1.59.1 supports Ubuntu 24.04, while `ubuntu-latest` moved to Ubuntu 26.04, which that version does not support.
 
 Apt is bounded in `pr-ci.yml`. On 2026-10-27 the azure Ubuntu mirror was slow, not down: the unbounded `apt-get update && install ffmpeg` step took 12 minutes 24 seconds in PR CI run 40573146944 (normally about 20 seconds) and was still running after 15 minutes in run 40573388213, with no log output; a first 300-second ceiling (run 40576298443) was exceeded while the log still showed ffmpeg's dependencies downloading one by one (about 14 MB in the last 17 seconds, a 5.8 MB package in 28), so the ceilings now sit above the slow case. The job has `timeout-minutes: 75`, a step writes `Acquire::Retries`/`Timeout` settings into `/etc/apt/apt.conf.d/99-ci-bounded` (which also bounds Playwright's own apt calls, each 25 minutes), ffmpeg is installed only when `ffmpeg -version` fails (`apt-get update` 300 s, install 1200 s, step 25 minutes), and the step then runs `ffmpeg -version` again: an unusable ffmpeg fails the job, tests are never skipped or stubbed. `deploy.yml`'s `test` job still has the old unbounded step because it did not stall.
 

@@ -77,6 +77,27 @@ function invitationStatusFor(roster: AgendaRoster, viewer: AgendaViewer): string
   return inviteeStatus(roster, viewer, ru, status);
 }
 
+const invitationSummaryStatuses: readonly InvitationStatus[] = [
+  'pending',
+  'accepted',
+  'declined',
+  'maybe',
+  'cancelled',
+  'expired',
+];
+
+function invitationSummaryFor(roster: AgendaRoster, userId: number): { status: InvitationStatus; count: number }[] {
+  const counts = new Map<InvitationStatus, number>();
+  for (const row of roster.rows) {
+    if (!roster.group && !roster.owner && row.user_id !== userId) continue;
+    counts.set(row.status, (counts.get(row.status) ?? 0) + 1);
+  }
+  return invitationSummaryStatuses.flatMap((status) => {
+    const count = counts.get(status) ?? 0;
+    return count === 0 ? [] : [{ status, count }];
+  });
+}
+
 export function enrichAgendaEvents(
   events: CalendarEvent[],
   viewer: AgendaViewer,
@@ -88,7 +109,16 @@ export function enrichAgendaEvents(
     const roster = rosters?.get(event.id);
     if (!roster) return copy;
     const invitationStatus = invitationStatusFor(roster, viewer);
-    return invitationStatus === undefined ? copy : { ...copy, displayMetadata: { invitationStatus } };
+    return invitationStatus === undefined
+      ? copy
+      : {
+          ...copy,
+          displayMetadata: {
+            invitationStatus,
+            invitationSummary: invitationSummaryFor(roster, viewer.userId),
+            invitationSummaryScope: roster.group || roster.owner ? 'full' : 'self',
+          },
+        };
   });
 }
 export function enrichAgenda(

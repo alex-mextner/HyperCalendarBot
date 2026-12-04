@@ -42,9 +42,21 @@ describe('eventCardTemplate', () => {
     expect(html).not.toContain('location');
   });
 
-  test('never renders descriptions', () => {
+  test('renders the description inside the event card', async () => {
     const html = eventCardTemplate.render(makeCardData({ description: 'Review proposals' }));
-    expect(html).not.toContain('Review proposals');
+    const descriptions: string[] = [];
+    await new HTMLRewriter()
+      .on('.card .card__description > span', {
+        element() {
+          descriptions.push('');
+        },
+        text(chunk) {
+          descriptions[descriptions.length - 1] += chunk.text;
+        },
+      })
+      .transform(new Response(html))
+      .text();
+    expect(descriptions).toEqual(['📝', 'Review proposals']);
   });
 
   test('renders attendees + overflow', () => {
