@@ -43,9 +43,10 @@ for more than a minute goes to the server.
 # streams the output and returns its exit code. The server already has bun and uv. It runs
 # Ubuntu 26.04, so Playwright needs the 24.04 platform override to download its
 # chromium-headless-shell for test/worker/playwright-pool.test.ts (which refuses skipped
-# browser tests). The install is CI's `bun install --frozen-lockfile` (the committed bun.lock
+# browser tests). Chromium uses the installed Stage QA libraries and fonts (paths
+# below; provisioning details are in the deployment runbook). The install is CI's `bun install --frozen-lockfile` (the committed bun.lock
 # installs frozen on linux, so a stale lock fails here too; see docs/reference/deploy-runbook.md).
-HCB='export PLAYWRIGHT_HOST_PLATFORM_OVERRIDE=ubuntu24.04-x64; bun install --frozen-lockfile && bunx playwright install chromium-headless-shell'
+HCB='export PLAYWRIGHT_HOST_PLATFORM_OVERRIDE=ubuntu24.04-x64; export LD_LIBRARY_PATH="$HOME/hypercal-stage-qa/chrome-libs/root/usr/lib/x86_64-linux-gnu:$HOME/hypercal-stage-qa/chrome-libs/root/lib/x86_64-linux-gnu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"; export FONTCONFIG_FILE="$HOME/hypercal-stage-qa/fonts.conf"; bun install --frozen-lockfile && bunx playwright install chromium-headless-shell'
 server-run -- bash -c "$HCB && bun test"              # full suite
 server-run -- bash -c "$HCB && bun test --coverage"   # coverage report
 bun test test/services/intent/intent-learner.test.ts   # local: one file, that's the limit

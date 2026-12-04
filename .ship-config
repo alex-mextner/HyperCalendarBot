@@ -1,1 +1,1 @@
-SHIP_LOCAL_TEST_CMD=bun test
+SHIP_LOCAL_TEST_CMD=server-run -- bash -c 'export PLAYWRIGHT_HOST_PLATFORM_OVERRIDE=ubuntu24.04-x64; export LD_LIBRARY_PATH="$HOME/hypercal-stage-qa/chrome-libs/root/usr/lib/x86_64-linux-gnu:$HOME/hypercal-stage-qa/chrome-libs/root/lib/x86_64-linux-gnu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"; export FONTCONFIG_FILE="$HOME/hypercal-stage-qa/fonts.conf"; bun install --frozen-lockfile && bunx playwright install chromium-headless-shell && bun test && bun run lint && node_modules/.bin/tsc --noEmit'

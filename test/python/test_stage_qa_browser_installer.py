@@ -12,6 +12,7 @@ import fcntl
 import json
 import os
 import re
+import shlex
 import shutil
 import stat
 import subprocess
@@ -150,6 +151,11 @@ class InstallerCase(unittest.TestCase):
         self.home.mkdir()
         self.bin = self.tmp / "bin"
         self.bin.mkdir()
+        # Keep git real while isolating PATH; mamba/Homebrew installations need not have /usr/bin/git.
+        git = shutil.which("git")
+        self.assertIsNotNone(git, "git is required by the browser installer fixture")
+        self.git_binary = Path(git).resolve()
+        (self.bin / "git").symlink_to(self.git_binary)
         for name, text in (
             ("npm", FAKE_NPM),
             ("uv", FAKE_UV),
@@ -301,6 +307,21 @@ class InstallerCase(unittest.TestCase):
 
 
 class FreshInstall(InstallerCase):
+    def test_the_installer_uses_real_git_from_the_isolated_fixture_path(self):
+        marker = self.tmp / "git-invoked"
+        command = self.bin / "git"
+        command.unlink()
+        write_exe(
+            command,
+            "#!/bin/bash\n"
+            f"printf '%s\\n' invoked >> {shlex.quote(str(marker))}\n"
+            f"exec {shlex.quote(str(self.git_binary))} \"$@\"\n",
+        )
+        result = self.install()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(marker.is_file(), "the installer bypassed its fixture git")
+        self.assertIn("invoked", marker.read_text())
+
     def test_lays_out_lib_entry_config_fonts_and_toolchain(self):
         result = self.install()
         self.assertEqual(result.returncode, 0, result.stderr)
