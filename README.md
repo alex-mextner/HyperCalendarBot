@@ -144,8 +144,7 @@ venv/bin/python scripts/pyrogram-auth.py
 
 ```bash
 bun run src/index.ts     # start the bot
-bun test test/<one>.test.ts   # one test file; the full suite (~1700 tests, ~93% coverage) and
-                              # coverage run on CI or the server (server-run) — AGENTS.md § Heavy work runs on the server
+bun test test/<one>.test.ts   # run one test file
 bun run lint             # Biome lint check
 bun run lint:fix         # auto-fix lint issues
 bun run format           # format with Biome
@@ -193,9 +192,10 @@ Once the upstream PR is merged, remove the patch/override and bump the version.
 
 ## Testing
 
+For owner/agent workflows, follow [Test placement and heavy work](AGENTS.md#test-placement-and-heavy-work): full suites, coverage, adversarial and mutation tests run only in established CI or an authorized RunPod workflow. Owner/agent local checks are limited to one bounded test file; manual SSH/server full-suite runs are not a fallback. This placement policy is scoped to the managed owner/agent workflow, not a restriction on contributors' own development environments.
+
 ```bash
-bun test test/services/intent/intent-learner.test.ts       # single file (the local limit)
-# all tests / coverage: CI or the server (server-run) — AGENTS.md § Heavy work runs on the server
+bun test test/services/intent/intent-learner.test.ts       # single-file example
 ```
 
 TDD is required: write a failing test first, confirm it fails for the right reason, then implement.

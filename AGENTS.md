@@ -5,13 +5,13 @@ Read `CLAUDE.md` and the deployment runbook before changing runtime behavior.
 ## Delivery and priorities
 
 - Keep a checked-in plan ordered by data-integrity/security incidents, reliability, then performance/features. Reuse existing issues and pull requests before creating duplicates; record every deferred finding with its impact and next action.
-- Fix incidents systematically: reproduce with anonymized regression tests, fix the production path, run tests, obtain independent review, fix findings, rerun checks, commit atomically, merge through normal `gh ship`, then verify the exact deployed revision.
+- Fix incidents systematically: reproduce with anonymized regression tests, fix the production path, run tests, obtain independent review, fix findings, rerun checks, commit atomically, merge through the required hosted-only ship command below, then verify the exact deployed revision.
 - Calendar data repair is not proof that the bot is fixed. Check authoritative tool results, database changes, synchronization and actual delivery separately. Never report a created invitation as delivered or a declined attendance as event deletion.
 - Never rerun completed writes merely to repair an explanation. Preserve durable execution evidence across provider changes and retries. Unknown completion is not failure and must not trigger blind replay.
-- Validate the exact pull-request head with `bun test` (on the server — § Heavy work runs on the server), typecheck and `bun run lint`. Preserve disclosed skips. Use normal local CI fallback when hosted CI is unavailable; do not bypass real failures or manufacture successful checks.
+- Validate the exact pull-request head with the full test suite in established CI or an authorized RunPod workflow, plus typecheck and `bun run lint`. Preserve disclosed skips. If hosted CI is unavailable, the committed local-test fallback refuses merge without running tests; do not bypass real failures or manufacture successful checks.
 - Install dependencies with the system Bun, which matches the CI pin: `bun install --frozen-lockfile`. Its postinstall (`scripts/install-git-hooks.sh`) installs lefthook only into this repository's own hooks directory, never into a global `core.hooksPath`, and lefthook's own dependency postinstall is not trusted. `trustedDependencies` replaces Bun's default allowlist, so a new dependency that needs its install script must be added there. Do not use `bun x bun@<version>`: Bun before 1.3.14 ignores the shared global store and copies about 0.5 GB into every worktree.
 - Never symlink `node_modules` to another checkout (Bun writes through the link; it corrupted the main checkout on 2026-09-09) and never clear the Bun cache (`bun pm cache rm`, `~/.bun/install/cache`).
-- Verify version/review requirements and the selected worktree before `gh ship`. Distinguish implemented, reviewed, merged, deployed and live-tested in reports.
+- Verify version/review requirements and the invoking checkout before the hosted-only ship command below. Distinguish implemented, reviewed, merged, deployed and live-tested in reports.
 - Currency/FX functionality belongs in ExpenseSyncBot. This bot retains a general calculator and date/time arithmetic, not exchange-rate services.
 
 ## Analyzing a problem: read the production logs first
@@ -24,36 +24,44 @@ Every analysis of a reported problem (a wrong or silent bot answer, an error, a 
 
 Match the deployed revision (`docker ps` image tag) to the code you read. Raw logs stay out of the repository, issues, pull requests and commit messages; quote short anonymized excerpts only (no names, titles, ids or chat text). The tool result is the truth, not the model's explanation of it: a model text that blames "the system" must be checked against the actual result before it becomes a finding.
 
-## Heavy work runs on the server
+## Test placement and heavy work
 
-This workstation is shared by many agent sessions, the review queue and the owner's own
-desktop; a full suite here starves all of them (it froze the machine twice on 2026-10-10).
-**Rule: locally, a single test file at most; the full suite, coverage, whole-repo typecheck,
-benchmarks and docker go to the owner's server** (`ultra@65.21.40.51`, x86_64, 16 cores) via
-`server-run`. Never use the production host (`bananapi-m4`) for heavy work.
+The owner's 13 November 2026 policy permits full test suites, coverage, adversarial
+and mutation testing only in established CI or an authorized RunPod workflow.
+This supersedes older manual server/full-suite instructions in `CLAUDE.md`,
+`README.md` and the deployment runbook. Do not run these tests manually on a workstation or server, including through
+`server-run` or SSH. Setting `CI=1` does not create an isolated CI job. Locally,
+run at most one bounded test file.
 
-Heavy here: `bun test` (~1700 tests), `bun test --coverage`, whole-repo `tsc`, the
-intent/benchmark runs. The release image is a linux/arm64 `container build` on Apple Silicon
-(see the deploy runbook) and stays where it is; everything else that keeps several cores busy
-for more than a minute goes to the server.
+For every agent release, including from a server, put the PR number first and invoke
+`HYPERCAL_HOSTED_ONLY=1 gh ship <PR> --task '#<issue>'`. This preserves all review,
+acceptance, CI and Stage QA gates and prevents the post-merge runner from starting
+manual verification/build/deploy when the hosted workflow is missing or unavailable.
+
+The pre-merge manual-test refusal is read from the committed `HEAD:.ship-config`
+of the checkout where `gh ship` starts, not automatically from the PR head. In
+that invoking checkout, inspect `git show HEAD:.ship-config` and require the
+reviewed refusal command. This also applies when invoking from canonical `main`: a
+check of the PR branch alone is insufficient. Bring a stale invoking checkout up
+to date through its normal reviewed path before shipping. Do not restore automatic
+test detection or use the test-only `SHIP_LOCAL_TEST_CMD` environment override.
+
+Non-test heavy work must use the owner's server (`ultra@65.21.40.51`, x86_64,
+16 cores) through `server-run`: whole-repository typecheck, lint, dependency
+installation, non-test benchmarks and compatible Docker/build work. Preserve
+platform-specific placement on the documented native or hosted image builder;
+that exception does not authorize manual full suites or the local release
+fallback. Agent releases still use the required hosted-only route. Pre-commit
+static checks must use `server-run`. Never use the production host (`bananapi-m4`)
+for heavy work.
 
 ```bash
-# `server-run` rsyncs this git checkout (tracked + untracked-not-ignored files) to
-# ~/work/sr/<repo>-<hash> on the server, runs the command there under `nice -n 10 bash -lc`,
-# streams the output and returns its exit code. The server already has bun and uv. It runs
-# Ubuntu 26.04, so Playwright needs the 24.04 platform override to download its
-# chromium-headless-shell for test/worker/playwright-pool.test.ts (which refuses skipped
-# browser tests). Chromium uses the installed Stage QA libraries and fonts (paths
-# below; provisioning details are in the deployment runbook). The install is CI's `bun install --frozen-lockfile` (the committed bun.lock
-# installs frozen on linux, so a stale lock fails here too; see docs/reference/deploy-runbook.md).
-HCB='export PLAYWRIGHT_HOST_PLATFORM_OVERRIDE=ubuntu24.04-x64; export LD_LIBRARY_PATH="$HOME/hypercal-stage-qa/chrome-libs/root/usr/lib/x86_64-linux-gnu:$HOME/hypercal-stage-qa/chrome-libs/root/lib/x86_64-linux-gnu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"; export FONTCONFIG_FILE="$HOME/hypercal-stage-qa/fonts.conf"; bun install --frozen-lockfile && bunx playwright install chromium-headless-shell'
-server-run -- bash -c "$HCB && bun test"              # full suite
-server-run -- bash -c "$HCB && bun test --coverage"   # coverage report
-bun test test/services/intent/intent-learner.test.ts   # local: one file, that's the limit
+bun test test/services/intent/intent-learner.test.ts  # local: one bounded file
+server-run -- bash -c 'bun install --frozen-lockfile && bun run lint && node_modules/.bin/tsc --noEmit'  # static checks only
 ```
 
-`server-run --status` lists the remote checkouts and `server-run --clean` removes them —
-clean up when a task is finished.
+`server-run --status` lists remote checkouts. After verifying that this task's
+checkout has no active job, remove only that checkout with `server-run --clean --this`.
 
 ## Branch and worktree cleanup
 
@@ -76,7 +84,7 @@ Explain what a change does before citing its issue number. Use concrete dates fo
 - On quota/auth failure, record the classification once and use another authorized route. On stalled review, inspect bounded progress and stop only the owned process tree after confirming it is idle. Completed work is preserved; partial review is not approval.
 - Noninteractive commands use closed stdin and explicit search roots. Put complex quoting in checked-in or temporary scripts; do not weaken permissions or work around security policy.
 - Poll bounded log tails and do useful independent work instead of flooding the conversation with empty one-second polls. No guarantee or invented cause for a platform-level Thinking failed message.
-- Ship through the normal shared gates and local CI fallback. If ship removes the PR worktree, continue from the stable canonical repository and exact merged blobs. Preserve useful changes before cleanup.
+- Ship with `HYPERCAL_HOSTED_ONLY=1 gh ship <PR> --task '#<issue>'` and the reviewed committed pre-merge refusal above; unavailable CI must fail closed before or after merge instead of triggering a manual full-suite fallback. If ship removes the PR worktree, continue from the stable canonical repository and exact merged blobs. Preserve useful changes before cleanup.
 
 ## Benchmark retention
 
@@ -88,7 +96,7 @@ Explain what a change does before citing its issue number. Use concrete dates fo
 
 - Colima was removed from the dev Mac on 2026-09-26 (its VM data disk kept growing past 20 GB) and must not be reinstalled — nor Docker Desktop, OrbStack, Lima, a podman machine or any other always-on Linux VM. Use Apple's native `container` stack.
 - Local compose and ad-hoc containers: `docker`/`docker compose` on PATH (`/opt/homebrew/bin/docker`) are a wrapper over `mocker` + Apple `container`; `mocker compose` runs this repo's `docker-compose.yml` (redis + bot). Port publishing (`-p`) and bind mounts (`-v`) were verified on 2026-09-22; `healthcheck` and `shm_size` (Playwright/Chromium) were not verified end-to-end.
-- Release images: production is the home Banana Pi BPI-M4 (aarch64) since 2026-11-20 (the ODROID-N2+, also aarch64, from 2026-10-09), so every release image is linux/arm64. `scripts/deploy-local-fallback.sh` (also run by `gh ship`'s post-merge deploy when hosted CI is down) builds linux/arm64 with `container build` (native on Apple Silicon) and converts the saved OCI layout into the `docker save` artifact with `scripts/oci-to-docker-archive.py`. It only needs `container system start`; see `docs/reference/deploy-runbook.md`.
+- Release images: production is the home Banana Pi BPI-M4 (aarch64) since 2026-11-20 (the ODROID-N2+, also aarch64, from 2026-10-09), so every release image is linux/arm64. The existing `scripts/deploy-local-fallback.sh` implementation builds linux/arm64 with `container build` (native on Apple Silicon) and converts the saved OCI layout into the `docker save` artifact with `scripts/oci-to-docker-archive.py`. It requires `container system start`; see `docs/reference/deploy-runbook.md`. This describes the existing fallback implementation, not an authorized agent test route: agent releases use the required hosted-only command above.
 - Images live in `~/Library/Application Support/com.apple.container`. Delete what you pull or build for experiments (`container image delete …`); disk on this Mac is tight.
 
 ## Prompt/tool contracts and provider budgets
