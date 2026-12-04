@@ -1,9 +1,6 @@
 pre-commit:
   parallel: false
   commands:
-    biome:
-      run: node_modules/.bin/biome check .
-      fail_text: "Biome lint/format failed — run: bun run lint:fix"
-    tsc:
-      run: node_modules/.bin/tsc --noEmit
-      fail_text: "TypeScript errors found — fix before committing"
+    static-checks:
+      run: server-run -- bash -c 'bun install --frozen-lockfile && bun run lint && node_modules/.bin/tsc --noEmit'
+      fail_text: "Remote Biome/TypeScript checks failed — fix before committing"

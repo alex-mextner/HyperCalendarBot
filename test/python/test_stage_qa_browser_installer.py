@@ -12,6 +12,7 @@ import fcntl
 import json
 import os
 import re
+import shlex
 import shutil
 import stat
 import subprocess
@@ -150,6 +151,11 @@ class InstallerCase(unittest.TestCase):
         self.home.mkdir()
         self.bin = self.tmp / "bin"
         self.bin.mkdir()
+        # Keep git real while isolating PATH; mamba/Homebrew installations need not have /usr/bin/git.
+        git = shutil.which("git")
+        self.assertIsNotNone(git, "git is required by the browser installer fixture")
+        self.git_binary = Path(git).resolve()
+        (self.bin / "git").symlink_to(self.git_binary)
         for name, text in (
             ("npm", FAKE_NPM),
             ("uv", FAKE_UV),
@@ -172,11 +178,11 @@ class InstallerCase(unittest.TestCase):
         self.config = self.home / ".config/hypercal-stage-qa/browser.json"
         self.lock = self.home / ".local/state/hypercal-stage-qa/qa.lock"
         self.ab = self.npm_dir / "node_modules/agent-browser/bin/agent-browser-linux-x64"
+        self.script = self.make_script()
         self.write_checkout("one")
         self.git("init", "-q", "-b", "main")
         self.commit("initial")
         self.publish()
-        self.script = self.make_script()
         self.extra_env = {}
 
     # ------------------------------------------------------------ helpers
@@ -193,6 +199,8 @@ class InstallerCase(unittest.TestCase):
         return script
 
     def write_checkout(self, version):
+        (self.src / "scripts/install-stage-qa-browser.sh").write_text(self.script.read_text())
+        (self.src / "scripts/stage_onboarding.py").write_text(f"# stage onboarding {version}\n")
         (self.src / "scripts/stage-qa-browser.py").write_text(
             BROWSER.read_text() + f"\n# {version}\n"
         )
@@ -301,14 +309,29 @@ class InstallerCase(unittest.TestCase):
 
 
 class FreshInstall(InstallerCase):
+    def test_the_installer_uses_real_git_from_the_isolated_fixture_path(self):
+        marker = self.tmp / "git-invoked"
+        command = self.bin / "git"
+        command.unlink()
+        write_exe(
+            command,
+            "#!/bin/bash\n"
+            f"printf '%s\\n' invoked >> {shlex.quote(str(marker))}\n"
+            f"exec {shlex.quote(str(self.git_binary))} \"$@\"\n",
+        )
+        result = self.install()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(marker.is_file(), "the installer bypassed its fixture git")
+        self.assertIn("invoked", marker.read_text())
+
     def test_lays_out_lib_entry_config_fonts_and_toolchain(self):
         result = self.install()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(
             sorted(p.name for p in self.lib.iterdir()),
-            ["stage-qa-browser.py", "stage-smoke.py", "stage_qa_common.py"],
+            ["stage-qa-browser.py", "stage-smoke.py", "stage_onboarding.py", "stage_qa_common.py"],
         )
-        for name in ("stage-qa-browser.py", "stage-smoke.py", "stage_qa_common.py"):
+        for name in ("stage-qa-browser.py", "stage-smoke.py", "stage_onboarding.py", "stage_qa_common.py"):
             self.assertEqual(stat.S_IMODE((self.lib / name).stat().st_mode), 0o755, name)
             self.assertEqual(
                 (self.lib / name).read_text(), (self.src / "scripts" / name).read_text(), name
@@ -560,7 +583,7 @@ class Refusals(InstallerCase):
         self.assertFalse(self.lib.exists())
 
     def test_missing_listed_file_is_refused(self):
-        for name in ("stage-qa-browser.py", "stage_qa_common.py", "stage-smoke.py"):
+        for name in ("stage-qa-browser.py", "stage_qa_common.py", "stage-smoke.py", "stage_onboarding.py", "install-stage-qa-browser.sh"):
             with self.subTest(name=name):
                 (self.src / "scripts" / name).rename(self.tmp / "moved")
                 result = self.install()

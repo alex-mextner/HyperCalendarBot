@@ -207,7 +207,7 @@ COLD_START_TIMEOUT = re.compile(
 class QaCliTransport:
     """Drives one chat with the stage bot through `qa telegram chat ...`; each call is a short-lived subprocess."""
 
-    SUBCOMMANDS = ("open", "send", "wait", "read")
+    SUBCOMMANDS = ("open", "send", "wait", "read", "click")
 
     def __init__(self, qa_bin, peer, username):
         self.qa_bin = str(qa_bin)
@@ -419,7 +419,7 @@ async def run_cases(cases, transport, scale):
     return results
 
 
-def write_receipt(path, sha, username, results, passed):
+def write_receipt(path, sha, username, results, passed, setup=None):
     record = {
         "sha": sha,
         "bot": username,
@@ -427,6 +427,8 @@ def write_receipt(path, sha, username, results, passed):
         "cases": results,
         "at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
     }
+    if setup is not None:
+        record["setup"] = setup
     tmp = Path(str(path) + ".tmp")
     tmp.write_text(json.dumps(record, indent=2) + "\n")
     tmp.chmod(0o600)  # names, counts and latencies only; the directory is root-only anyway
@@ -480,16 +482,31 @@ def run_command(args, transport_factory):
 
     async def go():
         async with factory() as transport:
-            return await run_cases(cases, transport, args.timeout_scale)
+            setup = None
+            if args.prepare_onboarding:
+                # Trusted fixed UI setup, never an action/selector supplied by PR case data.
+                from stage_onboarding import prepare_onboarding
+
+                def record_setup(progress):
+                    if args.receipt:
+                        write_receipt(
+                            str(args.receipt) + ".setup.json", args.sha, args.username,
+                            [], progress["status"] == "passed", setup=progress,
+                        )
+
+                setup = await prepare_onboarding(transport, record_setup, refusal_errors=(Refused,))
+                if setup["status"] != "passed":
+                    return [], setup
+            return await run_cases(cases, transport, args.timeout_scale), setup
 
     try:
-        results = asyncio.run(go())
+        results, setup = asyncio.run(go())
     except (ConnectionError, OSError) as error:
         print(f"STAGE_SMOKE_UNAVAILABLE {type(error).__name__}: {error}", file=sys.stderr)
         return UNAVAILABLE
-    passed = all(r["ok"] for r in results)
+    passed = (setup is None or setup["status"] == "passed") and all(r["ok"] for r in results)
     if args.receipt:
-        write_receipt(args.receipt, args.sha, args.username, results, passed)
+        write_receipt(args.receipt, args.sha, args.username, results, passed, setup=setup)
     word = "PASSED" if passed else "FAILED"
     print(
         f"STAGE_SMOKE_{word} sha={args.sha} bot=@{args.username} cases={len(results)} failed={sum(not r['ok'] for r in results)}"
@@ -521,6 +538,7 @@ def build_parser():
     run.add_argument("--timeout-scale", type=float, default=1.0)
     run.add_argument("--min-cases", type=int, default=1)
     run.add_argument("--base-cases", type=int)
+    run.add_argument("--prepare-onboarding", action="store_true", help="trusted fixed Stage UI account setup before cases")
     return parser
 
 
