@@ -70,6 +70,7 @@
 import OpenAI from 'openai';
 import { reportTimeout } from '../services/incident/timeout-reporter.ts';
 import { logger } from './logger.ts';
+import { quotaResetHint, zonedQuotaResetAt } from './quota-reset.ts';
 
 const alertLogger = logger.child({ module: 'ai-provider-alert' });
 
@@ -139,16 +140,6 @@ const AUTH_PATTERNS = [
 
 function matchesAny(lowerMessage: string, patterns: string[]): boolean {
   return patterns.some((pattern) => lowerMessage.includes(pattern));
-}
-
-/** Provider-reported quota reset timestamp, preserved verbatim because vendors
- * often omit the timezone. We show what the provider actually promised rather
- * than silently converting it to the server timezone. */
-export function quotaResetHint(message: string): string | null {
-  const match = message.match(
-    /(?:resets?|restored)(?:\s+\w+){0,4}\s+(?:at|on)\s+(\d{4}-\d{2}-\d{2}(?:[ T]\d{2}:\d{2}(?::\d{2})?)?)/i,
-  );
-  return match?.[1] ?? null;
 }
 
 /**
@@ -427,6 +418,7 @@ export interface ProviderIncidentNotice {
   failureClass: 'quota_exhausted' | 'auth_failed' | 'unavailable';
   status: number | null;
   resetHint: string | null;
+  retryAtMs: number;
 }
 export function canSendProviderIncident(): boolean {
   return circuitSender !== null;
@@ -444,8 +436,11 @@ export function sendProviderIncident(notice: ProviderIncidentNotice): boolean | 
     `Провайдер временно исключён, используются доступные резервные варианты.`,
     `Статус: ${notice.status ?? 'соединение'}. Повторных сообщений по этому инциденту не будет.`,
     notice.resetHint
-      ? `Указанный провайдером сброс: <code>${escapeHtml(notice.resetHint)}</code> (часовой пояс как сообщён).`
-      : '',
+      ? `Указанный провайдером сброс: <code>${escapeHtml(notice.resetHint)}</code>${zonedQuotaResetAt(notice.resetHint) === null ? ' (часовой пояс не указан)' : ''}.`
+      : notice.failureClass === 'quota_exhausted'
+        ? 'Время обновления лимита провайдер не сообщил.'
+        : '',
+    `Следующая проверка — не раньше <code>${new Date(notice.retryAtMs).toISOString()}</code> (UTC).`,
     'Флаг снимается только после успешной проверки ответа.',
   ].filter(Boolean);
   return circuitSender(lines.join('\n'));
@@ -750,7 +745,9 @@ function renderProviderAlert(state: OutageState, now: number): string {
     failure?.status ? `HTTP status: ${failure.status}` : 'HTTP status: none (network or client-side failure)',
     `Error: <code>${escapeHtml(truncate(failure?.message ?? '', 300))}</code>`,
     ...(reset
-      ? [`Quota reset: <code>${escapeHtml(reset)}</code> <i>(provider-reported; timezone as supplied)</i>`]
+      ? [
+          `Quota reset: <code>${escapeHtml(reset)}</code> <i>(provider-reported${zonedQuotaResetAt(reset) === null ? '; timezone not supplied' : ''})</i>`,
+        ]
       : []),
     `Do this: ${escapeHtml(actionHint(state.provider, state.failureClass))}`,
     `The chain fell back to the next provider, so users may still be answered.${repeat}`,
@@ -762,7 +759,9 @@ function renderChainAlert(state: OutageState, now: number): string {
     const failureClass = classifyProviderFailure(failure);
     const status = failure.status ? `HTTP ${failure.status}` : 'no HTTP status';
     const reset = failureClass === 'quota_exhausted' ? quotaResetHint(failure.message) : null;
-    const resetSuffix = reset ? `; reset <code>${escapeHtml(reset)}</code>` : '';
+    const resetSuffix = reset
+      ? `; reset <code>${escapeHtml(reset)}</code>${zonedQuotaResetAt(reset) === null ? ' (timezone not supplied)' : ''}`
+      : '';
     return `• <code>${escapeHtml(failure.provider)}</code> — ${CLASS_HEADLINE[failureClass]} (${status})${resetSuffix}: <code>${escapeHtml(truncate(failure.message, 200))}</code>`;
   });
   const actions = chainActions(state.failures);

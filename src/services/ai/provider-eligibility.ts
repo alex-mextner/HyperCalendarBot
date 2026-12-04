@@ -26,6 +26,7 @@
 
 import type { ProviderChainKind } from '../../utils/ai-provider-alert.ts';
 import { logger } from '../../utils/logger.ts';
+import { quotaResetHint, zonedQuotaResetAt } from '../../utils/quota-reset.ts';
 import type { ModelRole } from './model-presets.ts';
 import type { ProviderId } from './provider-ids.ts';
 
@@ -126,24 +127,10 @@ export function retryAfterMs(headers: unknown, now: number): number | null {
   return duration > 0 ? duration : null;
 }
 
-/**
- * The reset time a provider states in its own message, as a duration from now.
- *
- * Converted to a duration deliberately: the timestamp carries no zone, and
- * reading it as UTC when the provider meant something else would bench a
- * provider for hours. A duration that comes out negative or absurd is discarded.
- */
+/** Only a provider timestamp with an explicit zone can determine a cooldown. */
 function statedResetMs(message: string, now: number): number | null {
-  const stated = message.match(
-    /(?:reset|restored)(?:\s+\w+){0,4}\s+(?:at|on)\s+(\d{4}-\d{2}-\d{2}(?:[ T]\d{2}:\d{2}(?::\d{2})?)?)/i,
-  );
-  if (!stated?.[1]) return null;
-  const iso =
-    stated[1].includes('T') || stated[1].includes(' ') ? `${stated[1].replace(' ', 'T')}Z` : `${stated[1]}T00:00:00Z`;
-  const parsed = Date.parse(iso);
-  if (Number.isNaN(parsed)) return null;
-  const duration = parsed - now;
-  return duration > 0 ? duration : null;
+  const at = zonedQuotaResetAt(quotaResetHint(message));
+  return at !== null && at > now ? at - now : null;
 }
 
 /**

@@ -49,10 +49,10 @@ import {
   canSendProviderIncident,
   classifyProviderFailure,
   type ProviderChainKind,
-  quotaResetHint,
   sendProviderIncident,
 } from '../../utils/ai-provider-alert.ts';
 import { logger } from '../../utils/logger.ts';
+import { quotaResetHint, zonedQuotaResetAt } from '../../utils/quota-reset.ts';
 import { reportIfDatabaseBusy } from '../incident/database-busy.ts';
 import { retryAfterMs } from './provider-eligibility.ts';
 import type { ProviderId } from './provider-ids.ts';
@@ -106,21 +106,15 @@ export interface CircuitVerdict {
   status: number | null;
   /** When the provider itself said it recovers; null means "use backoff". */
   retryAtMs: number | null;
-  /** The reset the provider quoted, verbatim (its timezone is unknown). */
+  /** The provider timestamp verbatim; only an explicit timezone can determine a deadline. */
   resetHint: string | null;
 }
-
-/** Only a reset that names its zone is unambiguous enough to schedule on. */
-const ZONED_RESET =
-  /(?:resets?|restored)(?:\s+\w+){0,4}\s+(?:at|on)\s+(\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(?::\d{2})?(?:Z|[+-]\d{2}:\d{2}))/i;
 
 function explicitResetAt(input: CircuitFailureInput, now: number): number | null {
   const header = retryAfterMs(input.headers, now);
   if (header !== null) return now + Math.min(header, MAX_EXPLICIT_RESET_MS);
-  const stated = input.message.match(ZONED_RESET)?.[1];
-  if (!stated) return null;
-  const at = Date.parse(stated.replace(' ', 'T'));
-  return Number.isNaN(at) || at <= now ? null : Math.min(at, now + MAX_EXPLICIT_RESET_MS);
+  const at = zonedQuotaResetAt(quotaResetHint(input.message));
+  return at === null || at <= now ? null : Math.min(at, now + MAX_EXPLICIT_RESET_MS);
 }
 
 /** An aggregate credential delay supersedes the last failed key's own reset. */
@@ -477,6 +471,7 @@ function deliverPendingNotice(key: string): void {
       failureClass: row.failure_class,
       status: row.status,
       resetHint: row.reset_hint,
+      retryAtMs: row.ready_at,
     });
     if (typeof result === 'boolean') finish(result);
     else {
