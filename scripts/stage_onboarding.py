@@ -203,6 +203,10 @@ async def prepare_onboarding(transport, on_progress, *, refusal_errors=(), clock
         setup.status, setup.reason = "failed", str(error)
     except (ConnectionError, OSError):
         setup.status, setup.reason = "failed", "transport_unconfirmed"
+        # Preserve the normal smoke entry point's infrastructure-unavailable exit.
+        # The durable setup evidence still records an uncertain write without replay.
+        setup.snapshot()
+        raise
     else:
         setup.status = "passed"
     return setup.snapshot()

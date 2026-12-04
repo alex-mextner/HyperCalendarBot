@@ -106,6 +106,34 @@ class StageOnboardingRunTests(Base):
         self.assertEqual(progress["setup"]["steps"][-1]["outcome"], "unconfirmed")
         self.assertEqual(len(transcript.calls), 4)
 
+    def test_qa_logged_out_retains_setup_evidence_and_the_unavailable_exit(self):
+        for unavailable_at in [0, 3]:
+            with self.subTest(unavailable_at=unavailable_at):
+                transcript = Transcript(self)
+                transcript.failures[unavailable_at] = 3
+                transcript.overrides[unavailable_at] = {
+                    "ok": False,
+                    "error": "synthetic logged-out QA transport",
+                }
+                code, out, err = self.run_setup(transcript)
+                self.assertEqual(code, smoke.UNAVAILABLE)
+                self.assertEqual(code, 69)
+                self.assertIn("STAGE_SMOKE_UNAVAILABLE", err)
+                self.assertNotIn("STAGE_SMOKE_PASSED", out)
+                self.assertNotIn("STAGE_SMOKE_FAILED", out)
+                self.assertEqual(self.transport.case_sends, [])
+                self.assertFalse(self.receipt.exists())
+                setup_path = self.dir / "receipt.json.setup.json"
+                progress = json.loads(setup_path.read_text())
+                self.assertIs(progress["passed"], False)
+                self.assertEqual(progress["cases"], [])
+                self.assertEqual(progress["setup"]["status"], "failed")
+                self.assertEqual(progress["setup"]["reason"], "transport_unconfirmed")
+                self.assertEqual(progress["setup"]["steps"][-1]["outcome"], "unconfirmed")
+                self.assertEqual(len(transcript.calls), unavailable_at + 1)
+                self.assertNotIn("synthetic logged-out", setup_path.read_text())
+                self.assertEqual(stat.S_IMODE(setup_path.stat().st_mode), 0o600)
+
     def test_nonstage_target_is_refused_before_any_setup_io(self):
         transcript = Transcript(self)
         argv = list(self.argv)

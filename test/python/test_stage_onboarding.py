@@ -139,7 +139,10 @@ class StageOnboardingTests(unittest.TestCase):
     def test_lost_click_process_ack_stops_without_reclick(self):
         transcript = Transcript(self)
         transcript.exceptions[3] = subprocess.TimeoutExpired(["qa", "click"], 85)
-        result = transcript.execute()
+        with self.assertRaises(ConnectionError):
+            transcript.execute()
+        result = transcript.progress[-1]
+        self.assertEqual(result["status"], "failed")
         self.assertEqual(result["reason"], "transport_unconfirmed")
         self.assertEqual(len(transcript.calls), 4)
         self.assertEqual(result["steps"][-1]["outcome"], "unconfirmed")
