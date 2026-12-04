@@ -293,7 +293,7 @@ Set the existing `HYPERCAL_BUN_BIN` operator variable before shipping when the d
 ### Hosted-only ship from a workstation
 
 On a workstation where full verification and image builds belong on other hosts, invoke the normal
-ship with `HYPERCAL_HOSTED_ONLY=1 gh ship <PR> --task GH-<issue>`. The environment setting survives the
+ship with `HYPERCAL_HOSTED_ONLY=1 gh ship <PR> --task '#<issue>'`. The environment setting survives the
 shared ship, canonical-checkout transition and removal of the PR worktree; the exact merged
 `post-ship-deploy.py` reads it. Review, acceptance, CI, Stage QA, release locks and live receipt checks
 are unchanged. Without this setting the existing fallback policy remains in effect. Only `0` and `1`
