@@ -11,6 +11,10 @@
 # language-agnostic security/hygiene + merge layer on top of the repo's own build/test CI.
 
 version: 1
+
+task:
+  backend: github-issues
+  repo: alex-mextner/HyperCalendarBot
 ci:
   enabled: true
   target: .github/workflows

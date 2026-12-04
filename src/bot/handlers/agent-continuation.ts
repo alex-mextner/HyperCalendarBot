@@ -1,6 +1,7 @@
 // src/bot/handlers/agent-continuation.ts
 // Runs the AI on a turn the bot writes for the user (e.g. a pressed confirmation button).
 
+import type { UserRepository } from '../../database/repositories/user.repository.ts';
 import type { User } from '../../database/types.ts';
 import type { CalendarBotAgent } from '../../services/ai/agent.ts';
 import type { AgentContext } from '../../services/ai/types.ts';
@@ -36,4 +37,18 @@ export async function continueWithAgent(
   // Private turns are stored without a chat id, like the logging middleware stores them.
   const chatHistoryId = ctx.conversationLogger.logUserMessage(user.telegram_id, text, groupInfo ? chatId : undefined);
   await deps.agent.run({ ...ctx, chatHistoryId, ...(changedDays && { changedDays }) });
+}
+
+/** The ask_user answer is already saved by chat logging; this hook must not log it again. */
+export function createAiButtonContinuation(
+  deps: AgentContinuationDeps & { userRepo: Pick<UserRepository, 'findByTelegramId'> },
+) {
+  return async (userId: number, chatId: number, text: string, chatHistoryId?: number): Promise<void> => {
+    const user = deps.userRepo.findByTelegramId(userId);
+    if (!user) return;
+    const groupInfo = chatId === user.telegram_id ? undefined : { isGroup: true, groupChatId: chatId };
+    const ctx = deps.buildContext(user, chatId, text, groupInfo);
+    // A later update can replace the factory's per-user latest row while this callback awaits Telegram.
+    await deps.agent.run({ ...ctx, chatHistoryId: chatHistoryId ?? ctx.chatHistoryId });
+  };
 }

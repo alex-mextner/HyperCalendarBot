@@ -5,7 +5,7 @@
 import OpenAI from 'openai';
 import type { AiUsageEvent } from '../../../database/repositories/ai-usage.repository.ts';
 import { type ProviderChainKind, reportProviderFailure } from '../../../utils/ai-provider-alert.ts';
-import { getClaudeCredentialAvailability } from '../claude-credential-pool.ts';
+import { getClaudeCredentialAvailability, isClaudeModelPermissionRejection } from '../claude-credential-pool.ts';
 import { type Admission, type CircuitContext, settleFailure, settleInconclusive } from '../provider-circuit.ts';
 import type { ProviderId } from '../provider-ids.ts';
 import { classifyProviderError } from '../usage-classification.ts';
@@ -103,6 +103,11 @@ export function settleCircuitAfterFailure(
   callerAborted: boolean,
 ): boolean {
   if (callerAborted) {
+    settleInconclusive(admission, { pushBack: false });
+    return false;
+  }
+  // Model permission stays scoped to this model when no credential pool is configured.
+  if (circuit.provider === 'claude' && isClaudeModelPermissionRejection(error)) {
     settleInconclusive(admission, { pushBack: false });
     return false;
   }

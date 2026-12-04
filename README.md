@@ -53,6 +53,8 @@ A Telegram bot that manages your personal and group calendars through natural la
 
 ## Architecture
 
+### Current message pipeline
+
 ```
 Telegram message
       │
@@ -68,17 +70,18 @@ Telegram message
           │
           ▼
 ┌─────────────────────┐
-│   AiAgentLayer      │  ─── CalendarBotAgent (Anthropic SDK, streaming)
+│   AiAgentLayer      │  ─── CalendarBotAgent (configured provider chain, streaming)
 └─────────┬───────────┘
           │
           ▼
      IntentLearner    ─── extracts intent candidate (AI_MODEL) → admin approval
 ```
 
-**Stack:**
+### Current stack
+
 - Runtime: [Bun](https://bun.sh) (no Node.js)
 - Bot framework: [GramIO](https://gramio.dev) + `@gramio/scenes`
-- AI: Anthropic Claude (model configurable via `AI_MODEL` / `AI_FAST_MODEL`)
+- AI: configurable SMART and FAST provider chains (`AI_SMART_CHAIN`, `AI_FAST_CHAIN`) with Anthropic Claude, z.ai, Hugging Face and optional OpenRouter; models are configured per provider
 - Database: `bun:sqlite` WAL mode
 - Queue: BullMQ on Redis
 - Calendar rendering: Playwright
@@ -86,6 +89,45 @@ Telegram message
 - Voice: Kokoro/Silero/Google TTS, Whisper STT; optional calls via Pyrogram + ntgcalls (patched) and Deepgram STT
 - Telegram MTProto (Pyrogram): per-user `/connect_telegram` sessions and the optional service tier
 - Linting: Biome
+
+### Target operation architecture
+
+The [architecture implementation programme](https://github.com/alex-mextner/HyperCalendarBot/issues/1062) keeps the modular monolith and the existing stack. This diagram describes the migration target. Shared durable operation records, transactional outbox delivery and mandatory sender policy are tracked migration work; the [4 December revision](docs/plans/2026-12-04-architecture-reliability.md) distinguishes existing safeguards, repairs and remaining gaps.
+
+```mermaid
+flowchart TD
+    Telegram["Telegram commands and buttons"] --> Operations
+    Intents["Approved intents"] --> Operations
+    AI["AI tools"] --> Operations
+    GoogleInput["Google changes"] --> Operations
+    Operations["Application operations and authorization"]
+
+    subgraph Transaction["One SQLite transaction"]
+        direction LR
+        Calendar["Calendar and reminder state"]
+        Result["Operation identity and result"]
+        Outbox["Required integration effects"]
+    end
+
+    Operations --> Calendar
+    Operations --> Result
+    Operations --> Outbox
+    Outbox --> Dispatcher["Outbox dispatcher"]
+    Dispatcher --> Queue["BullMQ and Redis"]
+    Queue --> GoogleWorker["Google worker"]
+    Queue --> TelegramWorker["Telegram worker"]
+    Queue --> ReminderWorker["Reminder delivery"]
+```
+
+The transaction commits local state and the obligation to perform each external effect together. Workers make external calls afterward and persist their results in subsequent transactions; the database transaction never waits on a network request.
+
+- Commands, buttons, intents and AI tools use the same application operation and permission checks. The authenticated initiator, calendar owner, requested sender and reply destination remain distinct.
+- Each operation and effect keeps its identity through retries and restarts. Dispatch leases, retry counts and operation age are bounded; queue acceptance and external completion are separate states.
+- A worker acknowledges only the version it sent. A delayed success cannot mark a newer edit synchronized, and external event IDs remain available until deletion is confirmed.
+- Delivery records the actual sender and distinguishes service acceptance, definite failure, a required reconnection and an unknown result. An unknown result does not authorize another send or a different sender.
+- User confirmations reflect committed, pending, synchronized and uncertain work. Administrator quota reports identify the affected account and the [observed fallback outcome](https://github.com/alex-mextner/HyperCalendarBot/issues/1061), without exposing credential values or sending account diagnostics to ordinary users.
+
+See the [implementation order and linked follow-ups](https://github.com/alex-mextner/HyperCalendarBot/issues/1062) and the [Google push recovery contract](docs/reference/google-push-recovery.md).
 
 ## Quick Start
 
@@ -104,6 +146,24 @@ bun install
 ### Configure
 
 Copy `.env.example` to `.env` and fill in the values. The example file contains descriptions for all options.
+
+#### Administrator quota reports
+
+Optional account labels make [quota and fallback reports](https://github.com/alex-mextner/HyperCalendarBot/issues/1061) identify the credential that actually failed:
+
+| Optional metadata | Credential identified |
+| --- | --- |
+| `CLAUDE_ACCOUNT_EMAIL` | `CLAUDE_API_TOKEN`, original slot #1 |
+| `CLAUDE_ACCOUNT_EMAIL2` | `CLAUDE_API_TOKEN2`, original slot #2 |
+| `ZAI_ACCOUNT_EMAIL` | `ZAI_API_KEY`, slot #1 |
+| `HF_ACCOUNT_EMAIL` | `HF_TOKEN`, slot #1 |
+| `OPENROUTER_ACCOUNT_EMAIL` | `OPENROUTER_API_KEY`, slot #1 |
+
+Set these values only to already known account emails. The bot does not look them up or infer them from credentials. When a label is absent or invalid, the report uses the original configuration slot; removing the first Claude credential does not renumber the second. Reports never include an API key or its fragments. The displayed route contains the transport protocol and a sanitized hostname, without URL credentials, path or query.
+
+Account diagnostics go only to a valid `BOT_ADMIN_ID` private chat. If that destination is absent or invalid, the bot does not redirect the report to a user or group. One notice groups the newly failed accounts in the first bounded request round and reports the actual fallback provider, model and account that returned a usable response, or an unconfirmed or unavailable fallback. A provider response does not by itself confirm a calendar change or invitation delivery.
+
+The durable incident suppresses repeated notices across retries and restarts. An uncertain Telegram acknowledgement is retained as uncertain instead of blindly resending. A provider-supplied reset time is shown with its timezone when known; an unknown reset remains unknown. A retry cooldown is not a guaranteed quota renewal, and a timer alone does not prove recovery.
 
 ### Run
 
@@ -144,8 +204,7 @@ venv/bin/python scripts/pyrogram-auth.py
 
 ```bash
 bun run src/index.ts     # start the bot
-bun test test/<one>.test.ts   # one test file; the full suite (~1700 tests, ~93% coverage) and
-                              # coverage run on CI or the server (server-run) — AGENTS.md § Heavy work runs on the server
+bun test test/<one>.test.ts   # run one test file
 bun run lint             # Biome lint check
 bun run lint:fix         # auto-fix lint issues
 bun run format           # format with Biome
@@ -193,9 +252,10 @@ Once the upstream PR is merged, remove the patch/override and bump the version.
 
 ## Testing
 
+For owner/agent workflows, follow [Test placement and heavy work](AGENTS.md#test-placement-and-heavy-work): full suites, coverage, adversarial and mutation tests run only in established CI or an authorized RunPod workflow. Owner/agent local checks are limited to one bounded test file; manual SSH/server full-suite runs are not a fallback. This placement policy is scoped to the managed owner/agent workflow, not a restriction on contributors' own development environments.
+
 ```bash
-bun test test/services/intent/intent-learner.test.ts       # single file (the local limit)
-# all tests / coverage: CI or the server (server-run) — AGENTS.md § Heavy work runs on the server
+bun test test/services/intent/intent-learner.test.ts       # single-file example
 ```
 
 TDD is required: write a failing test first, confirm it fails for the right reason, then implement.

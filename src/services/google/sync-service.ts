@@ -22,6 +22,14 @@ import {
   localToGoogle,
 } from './event-mapper.ts';
 import {
+  byCreatedThenId,
+  LinkedGoogleCopies,
+  localFieldsFromLinkedCopy,
+  mayPullLinkedCopy,
+  reconcileKeepReason,
+  skipOwnerPull,
+} from './google-copy-policy.ts';
+import {
   handleParticipantChange,
   handleParticipantDelete,
   type ParticipantHandlerDeps,
@@ -75,7 +83,7 @@ interface PullStats {
   participantCopiesDeleted: number;
   /** Tombstones of events the bot has no live row for (its own deletions echoing back, foreign events). */
   unmatchedTombstones: number;
-  /** Copies the bot pushed that were read as changed; their edits are not read back (#224). */
+  /** Marked copies without a matching link in this user's calendar; never imported by their marker alone. */
   botCopiesSkipped: number;
 }
 
@@ -99,16 +107,6 @@ type GoogleDeleteReason = 'cancelled_in_google' | 'absent_in_full_list' | 'occur
 
 /** A reconcile never removes more than half of a calendar's linked events at once once this many are missing. */
 const RECONCILE_REFUSE_MIN = 3;
-
-/** Oldest first; an equal creation time falls back to the id. Plain code-unit order, not the locale's, so every machine picks the same copy. */
-function byCreatedThenId(a: calendar_v3.Schema$Event, b: calendar_v3.Schema$Event): number {
-  return compareText(a.created ?? '', b.created ?? '') || compareText(a.id ?? '', b.id ?? '');
-}
-
-function compareText(a: string, b: string): number {
-  if (a === b) return 0;
-  return a < b ? -1 : 1;
-}
 
 const DAY_MS = 86_400_000;
 
@@ -175,14 +173,6 @@ function occurrenceOriginalStart(series: CalendarEvent, time: GoogleEvent['origi
   return onDay ? new Date(onDay.occurrence_start).toISOString() : null;
 }
 
-/** Why a reconcile must keep a row (counted), or null when the read proves its Google copy gone. */
-function reconcileKeepReason(event: CalendarEvent, readStartedAt: number): 'pending' | 'fresh' | null {
-  if (event.sync_status === 'pending_push') return 'pending';
-  // A margin: stored sync times can be second-precise while the read start is not.
-  if (storedInstantMs(event.last_synced_at ?? event.created_at) > readStartedAt - 5000) return 'fresh';
-  return null;
-}
-
 function countKeptEvent(result: ReconcileResult, reason: 'pending' | 'fresh'): void {
   if (reason === 'pending') result.skippedPending++;
   else result.skippedFresh++;
@@ -211,7 +201,9 @@ function reconcileLooksWrong(listedCount: number, goneCount: number, trackedCoun
   return emptyRead || (goneCount >= RECONCILE_REFUSE_MIN && goneCount * 2 > trackedCount);
 }
 
+/** Equivalent timestamp spellings do not change a linked timed event's local representation. */
 export class SyncService {
+  private linkedCopies: LinkedGoogleCopies;
   constructor(
     private db: Database,
     private eventRepo: EventRepository,
@@ -222,7 +214,9 @@ export class SyncService {
     private participantSyncRepo?: ParticipantGoogleSyncRepository,
     private changeNotifier?: EventChangeNotifier,
     private participantHandlerDeps?: ParticipantHandlerDeps,
-  ) {}
+  ) {
+    this.linkedCopies = new LinkedGoogleCopies(eventRepo, participantSyncRepo);
+  }
 
   /**
    * A full read of the calendar: imports what the bot does not have yet and stores the sync token the
@@ -237,6 +231,8 @@ export class SyncService {
     opts: { removeAbsent: boolean } = { removeAbsent: false },
   ): Promise<number> {
     const readStartedAt = Date.now();
+    const cal = this.calendarRepo.getCalendarByGoogleId(userId, calendarId);
+    const primaryCalendar = cal?.is_primary === 1;
     const live = new Set<string>();
     let pageToken: string | undefined;
     let nextSyncToken: string | null = null;
@@ -245,11 +241,18 @@ export class SyncService {
     do {
       const result = await api.listEvents(calendarId, { pageToken });
 
+      const notifications: (() => Promise<void>)[] = [];
       const insertBatch = this.db.transaction(() => {
         for (const gEvent of result.events) {
           if (gEvent.status === 'cancelled') continue;
           if (gEvent.id) live.add(gEvent.id);
-          if (gEvent.extendedProperties?.private?.[BOT_EVENT_MARKER]) continue;
+          if (gEvent.extendedProperties?.private?.[BOT_EVENT_MARKER]) {
+            if (this.linkedCopies.isLinkedBotCopy(userId, calendarId, gEvent, primaryCalendar)) {
+              const notify = this.applyPulledEvent(userId, calendarId, gEvent, primaryCalendar);
+              if (notify) notifications.push(notify);
+            }
+            continue;
+          }
 
           const local = googleToLocal(gEvent as GoogleEvent, userId, calendarId);
           this.eventRepo.insertSyncedEvent({
@@ -271,12 +274,12 @@ export class SyncService {
         }
       });
       insertBatch();
+      for (const notify of notifications) await notify();
 
       pageToken = result.nextPageToken ?? undefined;
       nextSyncToken = result.nextSyncToken;
     } while (pageToken);
 
-    const cal = this.calendarRepo.getCalendarByGoogleId(userId, calendarId);
     syncLogger.info({ userId, calendarId, totalImported }, 'Initial sync completed');
     if (opts.removeAbsent) {
       await this.removeEventsAbsentFromList(
@@ -332,10 +335,13 @@ export class SyncService {
         for (const gEvent of result.events) {
           if (gEvent.status === 'cancelled') {
             await this.handleDeletedEvent(userId, calendarId, gEvent as GoogleEvent, primaryCalendar, stats);
-          } else if (gEvent.extendedProperties?.private?.[BOT_EVENT_MARKER]) {
+          } else if (
+            gEvent.extendedProperties?.private?.[BOT_EVENT_MARKER] &&
+            !this.linkedCopies.isLinkedBotCopy(userId, calendarId, gEvent, primaryCalendar)
+          ) {
             stats.botCopiesSkipped++;
           } else {
-            await this.handleUpdatedOrNewEvent(userId, calendarId, gEvent as GoogleEvent);
+            await this.handleUpdatedOrNewEvent(userId, calendarId, gEvent, primaryCalendar);
           }
         }
 
@@ -571,7 +577,7 @@ export class SyncService {
     if (
       !participantSync ||
       !this.participantHandlerDeps ||
-      !this.isCopyInCalendar(participantSync, calendarId, primaryCalendar)
+      !this.linkedCopies.isCopyInCalendar(participantSync, calendarId, primaryCalendar)
     ) {
       return false;
     }
@@ -581,16 +587,6 @@ export class SyncService {
     await handleParticipantDelete(userId, participantSync, this.participantHandlerDeps);
     stats.participantCopiesDeleted++;
     return true;
-  }
-
-  /**
-   * Whether a participant's linked copy lives in the calendar being read. Participant copies go to
-   * `primary` (pushParticipantEvent), which the user's primary calendar owns, the same alias rule as
-   * GOOGLE_CALENDAR_OWNS_SQL for the user's own events.
-   */
-  private isCopyInCalendar(copy: ParticipantGoogleSync, calendarId: string, primaryCalendar: boolean): boolean {
-    const copyCalendar = copy.google_calendar_id;
-    return copyCalendar === calendarId || (primaryCalendar && (!copyCalendar || copyCalendar === 'primary'));
   }
 
   /** The durable receipt of a deletion read from Google: `reason` plus what the case adds. */
@@ -770,24 +766,34 @@ export class SyncService {
     return result;
   }
 
-  private async handleUpdatedOrNewEvent(userId: number, calendarId: string, gEvent: GoogleEvent): Promise<void> {
-    const local = googleToLocal(gEvent, userId, calendarId);
-
-    const applyUpdate = this.db.transaction((): PendingNotification => {
-      const existing = this.eventRepo.findByGoogleEventId(userId, calendarId, local.google_event_id);
-      return existing
-        ? this.applyPulledUpdate(existing, userId, calendarId, gEvent, local)
-        : this.applyPulledNewEvent(userId, calendarId, gEvent, local);
-    });
-    const notify = applyUpdate();
+  private async handleUpdatedOrNewEvent(
+    userId: number,
+    calendarId: string,
+    gEvent: calendar_v3.Schema$Event,
+    primaryCalendar: boolean,
+  ): Promise<void> {
+    const notify = this.db.transaction(() => this.applyPulledEvent(userId, calendarId, gEvent, primaryCalendar))();
     if (notify) await notify();
+  }
+
+  private applyPulledEvent(
+    userId: number,
+    calendarId: string,
+    gEvent: calendar_v3.Schema$Event,
+    primaryCalendar: boolean,
+  ): PendingNotification {
+    const local = googleToLocal(gEvent, userId, calendarId);
+    const existing = this.eventRepo.findByGoogleEventId(userId, calendarId, local.google_event_id, { primaryCalendar });
+    return existing
+      ? this.applyPulledUpdate(existing, userId, gEvent, local)
+      : this.applyPulledNewEvent(userId, calendarId, gEvent, local, primaryCalendar);
   }
 
   /** Pull-side conflict between a pending local push and a newer Google copy; Google wins unless local is newer. */
   private resolvePullConflict(
     existing: CalendarEvent,
     userId: number,
-    gEvent: GoogleEvent,
+    gEvent: calendar_v3.Schema$Event,
     local: LocalEventFromGoogle,
   ): { keepLocal: true } | { keepLocal: false; notification: PendingNotification } {
     const winner = this.resolveConflict(existing, gEvent.updated ?? '');
@@ -812,33 +818,36 @@ export class SyncService {
   private applyPulledUpdate(
     existing: CalendarEvent,
     userId: number,
-    calendarId: string,
-    gEvent: GoogleEvent,
+    gEvent: calendar_v3.Schema$Event,
     local: LocalEventFromGoogle,
   ): PendingNotification {
+    const marked = Boolean(gEvent.extendedProperties?.private?.[BOT_EVENT_MARKER]);
+    if (skipOwnerPull(existing, gEvent)) return null;
+    const pulled = marked ? localFieldsFromLinkedCopy(existing, local, gEvent) : local;
+    const snapshot = snapshotFromCalendarEvent(existing);
+    const changes = computeEventDiff(snapshot, snapshotFromGoogleLocal(pulled));
     let conflictNotification: PendingNotification = null;
     if (existing.sync_status === 'pending_push') {
-      const conflict = this.resolvePullConflict(existing, userId, gEvent, local);
+      const conflict = this.resolvePullConflict(existing, userId, gEvent, pulled);
       if (conflict.keepLocal) return null;
       conflictNotification = conflict.notification;
     }
 
-    const snapshot = snapshotFromCalendarEvent(existing);
-
     this.eventRepo.updateSyncFields(existing.id, {
-      google_etag: local.google_etag ?? undefined,
+      google_etag: pulled.google_etag ?? undefined,
       sync_status: 'synced',
       last_synced_at: new Date().toISOString(),
     });
+    if (marked && changes.length === 0) return conflictNotification;
     this.eventRepo.update(existing.id, userId, {
-      title: local.title,
-      description: local.description,
-      start_at: local.start_at,
-      end_at: local.end_at,
-      all_day: local.all_day,
-      timezone: local.timezone,
-      location: local.location,
-      recurrence_rule: local.recurrence_rule,
+      title: pulled.title,
+      description: pulled.description,
+      start_at: pulled.start_at,
+      end_at: pulled.end_at,
+      all_day: pulled.all_day,
+      timezone: pulled.timezone,
+      location: pulled.location,
+      recurrence_rule: pulled.recurrence_rule,
     });
     this.syncRepo.logSync({
       user_id: userId,
@@ -848,10 +857,9 @@ export class SyncService {
       action: 'update',
     });
 
-    const changes = computeEventDiff(snapshot, snapshotFromGoogleLocal(local));
     const changeNotifier = this.changeNotifier;
     if (changes.length > 0 && changeNotifier) {
-      const updatedEvent = this.eventRepo.findByGoogleEventId(userId, calendarId, local.google_event_id);
+      const updatedEvent = this.eventRepo.findById(existing.id, userId);
       if (!updatedEvent) return null;
       return async () => {
         if (conflictNotification) await conflictNotification();
@@ -864,11 +872,15 @@ export class SyncService {
   private applyPulledNewEvent(
     userId: number,
     calendarId: string,
-    gEvent: GoogleEvent,
+    gEvent: calendar_v3.Schema$Event,
     local: LocalEventFromGoogle,
+    primaryCalendar: boolean,
   ): PendingNotification {
     const participantSync = this.participantSyncRepo?.getByUserAndGoogleEventId(userId, local.google_event_id);
-    if (participantSync) return this.notificationForParticipantCopy(userId, gEvent, local, participantSync);
+    if (participantSync) {
+      if (!this.linkedCopies.isCopyInCalendar(participantSync, calendarId, primaryCalendar)) return null;
+      return this.notificationForParticipantCopy(userId, gEvent, local, participantSync);
+    }
 
     this.eventRepo.insertSyncedEvent({
       user_id: userId,
@@ -897,7 +909,7 @@ export class SyncService {
   /** The pulled event is a participant's copy of someone else's event: it is never inserted as an own event. */
   private notificationForParticipantCopy(
     userId: number,
-    gEvent: GoogleEvent,
+    gEvent: calendar_v3.Schema$Event,
     local: LocalEventFromGoogle,
     participantSync: ParticipantGoogleSync,
   ): PendingNotification {
@@ -909,9 +921,27 @@ export class SyncService {
       return null;
     }
     const masterEvent = this.eventRepo.findByIdUnfiltered(participantSync.event_id);
+    const masterSync = this.eventRepo.findGoogleSyncState(participantSync.event_id);
     const deps = this.participantHandlerDeps;
-    if (!masterEvent || !deps) return null;
-    return () => handleParticipantChange(userId, masterEvent, local, deps);
+    if (!masterEvent || !masterSync || !deps) return null;
+    if (
+      participantSync.sync_status === 'push_failed' ||
+      (gEvent.extendedProperties?.private?.[BOT_EVENT_MARKER] &&
+        !mayPullLinkedCopy(masterSync, gEvent, participantSync))
+    )
+      return null;
+    if (gEvent.etag && gEvent.etag === participantSync.google_etag) return null;
+    const pulled = gEvent.extendedProperties?.private?.[BOT_EVENT_MARKER]
+      ? localFieldsFromLinkedCopy(masterEvent, local, gEvent)
+      : local;
+    if (computeEventDiff(snapshotFromCalendarEvent(masterEvent), snapshotFromGoogleLocal(pulled)).length === 0) {
+      deps.participantSyncRepo.updateSyncFields(userId, masterEvent.id, {
+        google_etag: pulled.google_etag ?? undefined,
+        last_synced_at: new Date().toISOString(),
+      });
+      return null;
+    }
+    return () => handleParticipantChange(userId, masterEvent, pulled, deps);
   }
 
   /**

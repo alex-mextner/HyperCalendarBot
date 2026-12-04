@@ -76,6 +76,7 @@ const ErrorSchema = z.object({
 
 const SuccessStringCodec = jsonStringCodec(SuccessSchema);
 const ErrorStringCodec = jsonStringCodec(ErrorSchema);
+const AuthFrameStringCodec = jsonStringCodec(z.union([SendCodeSchema, SignInSchema, ErrorSchema]));
 
 // --- Result types ---
 
@@ -169,6 +170,40 @@ function parseResult(stdout: string, stderr: string, exitCode: number): BridgeRe
   };
 }
 
+/** Auth frames describe one response while the Python process may still be waiting for input. */
+function parseAuthFrame(line: string): BridgeResult {
+  const parsed = AuthFrameStringCodec.safeParse(line.trim());
+  if (!parsed.success) {
+    return { success: false, error: 'UNEXPECTED', message: 'Bridge returned an invalid auth response' };
+  }
+  if (!('error' in parsed.data)) return { success: true, data: parsed.data };
+  return {
+    success: false,
+    error: parsed.data.error,
+    message: parsed.data.message ?? parsed.data.error,
+    ...(parsed.data.reason !== undefined && { reason: parsed.data.reason }),
+    ...(parsed.data.retry_after !== undefined && { retryAfter: parsed.data.retry_after }),
+  };
+}
+
+/** OTP/2FA replies may contain a status or an error, never another code-request frame. */
+function parseAuthReply(line: string): BridgeResult {
+  const result = parseAuthFrame(line);
+  if (!result.success || 'status' in result.data) return result;
+  return { success: false, error: 'UNEXPECTED', message: 'Bridge returned an invalid auth response' };
+}
+
+/** Decode the first frame without changing the owning auth run. */
+function parseAuthStartFrame(line: string): BridgeError | { success: true; phoneCodeHash: string } {
+  const result = parseAuthFrame(line);
+  if (!result.success) return result;
+  const phoneCodeHash = 'phone_code_hash' in result.data ? result.data.phone_code_hash : undefined;
+  if (!phoneCodeHash) {
+    return { success: false, error: 'UNEXPECTED', message: 'No phone_code_hash in output' };
+  }
+  return { success: true, phoneCodeHash };
+}
+
 /** SHA-256 hex of a phone number (for logging without leaking the number). */
 function phoneHash(phone: string): string {
   return createHash('sha256').update(phone).digest('hex');
@@ -240,19 +275,38 @@ interface AuthHandle {
   kill(): void;
 }
 
-/** In-memory map: userId → live auth process handle */
-const liveAuthHandles = new Map<number, AuthHandle>();
+/** Ownership begins before the first Python reply, so pending startups can also be cancelled. */
+interface AuthRun {
+  handle?: AuthHandle;
+  cancel(): void;
+}
+
+const liveAuthRuns = new Map<number, AuthRun>();
 
 function getLiveAuthHandle(userId: number): AuthHandle | undefined {
-  return liveAuthHandles.get(userId);
+  return liveAuthRuns.get(userId)?.handle;
 }
 
 function removeLiveAuthHandle(userId: number): void {
-  const handle = liveAuthHandles.get(userId);
-  if (handle) {
-    handle.kill();
-    liveAuthHandles.delete(userId);
-  }
+  liveAuthRuns.get(userId)?.cancel();
+}
+
+type AuthStopReason = 'AUTH_CANCELLED' | 'AUTH_TIMEOUT';
+
+function stoppedAuthResult(error: AuthStopReason): BridgeError {
+  return {
+    success: false,
+    error,
+    message: error === 'AUTH_TIMEOUT' ? 'Authentication timed out' : 'Authentication was cancelled or superseded',
+  };
+}
+
+function spawnAuthProcess(phone: string, sessionPath: string) {
+  return Bun.spawn([PYTHON_PATH, CONNECT_SCRIPT, 'send_and_sign', '--phone', phone, '--session_path', sessionPath], {
+    stdout: 'pipe',
+    stderr: 'pipe',
+    stdin: 'pipe',
+  });
 }
 
 /**
@@ -266,20 +320,44 @@ async function spawnSendAndSign(
 ): Promise<BridgeResult & { handle?: AuthHandle }> {
   bridgeLogger.info({ phoneMask: `+***${phone.slice(-4)}` }, 'Spawning send_and_sign process');
 
-  // Kill any previous handle for this user
   removeLiveAuthHandle(userId);
 
-  const proc = Bun.spawn(
-    [PYTHON_PATH, CONNECT_SCRIPT, 'send_and_sign', '--phone', phone, '--session_path', sessionPath],
-    {
-      stdout: 'pipe',
-      stderr: 'pipe',
-      stdin: 'pipe',
+  let proc: ReturnType<typeof spawnAuthProcess> | undefined;
+  let timeout: ReturnType<typeof setTimeout> | undefined;
+  let stopReason: AuthStopReason | undefined;
+  let pendingReplies = 1;
+  const run: AuthRun = {
+    cancel() {
+      stopReason = 'AUTH_CANCELLED';
+      stop();
     },
-  );
+  };
+  /** A completed or cancelled login may release only its own reservation. */
+  function release(): void {
+    if (liveAuthRuns.get(userId) === run) liveAuthRuns.delete(userId);
+  }
+  function stop(releaseOwnership = true): void {
+    clearTimeout(timeout);
+    if (releaseOwnership) release();
+    proc?.kill();
+  }
+  function finishStoppedStartup(reason: AuthStopReason): BridgeError {
+    release();
+    return stoppedAuthResult(reason);
+  }
+  liveAuthRuns.set(userId, run);
+
+  try {
+    proc = spawnAuthProcess(phone, sessionPath);
+  } catch {
+    stop();
+    return { success: false, error: 'UNEXPECTED', message: 'Failed to start auth process' };
+  }
+  const authProcess = proc;
 
   const startedAt = performance.now();
-  const timeout = setTimeout(() => {
+  timeout = setTimeout(() => {
+    if (liveAuthRuns.get(userId) !== run) return;
     reportTimeout({
       kind: 'mtproto_bridge',
       elapsedMs: performance.now() - startedAt,
@@ -287,12 +365,14 @@ async function spawnSendAndSign(
       // The flow waits for the user to type the login code: expiry means they walked away, nothing failed.
       recovered: true,
     });
-    proc.kill();
-    liveAuthHandles.delete(userId);
+    stopReason = 'AUTH_TIMEOUT';
+    run.handle = undefined;
+    // An in-flight reply retains ownership until it finishes, so a newer login can supersede the timeout.
+    stop(pendingReplies === 0);
   }, AUTH_FLOW_TIMEOUT_MS);
 
   // Read the first line from stdout (phone_code_hash JSON)
-  const reader = proc.stdout.getReader();
+  const reader = authProcess.stdout.getReader();
   let firstLine = '';
 
   try {
@@ -303,30 +383,18 @@ async function spawnSendAndSign(
       if (firstLine.includes('\n')) break;
     }
   } catch {
-    clearTimeout(timeout);
-    proc.kill();
+    if (stopReason) return finishStoppedStartup(stopReason);
+    stop();
     return { success: false, error: 'UNEXPECTED', message: 'Failed to read send_code output' };
   }
+  if (stopReason) return finishStoppedStartup(stopReason);
 
-  const line = firstLine.split('\n')[0]!.trim();
-  const parsed = SuccessStringCodec.safeParse(line);
-  if (!parsed.success) {
-    clearTimeout(timeout);
-    // Maybe it's an error JSON
-    const errParsed = ErrorStringCodec.safeParse(line);
-    if (errParsed.success) {
-      return { success: false, error: errParsed.data.error, message: errParsed.data.message ?? errParsed.data.error };
-    }
-    proc.kill();
-    return { success: false, error: 'UNEXPECTED', message: 'Unparseable send_code output' };
+  const firstFrame = parseAuthStartFrame(firstLine.split('\n')[0]!.trim());
+  if (!firstFrame.success) {
+    stop();
+    return firstFrame;
   }
-
-  const phoneCodeHash = (parsed.data as { phone_code_hash?: string }).phone_code_hash;
-  if (!phoneCodeHash) {
-    clearTimeout(timeout);
-    proc.kill();
-    return { success: false, error: 'UNEXPECTED', message: 'No phone_code_hash in output' };
-  }
+  const { phoneCodeHash } = firstFrame;
 
   // Buffer for partial reads — stdout may deliver multiple lines at once or split across reads
   let readBuffer = firstLine.includes('\n') ? firstLine.split('\n').slice(1).join('\n') : '';
@@ -346,55 +414,72 @@ async function spawnSendAndSign(
 
   /** Write a line to stdin and read the response line from stdout. */
   async function sendAndRead(input: string): Promise<BridgeResult> {
-    proc.stdin.write(`${input}\n`);
-    await proc.stdin.flush();
-    const line = await readNextLine();
-    if (!line) return { success: false, error: 'UNEXPECTED', message: 'Process closed stdout' };
-    return parseResult(line, '', 0);
+    if (stopReason) return stoppedAuthResult(stopReason);
+    try {
+      authProcess.stdin.write(`${input}\n`);
+      await authProcess.stdin.flush();
+      const line = await readNextLine();
+      if (stopReason) return stoppedAuthResult(stopReason);
+      if (!line) return { success: false, error: 'UNEXPECTED', message: 'Process closed stdout' };
+      return parseAuthReply(line);
+    } catch {
+      if (stopReason) return stoppedAuthResult(stopReason);
+      // Keep ownership until finalize observes exit; a replacement must still be able to cancel this result.
+      clearTimeout(timeout);
+      authProcess.kill();
+      return { success: false, error: 'UNEXPECTED', message: 'Failed to exchange auth response' };
+    }
   }
 
   /** Close stdin, wait for process exit, clean up. */
   async function finalize(): Promise<void> {
     clearTimeout(timeout);
-    liveAuthHandles.delete(userId);
     try {
-      proc.stdin.end();
+      authProcess.stdin.end();
     } catch {
       /* already closed */
     }
-    await proc.exited;
+    await authProcess.exited;
+    release();
   }
 
   const handle: AuthHandle = {
     phoneCodeHash,
     async submitCode(code: string): Promise<BridgeResult> {
-      const result = await sendAndRead(code);
-      // If 2fa_required, keep the process alive for submitPassword
-      if (result.success && result.data && 'status' in result.data && result.data.status === '2fa_required') {
-        return result;
+      pendingReplies++;
+      try {
+        const result = await sendAndRead(code);
+        // If 2fa_required, keep the process alive for submitPassword.
+        if (result.success && result.data && 'status' in result.data && result.data.status === '2fa_required') {
+          return result;
+        }
+        // For ok, error, or anything else — process will exit.
+        await finalize();
+        return stopReason ? stoppedAuthResult(stopReason) : result;
+      } finally {
+        pendingReplies--;
       }
-      // For ok, error, or anything else — process will exit
-      await finalize();
-      return result;
     },
     async submitPassword(password: string): Promise<BridgeResult> {
-      const result = await sendAndRead(password);
-      // PASSWORD_INVALID — process stays alive for retry
-      if (!result.success && result.error === 'PASSWORD_INVALID') {
-        return result;
+      pendingReplies++;
+      try {
+        const result = await sendAndRead(password);
+        // PASSWORD_INVALID — process stays alive for retry.
+        if (!result.success && result.error === 'PASSWORD_INVALID') {
+          return result;
+        }
+        // ok or fatal error — process exits.
+        await finalize();
+        return stopReason ? stoppedAuthResult(stopReason) : result;
+      } finally {
+        pendingReplies--;
       }
-      // ok or fatal error — process exits
-      await finalize();
-      return result;
     },
-    kill() {
-      clearTimeout(timeout);
-      liveAuthHandles.delete(userId);
-      proc.kill();
-    },
+    kill: () => run.cancel(),
   };
 
-  liveAuthHandles.set(userId, handle);
+  pendingReplies--;
+  run.handle = handle;
   return { success: true, data: { phone_code_hash: phoneCodeHash }, handle };
 }
 

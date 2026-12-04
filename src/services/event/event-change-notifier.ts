@@ -1,15 +1,18 @@
 import type { Queue } from 'bullmq';
 import { type Lang, t } from '../../config/constants.ts';
 import type { EditProposalRepository } from '../../database/repositories/edit-proposal.repository.ts';
+import type { EventRepository } from '../../database/repositories/event.repository.ts';
 import type { InvitationRepository } from '../../database/repositories/invitation.repository.ts';
 import type { ParticipantRepository } from '../../database/repositories/participant.repository.ts';
 import type { ParticipantGoogleSyncRepository } from '../../database/repositories/participant-google-sync.repository.ts';
 import type { CalendarEvent } from '../../database/types.ts';
+import { allDayCalendarDate, getDayRangeUtc } from '../../utils/date.ts';
 import { logger } from '../../utils/logger.ts';
 import type { FieldChange } from '../google/change-detection.ts';
 import { formatChanges, getSharedChanges, hasTimeChange } from '../google/change-detection.ts';
 import type { GoogleSyncJobData } from '../google/sync-queue.ts';
 import type { ReminderMaterializer } from '../notification/materializer.ts';
+import { expandRecurrence } from './recurrence.ts';
 
 export type ChangeSource = 'bot' | 'google_sync' | 'proposal_accept';
 
@@ -20,6 +23,7 @@ export interface ChangeNotifierOptions {
 }
 
 export interface EventChangeNotifierDeps {
+  eventRepo: Pick<EventRepository, 'getExceptions'>;
   participantRepo: ParticipantRepository;
   editProposalRepo: EditProposalRepository;
   participantSyncRepo: ParticipantGoogleSyncRepository;
@@ -29,6 +33,14 @@ export interface EventChangeNotifierDeps {
   notifyUser: (userId: number, text: string) => Promise<void>;
   editMessage: (chatId: number, messageId: number, text: string) => Promise<void>;
   getUserLang: (userId: number) => Lang;
+}
+
+/** All-day storage permits floating UTC dates and local-midnight instants; include both forms of today. */
+function reminderWindowStart(event: Pick<CalendarEvent, 'all_day' | 'timezone'>, now: number): string {
+  if (!event.all_day) return new Date(now).toISOString();
+  const localStart = getDayRangeUtc(new Date(now), event.timezone).start;
+  const floatingStart = `${allDayCalendarDate(localStart, event.timezone)}T00:00:00.000Z`;
+  return new Date(Math.min(Date.parse(localStart), Date.parse(floatingStart))).toISOString();
 }
 
 export class EventChangeNotifier {
@@ -44,6 +56,14 @@ export class EventChangeNotifier {
     const { event, changes, source, skipProposalExpiry, excludeUserIds } = params;
     if (event.owner_type !== 'user') return;
 
+    if (
+      source === 'google_sync' &&
+      (hasTimeChange(changes) ||
+        changes.some((change) => change.field === 'recurrence_rule' || change.field === 'timezone'))
+    ) {
+      this.rematerializeGoogleReminders(event);
+    }
+
     const sharedChanges = getSharedChanges(changes);
     if (sharedChanges.length === 0) return;
 
@@ -51,6 +71,13 @@ export class EventChangeNotifier {
     const active = participants.filter(
       (p) => p.status !== 'declined' && p.user_id !== event.user_id && !excludeUserIds?.includes(p.user_id),
     );
+
+    // Reserve existing copies before any await: their old content is not a baseline for a new proposal.
+    for (const participant of active) {
+      if (this.deps.participantSyncRepo.getByUserAndEvent(participant.user_id, event.id)) {
+        this.deps.participantSyncRepo.updateSyncFields(participant.user_id, event.id, { sync_status: 'pending_push' });
+      }
+    }
 
     if (!skipProposalExpiry) {
       await this.expirePendingProposals(event);
@@ -89,20 +116,44 @@ export class EventChangeNotifier {
           logger.error({ err, eventId: event.id }, 'Failed to enqueue organizer GCal push');
         });
     }
+  }
 
-    if (source === 'google_sync' && hasTimeChange(sharedChanges)) {
-      this.deps.materializer.deleteForEvent(event.id);
-      this.deps.materializer.materialize(
-        {
-          id: event.id,
-          start_at: event.start_at,
-          reminder_overrides: event.reminder_overrides ?? null,
-          all_day: event.all_day,
-          user_timezone: event.timezone,
-        },
-        event.user_id,
-      );
+  /** Rebuild the changed series now; the rolling job later extends the same seven-day window. */
+  private rematerializeGoogleReminders(event: CalendarEvent): void {
+    const now = Date.now();
+    const occurrences = event.recurrence_rule
+      ? expandRecurrence(
+          event,
+          this.deps.eventRepo.getExceptions(event.id),
+          reminderWindowStart(event, now),
+          new Date(now + 7 * 86_400_000).toISOString(),
+        )
+      : null;
+    this.deps.materializer.deleteForEvent(event.id);
+    if (occurrences) {
+      for (const occurrence of occurrences) {
+        this.deps.materializer.materializeForOccurrence(
+          event.id,
+          occurrence.occurrence_start,
+          event.user_id,
+          event.reminder_overrides ?? null,
+          event.all_day,
+          event.timezone,
+          occurrence.occurrence_end,
+        );
+      }
+      return;
     }
+    this.deps.materializer.materialize(
+      {
+        id: event.id,
+        start_at: event.start_at,
+        reminder_overrides: event.reminder_overrides ?? null,
+        all_day: event.all_day,
+        user_timezone: event.timezone,
+      },
+      event.user_id,
+    );
   }
 
   /**

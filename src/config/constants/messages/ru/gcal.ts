@@ -19,6 +19,8 @@ export const ruGcal = {
   gcal_calendar_readonly: '(только чтение)',
   gcal_calendars_saved: '✅ Выбор сохранён. Начинается синхронизация...',
   gcal_sync_complete: '✅ Синхронизация завершена. Ваши события из Google теперь в боте.',
+  gcal_push_failed:
+    'Google Calendar не подтвердил изменение после исчерпания попыток. Локальные изменения сохранены; автоматические повторы этой операции остановлены. Администратор может повторить операцию после проверки подключения.',
   gcal_revoked: '⚠️ Связь с Google Calendar потеряна. Используйте /connect_google чтобы переподключить.',
   gcal_conflict: (title: string, winner: string) =>
     `⚠️ Конфликт синхронизации "${title}"\n\n${winner === 'google' ? 'Google Calendar' : 'Локальная'} версия применена (более новая).`,

@@ -400,6 +400,14 @@ describe('loadConfig', () => {
     expect(() => loadConfig()).toThrow('BOT_ADMIN_ID must be a valid number');
   });
 
+  test('BOT_ADMIN_ID never accepts a numeric prefix, fraction, exponent or unsafe integer as a recipient', () => {
+    setAgentVars();
+    for (const value of ['123junk', '123.5', '123.0', '1e5', '9007199254740993']) {
+      process.env.BOT_ADMIN_ID = value;
+      expect(() => loadConfig()).toThrow('BOT_ADMIN_ID must be a valid number');
+    }
+  });
+
   test('INTENT_LEARNER_DAILY_LIMIT defaults to 100', () => {
     setAgentVars();
     delete process.env.INTENT_LEARNER_DAILY_LIMIT;

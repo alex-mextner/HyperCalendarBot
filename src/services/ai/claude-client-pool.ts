@@ -1,10 +1,20 @@
 // Select healthy Claude credentials while keeping per-attempt accounting and transport identity.
 import OpenAI, { type ClientOptions } from 'openai';
-import { type ClaudeCredentialRequestOptions, createClaudeCredentialPool } from './claude-credential-pool.ts';
+import {
+  type ClaudeCredentialRequestOptions,
+  createClaudeCredentialPool,
+  isClaudeModelPermissionRejection,
+} from './claude-credential-pool.ts';
+import {
+  createProviderAccount,
+  diagnosticClientModel,
+  type ProviderAccountAttempt,
+  type ProviderAccountFailure,
+  providerAccountAttemptAtMs,
+  providerAccountOf,
+  registerProviderAccount,
+} from './provider-account.ts';
 import { MODERATION_REJECTION } from './usage-classification.ts';
-
-const MODEL_PERMISSION_REJECTION =
-  /\bdo(?:es)? not have permission to (?:use|access) (?:this |the )?model\b|\b(?:do(?:es)? not have|no) access to (?:the )?model\b|\bnot (?:authorized|permitted|allowed) to (?:use|access) (?:the )?model\b|\b(?:access|permission) denied (?:to|for) (?:the )?model\b|\bmodel\b[^.\n]{0,160}\b(?:access denied|not (?:available|accessible|enabled|permitted|allowed))\b/i;
 
 function isRequestRejection(error: unknown): boolean {
   if (error instanceof TypeError) return true;
@@ -60,6 +70,8 @@ export function createClaudeClient(
   tokens: readonly (string | undefined)[],
   options: Omit<ClientOptions, 'apiKey'>,
   transport: 'native' | 'openai' = 'openai',
+  accountEmails: readonly (string | undefined)[] = [],
+  redactionCredentials: readonly (string | undefined)[] = [],
 ): OpenAI {
   const distinct = [...new Set(tokens.map((token) => token?.trim()).filter((token): token is string => !!token))];
   const firstDistinct = distinct[0];
@@ -74,6 +86,20 @@ export function createClaudeClient(
         maxRetries: 0,
         ...(transport === 'native' ? { logLevel: 'off' } : {}),
       });
+      const originalSlot = tokens.findIndex((configured) => configured?.trim() === token);
+      registerProviderAccount(
+        client,
+        createProviderAccount(
+          'claude',
+          token,
+          client.baseURL,
+          originalSlot + 1,
+          accountEmails[originalSlot],
+          transport,
+          [...tokens, ...redactionCredentials],
+        ),
+        [...tokens, ...redactionCredentials],
+      );
       if (transport === 'native') nativeClients.add(client);
       clients.set(token, client);
     }
@@ -95,26 +121,67 @@ export function createClaudeClient(
         Date.now,
         isRequestRejection,
         (error) => error instanceof OpenAI.APIConnectionError,
-        (error) =>
-          !(error instanceof OpenAI.APIError && error.status === 403 && MODEL_PERMISSION_REJECTION.test(error.message)),
+        (error) => !(error instanceof OpenAI.APIError && isClaudeModelPermissionRejection(error)),
       ),
       clientFor,
     });
   return first;
 }
 
+export interface ClaudeClientRequestOptions extends ClaudeCredentialRequestOptions {
+  model?: string;
+  onAccountAttempt?: (attempt: ProviderAccountAttempt) => void;
+  onAccountFailure?: (failure: ProviderAccountFailure) => void;
+}
+
 /** Only registered Claude clients rotate; other providers and existing test doubles stay ordinary requests. */
 export async function withClaudeCredentials<T>(
   client: OpenAI,
   operation: (client: OpenAI, signal: AbortSignal | undefined) => Promise<T>,
-  options: ClaudeCredentialRequestOptions,
+  options: ClaudeClientRequestOptions,
 ): Promise<T> {
   const entry = registered.get(client);
+  let pendingFailure: ProviderAccountFailure | undefined;
+  const observedOperation = async (candidate: OpenAI, signal: AbortSignal | undefined): Promise<T> => {
+    pendingFailure = undefined;
+    signal?.throwIfAborted();
+    const account = providerAccountOf(candidate);
+    const attempt = account
+      ? {
+          account,
+          model: diagnosticClientModel(candidate, options.model ?? 'unknown'),
+          startedAtMs: providerAccountAttemptAtMs(),
+        }
+      : undefined;
+    if (attempt) options.onAccountAttempt?.(attempt);
+    try {
+      return await operation(candidate, signal);
+    } catch (error) {
+      if (attempt && !signal?.aborted && !options.signal?.aborted) {
+        const failure = { ...attempt, error };
+        if (entry) pendingFailure = failure;
+        else options.onAccountFailure?.(failure);
+      }
+      throw error;
+    }
+  };
   if (!entry) {
     options.signal?.throwIfAborted();
     if (headerInvalid.has(client)) throw new TypeError('Claude API token is not a valid HTTP header value');
     options.onHttpAttempt?.();
-    return operation(client, options.signal);
+    return observedOperation(client, options.signal);
   }
-  return entry.pool.run((token, signal) => operation(entry.clientFor(token), signal), options);
+  return entry.pool.run((token, signal) => observedOperation(entry.clientFor(token), signal), {
+    ...options,
+    onCredentialFailure: (cooldown) => {
+      const failure = pendingFailure;
+      pendingFailure = undefined;
+      if (failure && failure.error === cooldown.error && !options.signal?.aborted)
+        options.onAccountFailure?.({
+          ...failure,
+          ...(cooldown.retryAtMs === null ? {} : { retryAtMs: cooldown.retryAtMs }),
+        });
+      options.onCredentialFailure?.(cooldown);
+    },
+  });
 }

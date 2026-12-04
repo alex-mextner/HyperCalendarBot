@@ -35,6 +35,8 @@ export const ruConnectTelegram = {
     codeSent:
       'Код подтверждения отправлен в Telegram.\nВведи код через пробелы или дефисы (напр. 1 2 3 4 5 или 123-45):',
     invalidCode: 'Неверный код. Введи 5 цифр через пробелы или дефисы (напр. 1 2 3 4 5 или 123-45).',
+    invalidCodeRestart: 'Telegram отклонил код. Подключение остановлено. Начни заново: /connect_telegram.',
+    authTimedOut: 'Время подключения истекло. Начни заново: /connect_telegram.',
     btnCancelAuth: 'Отменить авторизацию',
     authCancelled: 'Авторизация отменена.',
     codeExpired: 'Код истёк. Начни заново: /connect_telegram',

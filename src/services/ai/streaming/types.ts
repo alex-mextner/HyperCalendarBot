@@ -4,6 +4,7 @@
 
 import type OpenAI from 'openai';
 import type { ProviderChainKind } from '../../../utils/ai-provider-alert.ts';
+import type { ProviderAccountAttempt, ProviderAccountFailure } from '../provider-account.ts';
 import type { ProviderId } from '../provider-ids.ts';
 import type { AiCallPurpose, AiTokenUsage } from '../usage-recorder.ts';
 
@@ -41,6 +42,9 @@ export interface FailedHttpAttempt {
 }
 
 export interface StreamCallbacks {
+  /** Internal exact credential evidence; contains safe metadata, never the credential. */
+  onAccountAttempt?: (attempt: ProviderAccountAttempt) => void;
+  onAccountFailure?: (failure: ProviderAccountFailure) => void;
   /** Internal request-owned native usage; never attached to a shared abort reason. */
   onNativeUsage?: (usage: AiTokenUsage) => void;
   /** Internal failed completion metadata; recorded on the next HTTP start or terminal exit. */
@@ -88,6 +92,8 @@ export interface StreamRoundResult {
   text: string;
   toolCalls: StreamToolCall[];
   finishReason: string;
+  /** Absent legacy/injected evidence never confirms provider completion or account recovery. */
+  completionEvidence?: 'provider_terminal' | 'local_limit';
   assistantMessage: OpenAI.ChatCompletionMessageParam;
   /** Human-readable provider slot that actually produced the result. */
   providerUsed: string;
@@ -95,7 +101,15 @@ export interface StreamRoundResult {
 }
 
 export interface EmptyResponseDiagnostics {
-  classification: 'no_chunks' | 'no_choices' | 'length' | 'reasoning_only' | 'empty' | 'malformed_tools' | 'safety';
+  classification:
+    | 'no_chunks'
+    | 'no_choices'
+    | 'length'
+    | 'reasoning_only'
+    | 'empty'
+    | 'malformed_tools'
+    | 'incomplete_stream'
+    | 'safety';
   choiceCount: number;
   toolFragmentCount: number;
   finishReason: string | null;

@@ -14,14 +14,16 @@
 //  5. Provider alerts, the durable provider circuit and AI usage recording are configured last;
 //     everything that makes AI calls is created after this returns.
 
+import { toLang } from '../config/constants/messages/index.ts';
 import type { EnvConfig } from '../config/env.ts';
 import { loadConfig } from '../config/env.ts';
 import { createDatabase, type DatabaseService } from '../database/index.ts';
 import type { TelegramSessionRepository } from '../database/repositories/telegram-session.repository.ts';
 import { configureProviderCircuit } from '../services/ai/provider-circuit.ts';
+import { recoverProviderAccountNotices } from '../services/ai/provider-incident.ts';
 import { configureAiUsageRecording } from '../services/ai/usage-recorder.ts';
 import type { VerifyMasterKeyResult } from '../services/crypto/master-key-check.ts';
-import { initProviderAlerts } from '../utils/ai-provider-alert.ts';
+import { initProviderAlerts, isPrivateAdminId } from '../utils/ai-provider-alert.ts';
 import { botLogger } from '../utils/logger.ts';
 import type { CrashHandlers } from './crash-handlers.ts';
 
@@ -73,11 +75,21 @@ export async function initCore(crashHandlers: CrashHandlers): Promise<CoreServic
   // Unconditional: /ready reads the outage record this keeps, and whether an admin
   // chat is configured has nothing to do with whether the bot can answer people.
   // Without an admin the alerts are logged instead of sent.
-  initProviderAlerts({ botToken: config.BOT_TOKEN, adminId: config.BOT_ADMIN_ID });
+  initProviderAlerts({
+    botToken: config.BOT_TOKEN,
+    adminId: config.BOT_ADMIN_ID,
+    adminLanguage: () => {
+      const language = isPrivateAdminId(config.BOT_ADMIN_ID)
+        ? db.users.findByTelegramId(config.BOT_ADMIN_ID)?.language
+        : undefined;
+      return language ? toLang(language) : 'ru';
+    },
+  });
 
   // Durable per-account provider circuits live in a sidecar next to the calendar
   // database, so a deploy does not forget which accounts are out.
   configureProviderCircuit(`${config.DATABASE_PATH}.provider-state.sqlite`);
+  recoverProviderAccountNotices();
 
   // Every provider attempt of an AI round is recorded in the calendar database for per-provider statistics.
   configureAiUsageRecording(db.aiUsage);

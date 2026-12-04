@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, mock, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from 'bun:test';
 import { createUserResolverComposer } from '../../../src/bot/middleware/user-resolver.ts';
 import {
   type ConnectTelegramDeps,
@@ -10,7 +10,7 @@ import type { EventRepository } from '../../../src/database/repositories/event.r
 import type { TelegramSessionRepository } from '../../../src/database/repositories/telegram-session.repository.ts';
 import type { UserRepository } from '../../../src/database/repositories/user.repository.ts';
 import type { InvitationService } from '../../../src/services/sharing/invitation-service.ts';
-import { SessionBridge } from '../../../src/services/telegram-session/session-bridge.ts';
+import { type BridgeResult, SessionBridge } from '../../../src/services/telegram-session/session-bridge.ts';
 
 const mockDb = { users: { findOrCreate: () => ({ language: 'ru', timezone: 'UTC' }) } } as unknown as DatabaseService;
 const mockComposer = createUserResolverComposer(mockDb);
@@ -299,4 +299,136 @@ describe('connect-telegram: Cancel authorization button', () => {
     expect(opts?.reply_markup).toBeDefined();
     expect(ctx.scene.exit).not.toHaveBeenCalled();
   });
+});
+
+describe('connect-telegram: superseded auth replies', () => {
+  test.each([
+    { stepId: 1, text: '+10000000000' },
+    { stepId: 2, text: '11111' },
+    { stepId: 3, text: 'synthetic password' },
+  ])('a cancelled reply from step $stepId cannot alter the newer wizard', async ({ stepId, text }) => {
+    const reply = Promise.withResolvers<BridgeResult>();
+    const waiting = Promise.withResolvers<void>();
+    const waitForReply = () => {
+      waiting.resolve();
+      return reply.promise;
+    };
+    const handle = {
+      phoneCodeHash: 'synthetic-code-hash',
+      submitCode: waitForReply,
+      submitPassword: waitForReply,
+      kill: mock(() => {}),
+    };
+    const spawn = spyOn(SessionBridge, 'spawnSendAndSign').mockImplementation(waitForReply);
+    const getHandle = spyOn(SessionBridge, 'getLiveAuthHandle').mockReturnValue(handle);
+    const removeHandle = spyOn(SessionBridge, 'removeLiveAuthHandle').mockImplementation(() => {});
+    const reserve = spyOn(SessionBridge, 'reserveEmptySessionPath').mockReturnValue('/tmp/old-auth.session');
+    const cleanup = spyOn(SessionBridge, 'cleanupTempFile').mockResolvedValue(undefined);
+    try {
+      const ctx = makeCtx({
+        activeType: 'message',
+        userId: 7_200_101,
+        stepId,
+        text,
+        state: { encryptedPhoneHex: 'abcd', sessionPath: '/tmp/old-auth.session' },
+      });
+      const step = getStepFns(makeScene())[stepId];
+      if (!step) throw new Error('auth step missing');
+      const pending = step(ctx, NOOP_NEXT);
+      await waiting.promise;
+      ctx.scene.state.sessionPath = '/tmp/new-auth.session';
+      const currentState = { ...ctx.scene.state };
+      const sentBefore = ctx.send.mock.calls.length;
+      const updatesBefore = ctx.scene.update.mock.calls.length;
+      reply.resolve({ success: false, error: 'AUTH_CANCELLED', message: 'Authentication was cancelled or superseded' });
+      await pending;
+      expect(ctx.scene.state).toEqual(currentState);
+      expect(ctx.send).toHaveBeenCalledTimes(sentBefore);
+      expect(ctx.scene.update).toHaveBeenCalledTimes(updatesBefore);
+      expect(ctx.scene.exit).not.toHaveBeenCalled();
+      expect(ctx.scene.step.next).not.toHaveBeenCalled();
+      expect(ctx.scene.step.go).not.toHaveBeenCalled();
+      expect(removeHandle).not.toHaveBeenCalled();
+      expect(cleanup).toHaveBeenCalledTimes(1);
+      expect(cleanup).toHaveBeenCalledWith('/tmp/old-auth.session');
+    } finally {
+      spawn.mockRestore();
+      getHandle.mockRestore();
+      removeHandle.mockRestore();
+      reserve.mockRestore();
+      cleanup.mockRestore();
+    }
+  });
+});
+
+test.each([
+  { lang: 'ru' as const, message: 'Telegram отклонил код. Подключение остановлено. Начни заново: /connect_telegram.' },
+  { lang: 'en' as const, message: 'Telegram rejected the code. Connection stopped. Start again: /connect_telegram.' },
+])('a rejected OTP ends the closed auth flow with a restart instruction ($lang)', async ({ lang, message }) => {
+  const handle = {
+    phoneCodeHash: 'synthetic-code-hash',
+    submitCode: mock(() =>
+      Promise.resolve({ success: false as const, error: 'CODE_INVALID', message: 'Invalid verification code' }),
+    ),
+    submitPassword: mock(() => Promise.resolve({ success: true as const, data: { status: 'ok' as const } })),
+    kill: mock(() => {}),
+  };
+  const getHandle = spyOn(SessionBridge, 'getLiveAuthHandle').mockReturnValue(handle);
+  const cleanup = spyOn(SessionBridge, 'cleanupTempFile').mockResolvedValue(undefined);
+  try {
+    const ctx = makeCtx({
+      activeType: 'message',
+      text: '1 1 1 1 1',
+      lang,
+      userId: 7_200_201,
+      state: { encryptedPhoneHex: 'abcd', sessionPath: '/tmp/rejected-auth.session' },
+    });
+    await getStepFns(makeScene())[2]!(ctx, NOOP_NEXT);
+    expect(handle.submitCode).toHaveBeenCalledWith('11111');
+    expect(ctx.send.mock.calls.map((call) => call[0])).toEqual([message]);
+    expect(ctx.scene.exit).toHaveBeenCalledTimes(1);
+    expect(cleanup).toHaveBeenCalledWith('/tmp/rejected-auth.session');
+  } finally {
+    getHandle.mockRestore();
+    cleanup.mockRestore();
+  }
+});
+
+test.each([
+  { stepId: 1, text: '+10000000000' },
+  { stepId: 2, text: '2 2 2 2 2' },
+  { stepId: 3, text: 'synthetic password' },
+])('an auth deadline at step $stepId explains the timeout and ends the current wizard', async ({ stepId, text }) => {
+  const reply = { success: false as const, error: 'AUTH_TIMEOUT', message: 'Authentication timed out' };
+  const handle = {
+    phoneCodeHash: 'synthetic-code-hash',
+    submitCode: mock(() => Promise.resolve(reply)),
+    submitPassword: mock(() => Promise.resolve(reply)),
+    kill: mock(() => {}),
+  };
+  const spawn = spyOn(SessionBridge, 'spawnSendAndSign').mockResolvedValue(reply);
+  const getHandle = spyOn(SessionBridge, 'getLiveAuthHandle').mockReturnValue(handle);
+  const remove = spyOn(SessionBridge, 'removeLiveAuthHandle').mockImplementation(() => {});
+  const reserve = spyOn(SessionBridge, 'reserveEmptySessionPath').mockReturnValue('/tmp/timed-out-auth.session');
+  const cleanup = spyOn(SessionBridge, 'cleanupTempFile').mockResolvedValue(undefined);
+  try {
+    const ctx = makeCtx({
+      activeType: 'message',
+      text,
+      userId: 7_200_301 + stepId,
+      stepId,
+      state: { encryptedPhoneHex: 'abcd', sessionPath: '/tmp/timed-out-auth.session' },
+    });
+    await getStepFns(makeScene())[stepId]!(ctx, NOOP_NEXT);
+    expect(ctx.send.mock.calls.at(-1)?.[0]).toBe('Время подключения истекло. Начни заново: /connect_telegram.');
+    expect(ctx.scene.exit).toHaveBeenCalledTimes(1);
+    expect(cleanup).toHaveBeenCalledWith('/tmp/timed-out-auth.session');
+    expect(remove).not.toHaveBeenCalled();
+  } finally {
+    spawn.mockRestore();
+    getHandle.mockRestore();
+    remove.mockRestore();
+    reserve.mockRestore();
+    cleanup.mockRestore();
+  }
 });

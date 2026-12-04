@@ -14,7 +14,7 @@ import {
 } from '../../../src/services/ai/provider-eligibility.ts';
 
 const NOW = Date.parse('2026-09-02T20:00:00Z');
-const ZAI_QUOTA = 'Weekly/Monthly Limit Exhausted. Your limit will reset at 2026-09-03 21:15:09';
+const ZAI_QUOTA = 'Weekly/Monthly Limit Exhausted. Your limit will reset at 2026-09-03T21:15:09Z';
 const TOO_LARGE =
   'Request too large for model `some-model` in organization `org_x` service tier `on_demand` on tokens per minute (TPM): Limit 8000, Requested 18725';
 

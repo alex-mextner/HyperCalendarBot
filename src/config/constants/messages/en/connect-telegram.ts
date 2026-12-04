@@ -32,6 +32,8 @@ export const enConnectTelegram = {
     sendingCode: '⏳ Sending verification code…',
     codeSent: 'Verification code sent to Telegram.\nEnter the code with spaces or dashes (e.g. 1 2 3 4 5 or 123-45):',
     invalidCode: 'Invalid code. Enter 5 digits with spaces or dashes (e.g. 1 2 3 4 5 or 123-45).',
+    invalidCodeRestart: 'Telegram rejected the code. Connection stopped. Start again: /connect_telegram.',
+    authTimedOut: 'Connection timed out. Start again: /connect_telegram.',
     btnCancelAuth: 'Cancel authorization',
     authCancelled: 'Authorization cancelled.',
     codeExpired: 'Code expired. Start over: /connect_telegram',

@@ -385,6 +385,7 @@ function readPhoneInput(context: WizardMessageContext): string | undefined {
 /** The user-facing failure for a send-code attempt, or undefined when the code was sent. */
 function sendCodeFailure(result: BridgeResult, ct: ConnectTelegramText, userId: number): string | undefined {
   if (!result.success) {
+    if (result.error === 'AUTH_TIMEOUT') return ct.authTimedOut;
     const minutes = floodWaitMinutes(result);
     if (minutes !== undefined) return ct.floodWait(minutes);
     sceneLogger.error({ err: new Error(result.message), userId }, 'sendCode failed');
@@ -425,6 +426,11 @@ async function handlePhoneStep(context: WizardMessageContext, env: StepEnv): Pro
   // Single long-lived process: send_code now, sign_in later via stdin
   const sessionPath = SessionBridge.reserveEmptySessionPath(userId);
   const result = await SessionBridge.spawnSendAndSign(phone, sessionPath, userId);
+  // A replaced or cancelled auth attempt must not send errors into the current wizard.
+  if (!result.success && result.error === 'AUTH_CANCELLED') {
+    await SessionBridge.cleanupTempFile(sessionPath);
+    return;
+  }
   const failure = sendCodeFailure(result, ct, userId);
   if (failure) {
     await abortWizardWith(context, failure, { sessionPath });
@@ -471,7 +477,9 @@ async function handleCodeRejected(
   const { ct } = env;
   const minutes = floodWaitMinutes(result);
   let abortMessage: string | undefined;
-  if (result.error === 'CODE_EXPIRED') abortMessage = ct.codeExpired;
+  if (result.error === 'AUTH_TIMEOUT') abortMessage = ct.authTimedOut;
+  else if (result.error === 'CODE_INVALID') abortMessage = ct.invalidCodeRestart;
+  else if (result.error === 'CODE_EXPIRED') abortMessage = ct.codeExpired;
   else if (attempts >= MAX_CODE_ATTEMPTS) abortMessage = ct.tooManyAttempts;
   else if (minutes !== undefined) abortMessage = ct.floodWait(minutes);
   if (abortMessage === undefined) await promptWithCancel(context, ct, ct.invalidCode);
@@ -534,6 +542,11 @@ async function handleCodeStep(context: WizardMessageContext, env: StepEnv): Prom
     return;
   }
   const result = await handle.submitCode(code);
+  // A replaced or cancelled auth attempt must not send errors into the current wizard.
+  if (!result.success && result.error === 'AUTH_CANCELLED') {
+    await SessionBridge.cleanupTempFile(sessionPath);
+    return;
+  }
   if (result.success) await handleCodeAccepted(context, env, result, { encryptedPhoneHex, masterKeyHex, sessionPath });
   else await handleCodeRejected(context, env, result, attempts, sessionPath);
 }
@@ -546,6 +559,10 @@ async function handlePasswordRejected(
   sessionPath: string,
 ): Promise<void> {
   const { ct, userId } = env;
+  if (result.error === 'AUTH_TIMEOUT') {
+    await abortWizardWith(context, ct.authTimedOut, { sessionPath });
+    return;
+  }
   const minutes = floodWaitMinutes(result);
   let abortMessage: string | undefined;
   if (attempts >= MAX_PASSWORD_ATTEMPTS) abortMessage = ct.tooManyAttempts;
@@ -588,6 +605,11 @@ async function handlePasswordStep(context: WizardMessageContext, env: StepEnv): 
   await context.scene.update({ passwordAttempts: attempts }, { step: undefined });
 
   const result = await handle.submitPassword(text);
+  // A replaced or cancelled auth attempt must not send errors into the current wizard.
+  if (!result.success && result.error === 'AUTH_CANCELLED') {
+    await SessionBridge.cleanupTempFile(sessionPath);
+    return;
+  }
   if (result.success) await finishLogin(context, env, { encryptedPhoneHex, masterKeyHex, sessionPath });
   else await handlePasswordRejected(context, env, result, attempts, sessionPath);
 }

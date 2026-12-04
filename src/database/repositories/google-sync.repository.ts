@@ -83,7 +83,38 @@ export class GoogleSyncRepository {
       .all(userId, limit) as SyncLogEntry[];
   }
 
+  getLogById(id: number): SyncLogEntry | null {
+    return this.db.query<SyncLogEntry, [number]>('SELECT * FROM sync_log WHERE id = ?').get(id);
+  }
+
+  findUnresolvedPushFailure(userId: number, jobId: string): SyncLogEntry | null {
+    return this.db
+      .query<SyncLogEntry, [number, string]>(`SELECT * FROM sync_log WHERE user_id = ?
+      AND CASE WHEN json_valid(details) THEN
+        json_extract(details, '$.kind') = 'push_failed'
+        AND json_extract(details, '$.jobId') = ?
+        AND json_extract(details, '$.resolvedAt') IS NULL
+      ELSE 0 END
+      ORDER BY id DESC LIMIT 1`)
+      .get(userId, jobId);
+  }
+
+  resolvePushFailure(id: number): void {
+    this.db
+      .prepare(`UPDATE sync_log SET details = json_set(details, '$.resolvedAt', datetime('now'))
+      WHERE id = ? AND CASE WHEN json_valid(details) THEN json_extract(details, '$.kind') = 'push_failed' ELSE 0 END`)
+      .run(id);
+  }
+
   pruneOldLogs(daysOld: number): void {
-    this.db.prepare(`DELETE FROM sync_log WHERE created_at < datetime('now', '-' || ? || ' days')`).run(daysOld);
+    // An unresolved external delete may have no domain row or retained Redis job. Keep its repair payload.
+    this.db
+      .prepare(`DELETE FROM sync_log WHERE created_at < datetime('now', '-' || ? || ' days')
+      AND NOT CASE WHEN json_valid(details) THEN COALESCE(
+        json_extract(details, '$.kind') = 'push_failed'
+        AND json_extract(details, '$.resolvedAt') IS NULL
+        AND json_extract(details, '$.superseded') = 0, 0)
+      ELSE 0 END`)
+      .run(daysOld);
   }
 }

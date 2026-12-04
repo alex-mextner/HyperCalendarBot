@@ -201,7 +201,7 @@ async function acknowledgeAndContinue(
   if (!recorded) return;
   const cbChatId = ctx.chatId;
   if (onAiButtonClick && cbChatId) {
-    onAiButtonClick(userId, cbChatId, answerText).catch((e) => {
+    onAiButtonClick(userId, cbChatId, answerText, ctx.chatHistoryId).catch((e) => {
       cmdLogger.error({ err: e }, 'AI button continuation failed');
     });
   }

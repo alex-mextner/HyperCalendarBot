@@ -27,13 +27,15 @@
 //   • Half-open is a lease. One UPDATE hands the probe to exactly one caller,
 //     across processes sharing the file; a crashed holder's lease expires.
 //   • One notice per incident. The incident starts with its notice `pending`; it
-//     has a leased delivery claim and an acknowledged final state; failed sends
-//     return to pending with a bounded retry delay, not a digest escalation.
+//     has a leased delivery claim and an acknowledged final state. Definite transport
+//     rejections retry within a bounded attempt budget; unknown acknowledgements or
+//     expired sending leases are retained as unknown and never blindly replayed.
 //     Later probes never touch it, and a success starts the next incident clean.
 //     The notice is built from class, status and the provider's stated reset —
 //     never from the provider's error body.
-//   • Healthy traffic takes no write lock: the ready path is one SELECT, and a
-//     success writes only when a row exists.
+//   • Availability admission may use only a SELECT, but each streaming round persists
+//     a chain generation and observed account outcomes in the incident ledger.
+//     Healthy AI traffic therefore performs sidecar writes; it is not a read-only request path.
 //
 // State lives in a sidecar SQLite file (`<DATABASE_PATH>.provider-state.sqlite`,
 // mode 0600), not in the calendar database, so it needs no calendar migration and
@@ -49,19 +51,19 @@ import {
   canSendProviderIncident,
   classifyProviderFailure,
   type ProviderChainKind,
-  quotaResetHint,
   sendProviderIncident,
 } from '../../utils/ai-provider-alert.ts';
 import { logger } from '../../utils/logger.ts';
+import { quotaResetHint, zonedQuotaResetAt } from '../../utils/quota-reset.ts';
 import { reportIfDatabaseBusy } from '../incident/database-busy.ts';
+import { CIRCUIT_BUSY_TIMEOUT_MS } from './provider-circuit-constants.ts';
 import { retryAfterMs } from './provider-eligibility.ts';
 import type { ProviderId } from './provider-ids.ts';
+import { flushProviderAccountNotices, resetProviderAccountNoticeDelivery } from './provider-incident-delivery.ts';
+import { ProviderIncidentStore } from './provider-incident-store.ts';
 import { MODERATION_REJECTION } from './usage-classification.ts';
 
 const circuitLogger = logger.child({ module: 'ai-circuit' });
-
-/** How long SQLite waits on a locked sidecar before the statement fails with SQLITE_BUSY. */
-const CIRCUIT_BUSY_TIMEOUT_MS = 3000;
 
 const MINUTE_MS = 60_000;
 const DAY_MS = 24 * 60 * MINUTE_MS;
@@ -106,21 +108,15 @@ export interface CircuitVerdict {
   status: number | null;
   /** When the provider itself said it recovers; null means "use backoff". */
   retryAtMs: number | null;
-  /** The reset the provider quoted, verbatim (its timezone is unknown). */
+  /** The provider timestamp verbatim; only an explicit timezone can determine a deadline. */
   resetHint: string | null;
 }
-
-/** Only a reset that names its zone is unambiguous enough to schedule on. */
-const ZONED_RESET =
-  /(?:resets?|restored)(?:\s+\w+){0,4}\s+(?:at|on)\s+(\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(?::\d{2})?(?:Z|[+-]\d{2}:\d{2}))/i;
 
 function explicitResetAt(input: CircuitFailureInput, now: number): number | null {
   const header = retryAfterMs(input.headers, now);
   if (header !== null) return now + Math.min(header, MAX_EXPLICIT_RESET_MS);
-  const stated = input.message.match(ZONED_RESET)?.[1];
-  if (!stated) return null;
-  const at = Date.parse(stated.replace(' ', 'T'));
-  return Number.isNaN(at) || at <= now ? null : Math.min(at, now + MAX_EXPLICIT_RESET_MS);
+  const at = zonedQuotaResetAt(quotaResetHint(input.message));
+  return at === null || at <= now ? null : Math.min(at, now + MAX_EXPLICIT_RESET_MS);
 }
 
 /** An aggregate credential delay supersedes the last failed key's own reset. */
@@ -190,6 +186,8 @@ export interface CircuitContext {
   label: string;
   /** Chain that observed the failure; only used to route the admin notice. */
   chain: ProviderChainKind;
+  /** Account notices are settled with the first observing round, independently of routing. */
+  managedAccountNotices?: boolean;
 }
 
 // ── Store ──────────────────────────────────────────────────────────────────
@@ -223,7 +221,14 @@ interface CircuitRow {
 export type Admission =
   | { kind: 'allow' }
   | { kind: 'probe'; owner: string; key: string; companion?: { key: string; owner: string } }
-  | { kind: 'skip'; key: string; status: number | null; failureClass: CircuitFailureClass; noticePending: boolean };
+  | {
+      kind: 'skip';
+      key: string;
+      status: number | null;
+      failureClass: CircuitFailureClass;
+      noticePending: boolean;
+      noticeOwned?: boolean;
+    };
 
 /** Every probe lease an admission holds. */
 function leasesOf(admission: Admission): { key: string; owner: string }[] {
@@ -257,7 +262,10 @@ const INSERT_ROW = `INSERT OR REPLACE INTO provider_circuit
   VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, NULL, 0, ?, ?)`;
 
 export class ProviderCircuitStore {
-  constructor(private readonly db: Database) {}
+  readonly incidents: ProviderIncidentStore;
+  constructor(private readonly db: Database) {
+    this.incidents = new ProviderIncidentStore(db);
+  }
 
   read(key: string): CircuitRow | null {
     return this.db.query<CircuitRow, [string]>('SELECT * FROM provider_circuit WHERE key = ?').get(key);
@@ -272,9 +280,8 @@ export class ProviderCircuitStore {
       key,
       status: row.status,
       failureClass: row.failure_class,
-      noticePending:
-        (row.notice_state === 'pending' && row.notice_until <= now) ||
-        (row.notice_state === 'claimed' && row.notice_until > 0 && row.notice_until <= now),
+      noticePending: row.notice_state === 'pending' && row.notice_until <= now,
+      noticeOwned: row.notice_state === 'none' || row.notice_state === 'claimed',
     };
     if (now < row.ready_at || now < row.lease_until) return skip;
     const owner = randomUUID();
@@ -295,6 +302,13 @@ export class ProviderCircuitStore {
           // A failure that was already in flight when the circuit opened is the same
           // incident; only the probe holder's failure moves the backoff along.
           if (leaseOwner !== null && row.lease_owner === leaseOwner) this.reopen(row, verdict, now);
+          if (ctx.managedAccountNotices && verdict.failureClass !== 'unavailable' && row.notice_state === 'pending') {
+            this.db
+              .query(
+                "UPDATE provider_circuit SET notice_state = 'none', notice_owner = NULL, notice_until = 0 WHERE key = ? AND notice_state = 'pending'",
+              )
+              .run(ctx.key);
+          }
           return false;
         }
         if (verdict.failureClass === 'unavailable') {
@@ -304,7 +318,8 @@ export class ProviderCircuitStore {
             return false;
           }
         }
-        const notice: NoticeState = 'pending';
+        const notice: NoticeState =
+          ctx.managedAccountNotices && verdict.failureClass !== 'unavailable' ? 'none' : 'pending';
         this.insert(ctx, verdict, 'open', 0, now, notice);
         return true;
       })
@@ -368,27 +383,36 @@ export class ProviderCircuitStore {
   /** Atomically takes the pending notice; null when there is none or another caller took it. */
   claimNotice(key: string, now = providerCircuitClock.now()): CircuitRow | null {
     const row = this.read(key);
-    if (
-      !row ||
-      row.notice_state === 'none' ||
-      row.notice_until > now ||
-      (row.notice_state === 'claimed' && row.notice_until === 0)
-    )
+    if (!row || row.notice_state === 'none' || row.notice_until > now) return null;
+    if (row.notice_state === 'claimed') {
+      // The previous process may already have delivered. Preserve ambiguity rather than replaying its lease.
+      if (row.notice_until > 0)
+        this.db
+          .query(
+            "UPDATE provider_circuit SET notice_owner = 'transport-unknown', notice_until = 0 WHERE key = ? AND notice_state = 'claimed' AND notice_until <= ?",
+          )
+          .run(key, now);
       return null;
+    }
     const owner = randomUUID();
     const taken = this.db.run(
       `UPDATE provider_circuit SET notice_state='claimed',notice_owner=?,notice_until=?
-      WHERE key=? AND state='open' AND notice_until<=? AND
-      (notice_state='pending' OR (notice_state='claimed' AND notice_until>0))`,
+      WHERE key=? AND state='open' AND notice_until<=? AND notice_state='pending'`,
       [owner, now + CIRCUIT_LEASE_MS, key, now],
     );
     return taken.changes === 1 ? { ...row, notice_owner: owner, notice_until: now + CIRCUIT_LEASE_MS } : null;
   }
-  finishNotice(key: string, owner: string, sent: boolean, now: number): void {
+  finishNotice(key: string, owner: string, sent: boolean | 'unknown', now: number): void {
     this.db.run(
-      `UPDATE provider_circuit SET notice_state=?,notice_owner=NULL,notice_until=?
+      `UPDATE provider_circuit SET notice_state=?,notice_owner=?,notice_until=?
       WHERE key=? AND state='open' AND notice_owner=?`,
-      [sent ? 'claimed' : 'pending', sent ? 0 : now + MINUTE_MS, key, owner],
+      [
+        sent ? 'claimed' : 'pending',
+        sent === 'unknown' ? 'transport-unknown' : null,
+        sent ? 0 : now + MINUTE_MS,
+        key,
+        owner,
+      ],
     );
   }
 
@@ -439,6 +463,7 @@ export function configureProviderCircuit(databasePath: string): void {
 
 /** Closes the store and forgets every circuit held in memory. For tests and reconfiguration. */
 export function resetProviderCircuit(): void {
+  resetProviderAccountNoticeDelivery();
   activeStore?.close();
   activeStore = null;
 }
@@ -455,11 +480,35 @@ function guarded<T>(operation: string, fallback: T, run: () => T): T {
   }
 }
 
+/** The incident ledger shares the sidecar connection, permissions and busy policy. */
+export function withProviderIncidentStore<T>(fallback: T, run: (store: ProviderIncidentStore) => T): T {
+  return guarded('account-incident', fallback, () => run(store().incidents));
+}
+/** Deployment bridge: an active legacy circuit already claimed a notice; do not announce its child accounts again. */
+export function legacyAccountNoticeClaimed(
+  ctx: CircuitContext,
+  failureClass: Exclude<CircuitFailureClass, 'unavailable'>,
+  status: number | null,
+): boolean {
+  return guarded('legacy-notice', false, () =>
+    [ctx.key, ...(ctx.accountKey ? [ctx.accountKey] : [])].some((key) => {
+      const row = store().read(key);
+      return (
+        row?.state === 'open' &&
+        row.notice_state === 'claimed' &&
+        row.failure_class === failureClass &&
+        row.status === status
+      );
+    }),
+  );
+}
+
 // ── Notice ─────────────────────────────────────────────────────────────────
 
 const pendingNotices = new Set<Promise<void>>();
 export async function flushProviderCircuitNotices(): Promise<void> {
   await Promise.all([...pendingNotices]);
+  await flushProviderAccountNotices();
 }
 /** Claim before sending; failed delivery retries later, not on every user request. */
 function deliverPendingNotice(key: string): void {
@@ -467,7 +516,7 @@ function deliverPendingNotice(key: string): void {
   const s = store();
   const row = s.claimNotice(key, providerCircuitClock.now());
   if (!row?.notice_owner) return;
-  const finish = (sent: boolean) =>
+  const finish = (sent: boolean | 'unknown') =>
     guarded('notice-ack', undefined, () => {
       s.finishNotice(key, row.notice_owner!, sent, providerCircuitClock.now());
     });
@@ -477,8 +526,9 @@ function deliverPendingNotice(key: string): void {
       failureClass: row.failure_class,
       status: row.status,
       resetHint: row.reset_hint,
+      retryAtMs: row.ready_at,
     });
-    if (typeof result === 'boolean') finish(result);
+    if (typeof result === 'boolean' || result === 'unknown') finish(result);
     else {
       const pending = result.then(finish, () => finish(false)).finally(() => pendingNotices.delete(pending));
       pendingNotices.add(pending);
@@ -497,7 +547,8 @@ function noteSkip(ctx: CircuitContext, admission: Extract<Admission, { kind: 'sk
     'Provider circuit open — skipping without a request',
   );
   if (admission.noticePending) deliverPendingNotice(admission.key);
-  return admission;
+  const row = store().read(admission.key);
+  return { ...admission, noticeOwned: row?.notice_state === 'none' || row?.notice_state === 'claimed' };
 }
 
 /**
@@ -570,7 +621,7 @@ export function settleFailure(ctx: CircuitContext, admission: Admission, input: 
         'Provider circuit opened',
       );
     }
-    deliverPendingNotice(key);
+    if (!(ctx.managedAccountNotices && verdict.failureClass !== 'unavailable')) deliverPendingNotice(key);
     return true; // One notice path owns every account incident.
   });
 }

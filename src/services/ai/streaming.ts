@@ -14,6 +14,8 @@
 // failure handling, budget).
 
 import { reportTimeout } from '../incident/timeout-reporter.ts';
+import { providerCircuitClock } from './provider-circuit.ts';
+import { finishProviderIncidentRound, rememberProviderIncidentOutcome } from './provider-incident.ts';
 import { handleAttemptFailure } from './streaming/attempt-failure.ts';
 import {
   admitSlot,
@@ -87,28 +89,55 @@ export async function aiStreamRound(
 ): Promise<StreamRoundResult> {
   options.signal?.throwIfAborted();
   const state = createRoundState(options, callbacks);
-  const attempts = selectAttempts(state, buildRoundChain(options));
+  // Abort event listeners run before the measured caller's rejection microtask, even if the producer ignores abort.
+  const rememberCancellation = () => {
+    state.incidentRound.outcome ??= {
+      kind: 'unconfirmed',
+      chain: state.chainKind,
+      observedAtMs: providerCircuitClock.now(),
+      reason: 'cancelled',
+    };
+    const reason: unknown = options.signal?.reason;
+    if (reason !== null && typeof reason === 'object') rememberProviderIncidentOutcome(reason, state.incidentRound);
+  };
+  options.signal?.addEventListener('abort', rememberCancellation, { once: true });
+  try {
+    const attempts = selectAttempts(state, buildRoundChain(options));
 
-  for (const [position, slot] of attempts.entries()) {
-    options.signal?.throwIfAborted();
-    const remainingMs = remainingRoundMs(state.roundStartedAt);
-    if (roundDeadlineReached(remainingMs, state.cap)) {
-      recordDeadlineSkips(state, attempts.slice(position));
-      break;
+    for (const [position, slot] of attempts.entries()) {
+      options.signal?.throwIfAborted();
+      const remainingMs = remainingRoundMs(state.roundStartedAt);
+      if (roundDeadlineReached(remainingMs, state.cap)) {
+        recordDeadlineSkips(state, attempts.slice(position));
+        break;
+      }
+      const attempt = admitSlot(state, slot);
+      if (!attempt) continue;
+      try {
+        const result = await runAdmittedAttempt(state, attempt, remainingMs);
+        reportProviderTimeouts(state, options.requestId, true);
+        return result;
+      } catch (error) {
+        handleAttemptFailure(state, attempt, error);
+      }
     }
-    const attempt = admitSlot(state, slot);
-    if (!attempt) continue;
-    try {
-      const result = await runAdmittedAttempt(state, attempt, remainingMs);
-      reportProviderTimeouts(state, options.requestId, true);
-      return result;
-    } catch (error) {
-      handleAttemptFailure(state, attempt, error);
-    }
+
+    reportProviderTimeouts(state, options.requestId, false);
+    throw exhaustedRoundError(state);
+  } catch (error) {
+    if (options.signal?.aborted) rememberCancellation();
+    state.incidentRound.outcome ??= {
+      kind: 'unconfirmed',
+      chain: state.chainKind,
+      observedAtMs: providerCircuitClock.now(),
+      reason: 'interrupted',
+    };
+    if (error !== null && typeof error === 'object') rememberProviderIncidentOutcome(error, state.incidentRound);
+    throw error;
+  } finally {
+    options.signal?.removeEventListener('abort', rememberCancellation);
+    finishProviderIncidentRound(state.incidentRound, options.signal?.aborted === true);
   }
-
-  reportProviderTimeouts(state, options.requestId, false);
-  throw exhaustedRoundError(state);
 }
 
 /** A provider attempt that timed out is counted even when the next provider saved the round. */

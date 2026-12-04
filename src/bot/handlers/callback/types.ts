@@ -52,7 +52,7 @@ export interface CallbackHandlerOpts {
   eventRepo?: EventRepository;
   chatHistoryRepo?: ChatHistoryRepository;
   /** Runs the AI on an `ai_btn` answer; the logging middleware already saved it to chat_history. */
-  onAiButtonClick?: (userId: number, chatId: number, text: string) => Promise<void>;
+  onAiButtonClick?: (userId: number, chatId: number, text: string, chatHistoryId?: number) => Promise<void>;
   /** Runs the AI on a bot-composed turn (recipient confirmation), saving it to chat_history first. */
   agentContinuation?: AgentContinuationDeps;
   oauthDeps?: {

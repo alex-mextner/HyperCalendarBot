@@ -65,6 +65,7 @@ export interface ConsumedStream {
   toolFragmentCount: number;
   chunkCount: number;
   finishReasonSeen: boolean;
+  termination: 'provider_terminal' | 'local_limit' | 'incomplete';
   text: string;
   toolCalls: StreamToolCall[];
   finishReason: string;
@@ -84,6 +85,7 @@ interface ReadState {
   choiceCount: number;
   toolFragmentCount: number;
   finishReasonSeen: boolean;
+  termination: 'provider_terminal' | 'local_limit' | 'incomplete';
   refusalSeen: boolean;
   firstUsableMs: number | null;
   usage: CompletionUsage | null;
@@ -103,6 +105,7 @@ function createReadState(visibleTokenLimit: number | undefined): ReadState {
     choiceCount: 0,
     toolFragmentCount: 0,
     finishReasonSeen: false,
+    termination: 'incomplete',
     refusalSeen: false,
     firstUsableMs: null,
     usage: null,
@@ -159,6 +162,7 @@ function readChunk(state: ReadState, chunk: OpenAI.ChatCompletionChunk, cbs: Str
   if (choice?.finish_reason) {
     state.finishReason = choice.finish_reason;
     state.finishReasonSeen = true;
+    state.termination = 'provider_terminal';
   }
   if (choice?.delta) readDelta(state, choice.delta, cbs, startedAt);
 }
@@ -172,6 +176,7 @@ function stopAtVisibleLimit(state: ReadState, visibleTokenLimit: number | undefi
   if (estimate > visibleTokenLimit) {
     state.finishReason = 'length';
     state.finishReasonSeen = true;
+    if (state.termination !== 'provider_terminal') state.termination = 'local_limit';
     return true;
   }
   state.estimateAtChars = state.visible.length + (visibleTokenLimit - estimate) * MIN_CHARS_PER_TOKEN;
@@ -197,6 +202,7 @@ function consumedFrom(state: ReadState): ConsumedStream {
     toolFragmentCount: state.toolFragmentCount,
     chunkCount: state.chunkCount,
     finishReasonSeen: state.finishReasonSeen,
+    termination: state.termination,
     firstUsableMs: state.firstUsableMs,
     usage: state.usage,
     toolCalls: [...state.toolCalls.values()].map((tc) => ({ id: tc.id, name: tc.name, arguments: tc.args })),

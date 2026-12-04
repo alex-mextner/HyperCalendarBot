@@ -106,7 +106,10 @@ export function createChatLogging(deps: ChatLoggingDeps) {
     // An ask_user answer is the user's next turn. A long option rides as an index, so the text is the
     // tapped button's label; a tap whose label cannot be read is not an answer and logs as a press.
     const keyboard = replyMarkup && 'inline_keyboard' in replyMarkup ? replyMarkup.inline_keyboard : undefined;
-    const answerText = readAiButtonTap(data, isGroupCallback, keyboard)?.answerText;
+    const tap = readAiButtonTap(data, isGroupCallback, keyboard);
+    // A rejected answer is not a conversation turn, including the generic button-press representation.
+    if (tap?.restrictedToUserId !== undefined && callbackQuery.from.id !== tap.restrictedToUserId) return;
+    const answerText = tap?.answerText;
     if (answerText !== undefined) {
       saveUserTurn(turn, answerText);
       return;

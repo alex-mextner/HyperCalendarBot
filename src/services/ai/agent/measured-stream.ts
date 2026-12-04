@@ -2,6 +2,7 @@
 // producers' callbacks, and records per-call metrics. Carries no user text, tool arguments or ids.
 import { logger } from '../../../utils/logger.ts';
 import { waitForAbort } from '../provider-deadline.ts';
+import { rememberProviderRequestCancellation } from '../provider-incident.ts';
 import { type AgentRequestMetrics, elapsedMs } from '../request-metrics.ts';
 import {
   AllProvidersFailedError,
@@ -140,6 +141,7 @@ export function createMeasuredStream(env: MeasuredStreamEnv, purpose: StreamPurp
       logRoundSucceeded(requestId, purpose, result, startedAt);
       return result;
     } catch (error) {
+      if (signal.aborted) rememberProviderRequestCancellation(error, options.fast ? 'fast' : 'smart', requestId);
       const failed = error instanceof AllProvidersFailedError ? error.roundMetrics : null;
       requestMetrics.recordFailedRound(
         failed?.totalDurationMs ?? elapsedMs(startedAt),

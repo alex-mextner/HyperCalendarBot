@@ -81,7 +81,7 @@ describe('an ask_user option of any length reaches the AI unchanged', () => {
 
         await handler(ctx);
 
-        expect(onAiButtonClick).toHaveBeenCalledWith(ASKER, group ? GROUP_CHAT : ASKER, option);
+        expect(onAiButtonClick).toHaveBeenCalledWith(ASKER, group ? GROUP_CHAT : ASKER, option, undefined);
         expect(editText).toHaveBeenCalledWith(`${QUESTION}\n\n✅ ${option}`, { entities: [] });
       });
 
@@ -92,7 +92,7 @@ describe('an ask_user option of any length reaches the AI unchanged', () => {
 
         await handler(ctx);
 
-        expect(onAiButtonClick).toHaveBeenCalledWith(ASKER, group ? GROUP_CHAT : ASKER, 'Нет');
+        expect(onAiButtonClick).toHaveBeenCalledWith(ASKER, group ? GROUP_CHAT : ASKER, 'Нет', undefined);
         expect(editText).toHaveBeenCalledWith(`${QUESTION}\n\n✅ Нет`, { entities: [] });
       });
     }
@@ -107,7 +107,7 @@ describe('an ask_user option of any length reaches the AI unchanged', () => {
 
     await handler(ctx);
 
-    expect(onAiButtonClick).toHaveBeenCalledWith(ASKER, ASKER, option);
+    expect(onAiButtonClick).toHaveBeenCalledWith(ASKER, ASKER, option, undefined);
   });
 
   test('an option that looks like an index payload is still just text', async () => {
@@ -115,9 +115,11 @@ describe('an ask_user option of any length reaches the AI unchanged', () => {
     const { onAiButtonClick, handler } = setup();
 
     await handler(tap(dataOfButton(keyboard, 0), { group: true, keyboard }).ctx);
-    expect(onAiButtonClick).toHaveBeenLastCalledWith(ASKER, GROUP_CHAT, 'ai_opt:1');
-    await handler(tap(dataOfButton(keyboard, 1), { group: true, keyboard, messageId: 2 }).ctx);
-    expect(onAiButtonClick).toHaveBeenLastCalledWith(ASKER, GROUP_CHAT, '1001:Да');
+    expect(onAiButtonClick).toHaveBeenLastCalledWith(ASKER, GROUP_CHAT, 'ai_opt:1', undefined);
+    // Each option is tested on a distinct question; a fixed id can name a prior fixture's answered message.
+    await handler(tap(dataOfButton(keyboard, 1), { group: true, keyboard }).ctx);
+    expect(onAiButtonClick).toHaveBeenCalledTimes(2);
+    expect(onAiButtonClick).toHaveBeenLastCalledWith(ASKER, GROUP_CHAT, '1001:Да', undefined);
   });
 });
 
@@ -126,13 +128,13 @@ describe('ask_user buttons sent before the index form keep working', () => {
   test('private ai_btn payload', async () => {
     const { onAiButtonClick, handler } = setup();
     await handler(tap('ai_btn:Да').ctx);
-    expect(onAiButtonClick).toHaveBeenCalledWith(ASKER, ASKER, 'Да');
+    expect(onAiButtonClick).toHaveBeenCalledWith(ASKER, ASKER, 'Да', undefined);
   });
 
   test('group ai_btn payload, tapped by the asker', async () => {
     const { onAiButtonClick, handler } = setup();
     await handler(tap(`ai_btn:${ASKER}:19:00`, { group: true }).ctx);
-    expect(onAiButtonClick).toHaveBeenCalledWith(ASKER, GROUP_CHAT, '19:00');
+    expect(onAiButtonClick).toHaveBeenCalledWith(ASKER, GROUP_CHAT, '19:00', undefined);
   });
 });
 
@@ -214,7 +216,7 @@ describe('an answer is recorded once even when the acknowledgement cannot be edi
 
     expect(first.editText).toHaveBeenLastCalledWith(`✅ ${option}`);
     expect(onAiButtonClick).toHaveBeenCalledTimes(1);
-    expect(onAiButtonClick).toHaveBeenCalledWith(ASKER, ASKER, option);
+    expect(onAiButtonClick).toHaveBeenCalledWith(ASKER, ASKER, option, undefined);
 
     // Telegram now shows the answer alone, which ends in "✅ answer".
     await handler(tap(dataOfButton(keyboard, 0), { text: `✅ ${option}` }).ctx);
@@ -237,7 +239,7 @@ describe('an answer is recorded once even when the acknowledgement cannot be edi
     await handler(second.ctx);
 
     expect(onAiButtonClick).toHaveBeenCalledTimes(1);
-    expect(onAiButtonClick).toHaveBeenCalledWith(ASKER, ASKER, cyrillicOption(60));
+    expect(onAiButtonClick).toHaveBeenCalledWith(ASKER, ASKER, cyrillicOption(60), undefined);
     expect(second.editText).not.toHaveBeenCalled();
     expect(second.answer).toHaveBeenCalledWith();
   });
@@ -262,7 +264,7 @@ describe('an answer is recorded once even when the acknowledgement cannot be edi
 
     await handler(ctx);
 
-    expect(onAiButtonClick).toHaveBeenCalledWith(ASKER, ASKER, label);
+    expect(onAiButtonClick).toHaveBeenCalledWith(ASKER, ASKER, label, undefined);
     const acknowledgement = String(editText.mock.calls.at(-1)?.[0]);
     expect(acknowledgement.length).toBeLessThanOrEqual(4096);
     expect(acknowledgement).toBe(`${QUESTION}\n\n✅ ${'Я'.repeat(4000)}…`);
@@ -280,7 +282,7 @@ describe('an answer is recorded once even when the acknowledgement cannot be edi
     expect(acknowledged).toBe(`${QUESTION}\n\n✅ Создать у меня и пригласить`);
     await handler(tap('ai_opt:0', { text: acknowledged }).ctx);
     expect(onAiButtonClick).toHaveBeenCalledTimes(1);
-    expect(onAiButtonClick).toHaveBeenCalledWith(ASKER, ASKER, label);
+    expect(onAiButtonClick).toHaveBeenCalledWith(ASKER, ASKER, label, undefined);
   });
 });
 
@@ -331,7 +333,7 @@ describe('a tap that fails before the AI continuation does not swallow the retap
 
     expect(first.editText).toHaveBeenCalledTimes(1);
     expect(onAiButtonClick).toHaveBeenCalledTimes(1);
-    expect(onAiButtonClick).toHaveBeenCalledWith(ASKER, ASKER, cyrillicOption(60));
+    expect(onAiButtonClick).toHaveBeenCalledWith(ASKER, ASKER, cyrillicOption(60), undefined);
   });
 
   test('a failure before the continuation starts releases the claim, so the retap is processed', async () => {

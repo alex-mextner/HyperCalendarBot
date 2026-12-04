@@ -66,6 +66,7 @@ export interface DiagnosticsInput {
   finishReason: string;
   finishReasonSeen: boolean;
   invalidTools: boolean;
+  incompleteStream?: boolean;
   usage: StreamTokenUsage | null;
   chunkCount: number;
   choiceCount: number;
@@ -78,6 +79,7 @@ export interface DiagnosticsInput {
 function classifyEmptyResponse(input: DiagnosticsInput): EmptyResponseDiagnostics['classification'] {
   if (input.refusalSeen || input.finishReason === 'content_filter') return 'safety';
   if (input.invalidTools) return 'malformed_tools';
+  if (input.incompleteStream) return 'incomplete_stream';
   if (input.finishReasonSeen && input.finishReason === 'length') return 'length';
   if ((input.usage?.reasoningTokens ?? 0) > 0) return 'reasoning_only';
   if (input.chunkCount === 0) return 'no_chunks';

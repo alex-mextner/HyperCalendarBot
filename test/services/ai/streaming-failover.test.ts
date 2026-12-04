@@ -12,6 +12,7 @@ import OpenAI from 'openai';
 import { resetModelRegistry } from '../../../src/services/ai/model-registry.ts';
 import {
   configureProviderCircuit,
+  flushProviderCircuitNotices,
   providerCircuitClock,
   resetProviderCircuit,
 } from '../../../src/services/ai/provider-circuit.ts';
@@ -220,8 +221,10 @@ const MODEL_GONE = apiError(
   'model_not_found',
 );
 
-function ask() {
-  return aiStreamRound({ messages: [{ role: 'user', content: 'hi' }], maxTokens: 100 });
+async function ask() {
+  const result = await aiStreamRound({ messages: [{ role: 'user', content: 'hi' }], maxTokens: 100 });
+  await flushProviderCircuitNotices();
+  return result;
 }
 
 describe('aiStreamRound — one broken provider never kills the chain', () => {
@@ -472,7 +475,7 @@ describe('durable provider circuit', () => {
     clock += 2 * MINUTE; // past the alert layer's startup grace
   }
 
-  const incidentNotices = (): string[] => notices.filter((m) => m.includes('Флаг снимается только'));
+  const incidentNotices = (): string[] => notices.filter((m) => m.includes('Ограничение AI-аккаунта'));
 
   beforeEach(() => {
     clock = T0;
@@ -490,7 +493,7 @@ describe('durable provider circuit', () => {
     rmSync(stateDir, { recursive: true, force: true });
   });
 
-  test('two providers with different failures are skipped afterwards, one notice each', async () => {
+  test('two providers with different failures are skipped afterwards, one grouped notice for the first round', async () => {
     claude = makeProvider({ behaviors: [{ kind: 'throw', error: apiError(402, 'Payment Required') }] });
     zai = makeProvider({ behaviors: [{ kind: 'throw', error: apiError(401, 'Invalid API key') }] });
     hf = makeProvider({ behaviors: [{ kind: 'text', text: 'from hf' }] });
@@ -503,7 +506,10 @@ describe('durable provider circuit', () => {
     expect(claude.requestedModels).toHaveLength(1);
     expect(zai.requestedModels).toHaveLength(1);
     expect(hf.requestedModels).toHaveLength(3);
-    expect(incidentNotices()).toHaveLength(2);
+    expect(incidentNotices()).toHaveLength(1);
+    expect(incidentNotices()[0]).toContain('Claude');
+    expect(incidentNotices()[0]).toContain('z.ai');
+    expect(incidentNotices()[0]).toContain('Hugging Face');
   });
 
   test('a depleted account is skipped on the OTHER chain too', async () => {
@@ -1125,11 +1131,13 @@ describe('the chain a round runs on reaches the alert layer', () => {
     expect(isAiChainDown()).toBe(true);
   });
 
-  test('a recovering caller still gets the outage alert when the failure is not an unexposed tool call', async () => {
+  test('a recovering caller settles a non-schema failure at its final decision', async () => {
     allProvidersDead();
     const error = await askOn('smart', true).catch((e: unknown) => e);
     if (!(error instanceof AllProvidersFailedError)) throw new Error('expected AllProvidersFailedError');
-    expect(error.deferredAlertChain).toBeUndefined();
+    expect(error.deferredAlertChain).toBe('smart');
+    expect(isAiChainDown()).toBe(false);
+    error.settleDeferredOutage({ kind: 'failed', result: error, noticeCovered: false });
     expect(isAiChainDown()).toBe(true);
   });
 

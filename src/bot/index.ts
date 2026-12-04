@@ -96,9 +96,10 @@ import { handleToday } from './commands/today.ts';
 import { handleTomorrow } from './commands/tomorrow.ts';
 import { handleWeek } from './commands/week.ts';
 import { isGroup } from './group-context.ts';
-import { continueWithAgent } from './handlers/agent-continuation.ts';
+import { continueWithAgent, createAiButtonContinuation } from './handlers/agent-continuation.ts';
 import { createCallbackHandler } from './handlers/callback.handler.ts';
 import { createChatMemberHandler } from './handlers/chat-member.handler.ts';
+import { buildCallbackAgentContextFactory } from './handlers/message/agent-context.ts';
 import { buildAgentContextFactory, createMessageHandler, type MessageHandlerDeps } from './handlers/message.handler.ts';
 import {
   buildPickerResultMessage,
@@ -639,6 +640,7 @@ export function createBot(token: string, db: DatabaseService, aiConfig: AgentCon
       if (data && userId) {
         trackFeatureUsage(db.featureUsage, userId, 'callback', callbackPrefix(data));
       }
+      const buildCallbackContext = buildCallbackAgentContextFactory(msgDeps, ctx);
       return createCallbackHandler(eventService, scenesSetup.scenes.editValueScene, holidayService, prefsService, {
         calendarRepo: googleDeps?.calendarRepo,
         disconnectDeps: googleDeps?.disconnectDeps,
@@ -648,12 +650,12 @@ export function createBot(token: string, db: DatabaseService, aiConfig: AgentCon
         invitationService,
         eventRepo: db.events,
         chatHistoryRepo: db.chatHistory,
-        onAiButtonClick: async (userId: number, chatId: number, text: string) => {
-          const user = db.users.findByTelegramId(userId);
-          if (!user) return;
-          await agent.run(buildAgentContextFactory(msgDeps)(user, chatId, text));
-        },
-        agentContinuation: { agent, buildContext: buildAgentContextFactory(msgDeps) },
+        onAiButtonClick: createAiButtonContinuation({
+          agent,
+          userRepo: db.users,
+          buildContext: buildCallbackContext,
+        }),
+        agentContinuation: { agent, buildContext: buildCallbackContext },
         oauthDeps: googleDeps
           ? { oauthService: googleDeps.oauthService, stateStore: googleDeps.stateStore }
           : undefined,

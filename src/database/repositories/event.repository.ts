@@ -432,6 +432,15 @@ export class EventRepository {
     > | null;
   }
 
+  /** Internal Google sync guard; keeps synchronization metadata out of the shared event projection. */
+  findGoogleSyncState(id: number): Pick<CalendarEvent, 'sync_status' | 'sync_version'> | null {
+    return this.db
+      .query<Pick<CalendarEvent, 'sync_status' | 'sync_version'>, [number]>(
+        'SELECT sync_status, sync_version FROM events WHERE id = ? AND is_cancelled = 0 AND is_deleted = 0',
+      )
+      .get(id);
+  }
+
   findById(id: number, userId: number): CalendarEvent | null {
     return this.db
       .prepare(

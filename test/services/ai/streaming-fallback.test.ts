@@ -242,7 +242,10 @@ describe('aiStreamRound — provider chain fallback', () => {
         },
       },
     };
-    fakeZai = buildFakeClient([{ kind: 'text', text: 'fallback after cleanup' }]);
+    fakeZai = buildFakeClient([
+      { kind: 'text', text: 'fallback after cleanup' },
+      { kind: 'finish', reason: 'stop' },
+    ]);
     const started = performance.now();
     const result = await aiStreamRound({ messages: [], maxTokens: 128, providerTimeoutMs: 20 });
     expect(result.text).toBe('fallback after cleanup');
@@ -320,7 +323,10 @@ describe('aiStreamRound — provider chain fallback', () => {
         },
       },
     };
-    fakeZai = buildFakeClient([{ kind: 'text', text: 'fallback ready' }]);
+    fakeZai = buildFakeClient([
+      { kind: 'text', text: 'fallback ready' },
+      { kind: 'finish', reason: 'stop' },
+    ]);
     const visible: string[] = [];
     const result = await aiStreamRound(
       { messages: [{ role: 'user', content: 'synthetic' }], maxTokens: 128, providerTimeoutMs: 20 },
