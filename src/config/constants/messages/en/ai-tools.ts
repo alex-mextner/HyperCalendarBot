@@ -140,7 +140,8 @@ export const enAiTools = {
       telegramNotConnectedStatus: 'Telegram account not connected. Connect via /connect_telegram',
     },
     slots: {
-      unavailable: 'Cannot reliably determine free time: a calendar event has an invalid time.',
+      unavailable: (dateLabel: string, scope: 'personal' | 'group') =>
+        `Cannot reliably determine free time in the ${scope === 'group' ? 'group' : 'personal'} calendar for ${dateLabel}: an event time could not be read. Contact the bot administrator to check stored event dates.`,
       noFreeSlots: 'No free slots — the entire day is busy.',
       invalidDate: 'Invalid date. Use a real calendar date like 2026-03-15.',
       freeSlots: (lines: string) => `Free slots:\n${lines}`,

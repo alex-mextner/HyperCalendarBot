@@ -336,5 +336,50 @@
       "card_sha256": "fa505fa95faf9768e1d73e48fd24685cf7d4c5b353c4a18f2d08b326a67323e0",
       "asserted_only_override": null
     }
-  ]
+  ],
+  "harness_type_refinement": {
+    "path": "docs/reviews/GH-1026/adaptive-layout-proof.ts",
+    "change": "Replace an opaque result-record annotation with the concrete LayoutProofResult interface; runtime statements and fixtures unchanged.",
+    "rendered_harness_sha256": "52efd4ef80210d1d661ce62371c7176d4260f7d71f3362ed8251bea5ca2d4036",
+    "current_reproduction_harness_sha256": "6f8ae38483e0705a1cc8b0923a0f48c7343a8d949e7af9bffc62d148046fe504",
+    "original_harness_content_at_commit": "4eff3626b3c61e9cfbee35d2bdd27871bc1af325",
+    "observed_at": "2026-12-04T00:23:53.391375+00:00",
+    "transpilation_comparisons": [
+      {
+        "tool": "Bun.Transpiler.transformSync",
+        "version": "1.4.4",
+        "options": {
+          "loader": "ts",
+          "target": "bun"
+        },
+        "byte_identical": true,
+        "emitted_js_sha256": "b0f730d5cb5ecda602138bd22b5b889e08e315e44d6f56423411d0217af584be",
+        "emitted_js_bytes": 17510,
+        "raw_comparison_receipt_sha256": "46e8ceedab4bd2ecf50e7a19170c8e0e8668e857bb92c08fc5248a81b936122f"
+      },
+      {
+        "tool": "TypeScript transpileModule",
+        "version": "5.9.3",
+        "options": {
+          "target": 99,
+          "module": 200,
+          "jsx": 4,
+          "verbatimModuleSyntax": true,
+          "isolatedModules": true,
+          "sourceMap": false,
+          "inlineSourceMap": false,
+          "declaration": false,
+          "removeComments": false,
+          "newLine": 1
+        },
+        "byte_identical": true,
+        "emitted_js_sha256": "bad7bd79e2ffb7acbf9b0b6d915b7f8bd81c51715c34ff9d55b6f79c93770b85",
+        "emitted_js_bytes": 15940,
+        "raw_comparison_receipt_sha256": "34c7d19790fc83930331c90feb6be3a7bdc9fec43ac2f796f91ef28eda031c27"
+      }
+    ],
+    "production_renderer_sources_and_images_unchanged": true,
+    "new_render_performed": false,
+    "scope": "Type erasure comparison only; the actual image runtime remains the recorded Bun 1.4.2 render. The existing proof_harness_sha256 field keeps its original executed-harness binding."
+  }
 }

@@ -37,19 +37,19 @@ async function sendFreeSlots(
   timezone: string,
   readSlots: () => FreeSlot[],
 ): Promise<void> {
+  const dateLabel = formatDateHeader(date.toISOString(), timezone, lang);
   let slots: FreeSlot[];
   try {
     slots = readSlots();
   } catch (error) {
     if (!(error instanceof AvailabilityUnavailableError)) throw error;
-    await ctx.send(t(lang).aiTools.slots.unavailable);
+    await ctx.send(t(lang).aiTools.slots.unavailable(dateLabel, isGroup(ctx) ? 'group' : 'personal'));
     return;
   }
   if (slots.length === 0) {
     await ctx.send(lang === 'ru' ? 'Весь день занят!' : 'Full day busy!');
     return;
   }
-  const dateLabel = formatDateHeader(date.toISOString(), timezone, lang);
   await ctx.send(`${t(lang).free_header(dateLabel)}\n\n${formatFreeSlotLines(slots, timezone)}`);
 }
 

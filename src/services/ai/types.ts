@@ -366,6 +366,8 @@ export interface ToolResult {
   completeResponse?: boolean;
   output?: string;
   error?: string;
+  /** Expected unavailable calendar data, distinct from unexpected tool failures. */
+  errorCode?: 'AVAILABILITY_UNAVAILABLE';
   stopLoop?: boolean;
   /** A handoff is independent of the outer tool name (handlers may delegate). */
   awaitingInput?: { kind: 'chat' } | { kind: 'speech'; question: string };

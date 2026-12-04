@@ -1,5 +1,6 @@
 import { Database } from 'bun:sqlite';
 import { beforeEach, describe, expect, test } from 'bun:test';
+import { t } from '../../../../src/config/constants.ts';
 import { migrations } from '../../../../src/database/migrations.ts';
 import { ChatHistoryRepository } from '../../../../src/database/repositories/chat-history.repository.ts';
 import { EventRepository } from '../../../../src/database/repositories/event.repository.ts';
@@ -11,6 +12,7 @@ import { handleGetFreeSlots } from '../../../../src/services/ai/tool-handlers/sl
 import type { AgentContext } from '../../../../src/services/ai/types.ts';
 import { EventService } from '../../../../src/services/event/event-service.ts';
 import { HolidayService } from '../../../../src/services/holiday/holiday-service.ts';
+import { formatDateHeader } from '../../../../src/utils/date.ts';
 
 function createTestDb() {
   const db = new Database(':memory:');
@@ -238,7 +240,21 @@ describe('handleGetFreeSlots', () => {
       const result = handleGetFreeSlots(context, { date: '2027-06-01', scope });
 
       expect(result.success).toBe(false);
+      expect(result.errorCode).toBe('AVAILABILITY_UNAVAILABLE');
       expect(result.error).toContain(expected);
+      const dateLabel = formatDateHeader('2027-06-01T00:00:00.000Z', context.user.timezone, language);
+      expect(result.error).toBe(t(language).aiTools.slots.unavailable(dateLabel, scope));
+      expect(result.error).toContain(dateLabel);
+      const calendarLabel =
+        language === 'ru'
+          ? scope === 'group'
+            ? 'групповом календаре'
+            : 'личном календаре'
+          : scope === 'group'
+            ? 'group calendar'
+            : 'personal calendar';
+      expect(result.error).toContain(calendarLabel);
+      expect(result.error).toMatch(language === 'ru' ? /администратор/ : /administrator/);
       expect(result.mutationState).toBe('not_applied');
       expect(result.data).toBeUndefined();
       expect(result.output).toBeUndefined();

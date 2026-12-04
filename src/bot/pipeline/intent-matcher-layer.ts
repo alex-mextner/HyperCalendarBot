@@ -323,6 +323,12 @@ export function createIntentMatcherLayer(
     if ((result.errorCode === 'ABSTAIN' || result.errorCode === 'INVALID_INPUT') && result.mutationEvidence === 'none')
       return { handled: false };
 
+    if (result.errorCode === 'AVAILABILITY_UNAVAILABLE') {
+      if (result.mutationEvidence === 'none') return { handled: false };
+      await ctx.send(evidenceMessage(user.language, result.mutationEvidence === 'applied' ? 'applied' : 'unknown'));
+      return { handled: true };
+    }
+
     if (!result.success) return handleFailedRun(turn, rule, result);
 
     // Persist last mentioned event for cross-request workflows

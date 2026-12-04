@@ -180,7 +180,16 @@ const inspect = `(() => {
     overflowLabels:Array.from(document.querySelectorAll('.ev-overflow,.overflow-more')).map(el=>el.textContent)};
 })()`;
 type Metrics = { footerLists: number; cards: { title: string; invitation: string | null; allIndicators: {label: string | null; text: string | null}[] }[]; violations: unknown[]; modeCounts: Record<string, number>; overflowLabels: string[] };
-const results: Record<string, unknown>[] = [];
+interface LayoutProofResult {
+  name: string;
+  pngSha256: string;
+  width: number;
+  height: number;
+  renderTimeMs: number;
+  metrics: Metrics;
+  data: ImageRenderJob['data'];
+}
+const results: LayoutProofResult[] = [];
 try {
   await playwrightPool.initialize();
   for (const { name, job } of jobs) {

@@ -66,7 +66,12 @@ export function handleGetFreeSlots(ctx: AgentContext, input: GetFreeSlotsInput):
     }
   } catch (error) {
     if (!(error instanceof AvailabilityUnavailableError)) throw error;
-    return { success: false, error: t(lang).aiTools.slots.unavailable, mutationState: 'not_applied' };
+    return {
+      success: false,
+      errorCode: 'AVAILABILITY_UNAVAILABLE',
+      error: t(lang).aiTools.slots.unavailable(formatDateHeader(date.toISOString(), timezone, lang), scope),
+      mutationState: 'not_applied',
+    };
   }
 
   if (slots.length === 0) {

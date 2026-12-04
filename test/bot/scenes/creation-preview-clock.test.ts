@@ -210,12 +210,20 @@ function importContext(user: User, send: ReturnType<typeof receiptGate>['send'])
 
 type ImportStep = (ctx: ReturnType<typeof importContext>, next: () => Promise<void>) => Promise<void>;
 
+interface ImportSceneInternals {
+  '~': {
+    composer: {
+      '~': { middlewares: { fn: ImportStep }[] };
+    };
+  };
+}
+
 function getImportStep(scene: ReturnType<typeof createImportScene>): ImportStep {
-  const inner = (scene as unknown as Record<string, unknown>)['~'] as Record<string, unknown>;
-  const composer = inner.composer as Record<string, unknown>;
-  const composerInner = composer['~'] as Record<string, unknown>;
-  const middlewares = composerInner.middlewares as Array<Record<string, unknown>>;
-  const step = middlewares.slice(1).map((middleware) => middleware.fn as ImportStep)[0];
+  const inner = (scene as unknown as ImportSceneInternals)['~'];
+  const composer = inner.composer;
+  const composerInner = composer['~'];
+  const middlewares = composerInner.middlewares;
+  const step = middlewares.slice(1).map((middleware) => middleware.fn)[0];
   if (!step) throw new Error('Expected the existing import scene step');
   return step;
 }

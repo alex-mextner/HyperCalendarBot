@@ -276,7 +276,11 @@ async function runLevel1(
     const result = await callTool(executeTool, tool.name, resolvedInput, evidence);
     if (!result.success) {
       cmdLogger.warn({ tool: tool.name, error: result.error }, 'Intent L1 tool step failed');
-      return { success: false, response: result.error };
+      return {
+        success: false,
+        response: result.error,
+        ...(result.errorCode ? { errorCode: result.errorCode } : {}),
+      };
     }
     if (result.stopLoop) {
       // The tool handed control to something outside this workflow (e.g. a Telegram user
@@ -571,7 +575,11 @@ async function runToolStep(
   const result = await callTool(env.executeTool, call, resolvedInput, env.evidence);
   if (!result.success) {
     cmdLogger.warn({ step: call, error: result.error }, 'Intent L2 tool step failed');
-    return { success: false, response: result.error };
+    return {
+      success: false,
+      response: result.error,
+      ...(result.errorCode ? { errorCode: result.errorCode } : {}),
+    };
   }
 
   if (result.stopLoop) {
