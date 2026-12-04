@@ -2,12 +2,15 @@ import { Database } from 'bun:sqlite';
 import { beforeEach, describe, expect, test } from 'bun:test';
 import { t } from '../../../../src/config/constants.ts';
 import { migrations } from '../../../../src/database/migrations.ts';
+import { CalendarProposalRepository } from '../../../../src/database/repositories/calendar-proposal.repository.ts';
 import { ChatHistoryRepository } from '../../../../src/database/repositories/chat-history.repository.ts';
 import { EventRepository } from '../../../../src/database/repositories/event.repository.ts';
 import { EventReminderRepository } from '../../../../src/database/repositories/event-reminder.repository.ts';
 import { HolidayRepository } from '../../../../src/database/repositories/holiday.repository.ts';
+import { SecretaryRepository } from '../../../../src/database/repositories/secretary.repository.ts';
 import { UserRepository } from '../../../../src/database/repositories/user.repository.ts';
 import { runMigrations } from '../../../../src/database/schema.ts';
+import { shouldValidateResponse, validateResponse } from '../../../../src/services/ai/response-validator.ts';
 import { handleGetFreeSlots } from '../../../../src/services/ai/tool-handlers/slots.ts';
 import type { AgentContext } from '../../../../src/services/ai/types.ts';
 import { EventService } from '../../../../src/services/event/event-service.ts';
@@ -24,12 +27,14 @@ function createTestDb() {
 describe('handleGetFreeSlots', () => {
   let ctx: AgentContext;
   let eventRepo: EventRepository;
+  let secretaryRepo: SecretaryRepository;
   const USER_ID = 123;
 
   beforeEach(() => {
     const db = createTestDb();
     const userRepo = new UserRepository(db);
     eventRepo = new EventRepository(db);
+    secretaryRepo = new SecretaryRepository(db);
     const eventReminderRepo = new EventReminderRepository(db);
     const chatHistoryRepo = new ChatHistoryRepository(db);
     const holidayRepo = new HolidayRepository(db);
@@ -47,6 +52,11 @@ describe('handleGetFreeSlots', () => {
       userRepo,
       eventReminderRepo,
       conversationLogger: null as never,
+      secretary: {
+        secretaryRepo,
+        calendarProposalRepo: new CalendarProposalRepository(db),
+        secretaryForLine: undefined,
+      },
     };
   });
 
@@ -208,14 +218,17 @@ describe('handleGetFreeSlots', () => {
   describe('unreadable availability', () => {
     const GROUP = -100999;
 
-    test.each([
-      ['personal', 'en', 'Cannot reliably determine free time'],
-      ['personal', 'ru', 'Не могу надёжно определить свободное время'],
-      ['group', 'en', 'Cannot reliably determine free time'],
-      ['group', 'ru', 'Не могу надёжно определить свободное время'],
-    ] as const)('reports persisted %s availability as unavailable in %s', (scope, language, expected) => {
+    const OWNER = 456;
+
+    function createDelegation(status: 'active' | 'pending'): void {
+      ctx.userRepo.create({ telegram_id: OWNER, first_name: 'PRIVATE_OWNER_NAME', timezone: 'UTC' });
+      const record = secretaryRepo.upsert({ owner_id: OWNER, secretary_id: USER_ID, permission: 'read' });
+      if (status === 'active') secretaryRepo.updateStatus(record.id, 'active');
+    }
+
+    function addUnreadableEvent(userId: number, scope: 'personal' | 'group'): void {
       const template = ctx.eventService.createEvent({
-        user_id: USER_ID,
+        user_id: userId,
         title: 'Legacy recurring event',
         start_at: '2026-12-02T09:00:00Z',
         timezone: 'UTC',
@@ -224,35 +237,45 @@ describe('handleGetFreeSlots', () => {
       });
       // Model an existing corrupt row directly; do not require the write API to keep accepting invalid origins.
       eventRepo.createException(template.id, {
-        user_id: USER_ID,
+        user_id: userId,
         title: 'LEGACY_EXCEPTION_TITLE',
         description: 'LEGACY_EXCEPTION_DESCRIPTION',
         start_at: 'not-a-date',
         original_start_at: 'not-a-date',
         timezone: 'UTC',
       });
+    }
+
+    test.each([
+      ['personal', 'en', 'personal calendar'],
+      ['personal', 'ru', 'личном календаре'],
+      ['group', 'en', 'group calendar'],
+      ['group', 'ru', 'групповом календаре'],
+      ['delegated', 'en', 'selected calendar'],
+      ['delegated', 'ru', 'выбранном календаре'],
+    ] as const)('reports persisted %s availability as unavailable in %s', async (scope, language, calendarLabel) => {
+      if (scope === 'delegated') createDelegation('active');
+      const readScope = scope === 'group' ? 'group' : 'personal';
+      addUnreadableEvent(scope === 'delegated' ? OWNER : USER_ID, readScope);
       const context = {
         ...ctx,
         user: { ...ctx.user, language },
         ...(scope === 'group' ? { isGroup: true, groupChatId: GROUP, chatId: GROUP } : {}),
       };
+      const input = {
+        date: '2027-06-01',
+        scope: readScope,
+        ...(scope === 'delegated' ? { owner_id: OWNER } : {}),
+      } satisfies Parameters<typeof handleGetFreeSlots>[1];
 
-      const result = handleGetFreeSlots(context, { date: '2027-06-01', scope });
+      const result = handleGetFreeSlots(context, input);
 
       expect(result.success).toBe(false);
       expect(result.errorCode).toBe('AVAILABILITY_UNAVAILABLE');
-      expect(result.error).toContain(expected);
+      expect(result.error).toContain(language === 'ru' ? 'Не могу надёжно' : 'Cannot reliably');
       const dateLabel = formatDateHeader('2027-06-01T00:00:00.000Z', context.user.timezone, language);
       expect(result.error).toBe(t(language).aiTools.slots.unavailable(dateLabel, scope));
       expect(result.error).toContain(dateLabel);
-      const calendarLabel =
-        language === 'ru'
-          ? scope === 'group'
-            ? 'групповом календаре'
-            : 'личном календаре'
-          : scope === 'group'
-            ? 'group calendar'
-            : 'personal calendar';
       expect(result.error).toContain(calendarLabel);
       expect(result.error).toMatch(language === 'ru' ? /администратор/ : /administrator/);
       expect(result.mutationState).toBe('not_applied');
@@ -261,6 +284,61 @@ describe('handleGetFreeSlots', () => {
       expect(JSON.stringify(result)).not.toContain('LEGACY_EXCEPTION_TITLE');
       expect(JSON.stringify(result)).not.toContain('LEGACY_EXCEPTION_DESCRIPTION');
       expect(JSON.stringify(result)).not.toContain('not-a-date');
+      expect(JSON.stringify(result)).not.toContain('PRIVATE_OWNER_NAME');
+      expect(JSON.stringify(result)).not.toContain(String(OWNER));
+
+      if (!result.error) throw new Error('Expected an availability diagnostic');
+      // The agent records failed tool evidence, then validates the final prose against the same read.
+      const evidence = {
+        userMessage:
+          language === 'ru' ? `Какое время доступно ${dateLabel}?` : `What time is available on ${dateLabel}?`,
+        timezone: context.user.timezone,
+        response: result.error,
+        tools: [{ name: 'get_free_slots', input, success: result.success, output: result.output, data: result.data }],
+      };
+      const unsupportedClaim = {
+        ...evidence,
+        response: language === 'ru' ? 'Весь день свободный.' : 'You are free all day.',
+      };
+      expect(shouldValidateResponse(unsupportedClaim)).toBe(true);
+      expect(
+        await validateResponse({ ...unsupportedClaim, userProfile: '' }, undefined, { canAskModel: false }),
+      ).toEqual({
+        verdict: 'rejected',
+        reason: 'Claimed the complete/empty schedule without a successful schedule read',
+      });
+      // A date-scoped diagnostic must not be misread as an assertion that the calendar is empty.
+      expect(await validateResponse({ ...evidence, userProfile: '' }, undefined, { canAskModel: false })).toEqual({
+        verdict: 'unavailable',
+        cause: 'budget_expired',
+      });
+    });
+
+    test('denies a pending secretary before revealing the delegated calendar diagnostic', () => {
+      createDelegation('pending');
+      addUnreadableEvent(OWNER, 'personal');
+
+      expect(handleGetFreeSlots(ctx, { date: '2027-06-01', owner_id: OWNER })).toEqual({
+        success: false,
+        error: 'SECRETARY_ACCESS_DENIED',
+      });
+    });
+
+    test('keeps group scope when an authorized owner_id accompanies the group read', () => {
+      createDelegation('active');
+      addUnreadableEvent(USER_ID, 'group');
+      const context = { ...ctx, isGroup: true, groupChatId: GROUP, chatId: GROUP };
+      const dateLabel = formatDateHeader('2027-06-01T00:00:00.000Z', context.user.timezone, context.user.language);
+
+      const result = handleGetFreeSlots(context, { date: '2027-06-01', scope: 'group', owner_id: OWNER });
+
+      expect(result.success).toBe(false);
+      expect(result.errorCode).toBe('AVAILABILITY_UNAVAILABLE');
+      expect(result.error).toBe(t(context.user.language).aiTools.slots.unavailable(dateLabel, 'group'));
+      expect(result.error).toContain('group calendar');
+      expect(result.error).not.toContain('selected calendar');
+      expect(JSON.stringify(result)).not.toContain('PRIVATE_OWNER_NAME');
+      expect(JSON.stringify(result)).not.toContain(String(OWNER));
     });
 
     test.each(['personal', 'group'] as const)('preserves unrelated %s service failures', (scope) => {

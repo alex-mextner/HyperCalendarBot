@@ -36,6 +36,11 @@ function formatSlotLine(slot: FreeSlot, timezone: string): string {
   return `${formatTime(slot.start, timezone)}–${formatTime(slot.end, timezone)} (${duration})`;
 }
 
+function availabilityCalendarScope(scope: Scope, userId: number, callerId: number): Scope | 'delegated' {
+  if (scope === 'group') return 'group';
+  return userId === callerId ? 'personal' : 'delegated';
+}
+
 export function handleGetFreeSlots(ctx: AgentContext, input: GetFreeSlotsInput): ToolResult {
   const access = checkSecretaryAccess(
     ctx.user.telegram_id,
@@ -66,10 +71,11 @@ export function handleGetFreeSlots(ctx: AgentContext, input: GetFreeSlotsInput):
     }
   } catch (error) {
     if (!(error instanceof AvailabilityUnavailableError)) throw error;
+    const calendar = availabilityCalendarScope(scope, userId, ctx.user.telegram_id);
     return {
       success: false,
       errorCode: 'AVAILABILITY_UNAVAILABLE',
-      error: t(lang).aiTools.slots.unavailable(formatDateHeader(date.toISOString(), timezone, lang), scope),
+      error: t(lang).aiTools.slots.unavailable(formatDateHeader(date.toISOString(), timezone, lang), calendar),
       mutationState: 'not_applied',
     };
   }

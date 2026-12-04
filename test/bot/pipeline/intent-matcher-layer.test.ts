@@ -809,6 +809,101 @@ describe('needsSupplement', () => {
       expect(workflowSessions.has(USER_ID, USER_ID)).toBe(false);
     });
 
+    test.each([
+      ['personal', 'en'],
+      ['group', 'en'],
+      ['personal', 'ru'],
+      ['group', 'ru'],
+    ] as const)('a resumed %s read preserves its %s explanation without replaying', async (scope, language) => {
+      const canaryId = corruptCalendar(scope);
+      fixture.ctx.user.language = language;
+      const calls: string[] = [];
+      const reads: ToolResult[] = [];
+      const executeTool = (name: string, input: unknown): ToolResult => {
+        calls.push(name);
+        if (name === 'get_free_slots') {
+          const result = readAvailability(input);
+          reads.push(result);
+          return result;
+        }
+        fixture.ctx.eventService.deleteEvent(canaryId, USER_ID);
+        return { success: true, output: 'Deleted canary', mutationState: 'confirmed' };
+      };
+      const workflow: Workflow = {
+        version: 2,
+        steps: [
+          { call: 'ask_user', input: { question: 'Check this calendar?', options: ['Yes', 'No'] }, as: 'answer' },
+          { call: 'get_free_slots', input: { date: '2020-06-01', scope } },
+          { call: 'delete_event', input: { event_id: canaryId } },
+        ],
+      };
+      const before = fixture.db.prepare('SELECT total_changes() AS changes').get();
+      const { layer, botCtx, notifyAdmin } = realLayer(workflow, executeTool);
+
+      expect(await layer(botCtx, MESSAGE)).toEqual({ handled: true });
+      expect(calls).toEqual([]);
+      expect(workflowSessions.has(fixture.ctx.chatId, USER_ID)).toBe(true);
+
+      expect(await layer(botCtx, 'Yes')).toEqual({ handled: true });
+      expect(calls).toEqual(['get_free_slots']);
+      expect(reads[0]?.errorCode).toBe('AVAILABILITY_UNAVAILABLE');
+      expect(reads[0]?.error).toBeDefined();
+      expect(botCtx.send).toHaveBeenCalledTimes(2);
+      expect(botCtx.send).toHaveBeenLastCalledWith(reads[0]?.error, {
+        parse_mode: 'HTML',
+        reply_markup: { remove_keyboard: true, selective: true },
+      });
+      expect(notifyAdmin).not.toHaveBeenCalled();
+      expect(workflowSessions.has(fixture.ctx.chatId, USER_ID)).toBe(false);
+      expect(fixture.db.prepare('SELECT total_changes() AS changes').get()).toEqual(before);
+      expect(fixture.ctx.eventService.getEvent(canaryId, USER_ID)).not.toBeNull();
+    });
+
+    test.each([
+      'applied',
+      'unknown',
+      undefined,
+    ] as const)('a resumed unavailable read with %s evidence keeps the mutation guard', async (evidence) => {
+      const botCtx = makeCtx(makeUser({ language: 'en' }));
+      const notifyAdmin = mock((_text: string) => Promise.resolve());
+      const executeTool = makeToolExecutor();
+      const executor = makeExecutor({
+        success: false,
+        response: 'SAFE_CONTEXT_MESSAGE',
+        errorCode: 'AVAILABILITY_UNAVAILABLE',
+        ...(evidence !== undefined ? { mutationEvidence: evidence } : {}),
+      });
+      workflowSessions.set(1, 1, {
+        intentId: 71,
+        ruleFingerprint: RULE,
+        stepIndex: 0,
+        stepResults: {},
+        workflow: { version: 2, steps: [{ call: 'ask_user', as: 'answer' }] },
+        captures: {},
+        pendingPrompt: { text: 'Check this calendar?', options: ['Yes', 'No'], delivered: true },
+        createdAt: Date.now(),
+      });
+      const layer = callLayer(
+        makeMatcher(null),
+        makeIntentRepo({ id: 71, format: 'text' }),
+        executor,
+        executeTool,
+        workflowSessions,
+        notifyAdmin,
+      );
+
+      expect(await layer(botCtx, 'Yes')).toEqual({ handled: true });
+      expect(executor.run).toHaveBeenCalledTimes(1);
+      expect(executeTool).not.toHaveBeenCalled();
+      expect(notifyAdmin).not.toHaveBeenCalled();
+      expect(botCtx.send).toHaveBeenCalledTimes(1);
+      expect(botCtx.send).toHaveBeenCalledWith(
+        evidence === 'applied' ? t('en').intentWorkflow.appliedIncomplete : t('en').intentWorkflow.outcomeUnknown,
+        { parse_mode: 'HTML', reply_markup: { remove_keyboard: true, selective: true } },
+      );
+      expect(workflowSessions.has(1, 1)).toBe(false);
+    });
+
     test('missing mutation evidence is a safe stop, never an implicit abstention', async () => {
       const botCtx = makeCtx(makeUser({ language: 'en' }));
       const notifyAdmin = mock((_text: string) => Promise.resolve());
