@@ -12,6 +12,8 @@ export interface ClaudeCredentialRequestOptions {
   /** Existing provider/header budget, shared by every credential attempt together. */
   timeoutMs: number;
   onHttpAttempt?: () => void;
+  /** Observed after this credential's existing cooldown decision, before rotation. No key is exposed. */
+  onCredentialFailure?: (failure: { error: unknown; retryAtMs: number | null }) => void;
   onRetry?: (attempt: { error: unknown; startedAt: number; durationMs: number }) => void;
 }
 
@@ -63,6 +65,15 @@ function metadata(error: unknown): FailureMetadata {
  */
 export const SPEND_LIMIT_REJECTION =
   /credit balance|insufficient (?:credits|balance)|spend(?:ing)?[ _-]limit|reached your (?:specified )?(?:workspace )?api usage limits?/i;
+
+const MODEL_PERMISSION_REJECTION =
+  /\bdo(?:es)? not have permission to (?:use|access) (?:this |the )?model\b|\b(?:do(?:es)? not have|no) access to (?:the )?model\b|\bnot (?:authorized|permitted|allowed) to (?:use|access) (?:the )?model\b|\b(?:access|permission) denied (?:to|for) (?:the )?model\b|\bmodel\b[^.\n]{0,160}\b(?:access denied|not (?:available|accessible|enabled|permitted|allowed))\b/i;
+
+/** Model access is not an account-wide credential rejection. */
+export function isClaudeModelPermissionRejection(error: unknown): boolean {
+  const { status, message } = metadata(error);
+  return status === 403 && MODEL_PERMISSION_REJECTION.test(message ?? '');
+}
 
 function retryable(error: unknown): boolean {
   const { status, message, name } = metadata(error);
@@ -228,12 +239,14 @@ export function createClaudeCredentialPool(
       options.signal?.throwIfAborted();
       if (isRequestRejection(error) || !(isConnectionFailure(error) || retryable(error))) {
         clearExpiredFailureAfterResponse(token, error, version);
+        options.onCredentialFailure?.({ error, retryAtMs: unavailableUntil.get(token) ?? null });
         throw error;
       }
       // A timeout of a slice below the useful floor says nothing about the key (a healthy slow key misses it
       // too), so it rotates to the next key but must not cool the key for later full-budget requests.
       if (!(error instanceof CredentialAttemptTimeoutError && timeoutMs < MIN_USEFUL_ATTEMPT_MS))
         recordCredentialFailure(token, error, version);
+      options.onCredentialFailure?.({ error, retryAtMs: unavailableUntil.get(token) ?? null });
       return {
         ok: false,
         failure: {

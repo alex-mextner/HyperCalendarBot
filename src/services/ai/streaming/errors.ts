@@ -18,7 +18,9 @@ export class EmptyProviderResponseError extends Error {
     super(
       diagnostics?.classification === 'malformed_tools'
         ? `Provider ${provider} returned malformed tool calls — nothing executed`
-        : `Provider ${provider} returned 200 OK with no text and no tool calls`,
+        : diagnostics?.classification === 'incomplete_stream'
+          ? `Provider ${provider} stream ended without a terminal completion; partial output discarded`
+          : `Provider ${provider} returned 200 OK with no text and no tool calls`,
     );
     this.name = 'EmptyProviderResponseError';
   }
@@ -34,7 +36,7 @@ export class ProviderSafetyStopError extends Error {
 
 const UNEXPOSED_TOOL_PATTERN = /attempted to call tool '([^']+)' which was not in request\.tools/;
 
-export function unexposedToolNamesOf(failures: ProviderFailure[]): string[] {
+function unexposedToolNamesOf(failures: ProviderFailure[]): string[] {
   const names = new Set<string>();
   for (const failure of failures) {
     const name = UNEXPOSED_TOOL_PATTERN.exec(failure.message)?.[1];
@@ -48,13 +50,30 @@ export function unexposedToolNamesOf(failures: ProviderFailure[]): string[] {
  * a single log line (or admin alert) explains the whole outage — the previous
  * behavior of rethrowing only the last error hid which providers died and why.
  */
+interface DeferredOutageDecision {
+  kind: 'answered' | 'failed';
+  result: unknown;
+  noticeCovered: boolean;
+}
+interface DeferredOutageSettlement {
+  handled: boolean;
+  noticeCovered: boolean;
+}
+
 export class AllProvidersFailedError extends Error {
   readonly failures: ProviderFailure[];
   readonly roundMetrics: FailedRoundMetrics;
   /** Set when the round held the outage alert back for its caller: the chain it ran on. */
   readonly deferredAlertChain?: ProviderChainKind;
 
-  constructor(failures: ProviderFailure[], roundMetrics?: FailedRoundMetrics, deferredAlertChain?: ProviderChainKind) {
+  private deferredSettlement?: (decision: DeferredOutageDecision) => { noticeCovered: boolean };
+
+  constructor(
+    failures: ProviderFailure[],
+    roundMetrics?: FailedRoundMetrics,
+    deferredAlertChain?: ProviderChainKind,
+    deferredSettlement?: (decision: DeferredOutageDecision) => { noticeCovered: boolean },
+  ) {
     const detail = failures.map((f) => `${f.provider}: ${f.status ?? 'no status'} ${f.message}`).join(' | ');
     super(`All ${failures.length} AI providers failed — ${detail}`);
     this.name = 'AllProvidersFailedError';
@@ -65,6 +84,14 @@ export class AllProvidersFailedError extends Error {
       fallbackCount: Math.max(0, failures.length - 1),
     };
     this.deferredAlertChain = deferredAlertChain;
+    this.deferredSettlement = deferredSettlement;
+  }
+
+  /** One synchronous caller decision; no Telegram transport is awaited and no other request's result is consulted. */
+  settleDeferredOutage(decision: DeferredOutageDecision): DeferredOutageSettlement {
+    const settle = this.deferredSettlement;
+    this.deferredSettlement = undefined;
+    return settle ? { handled: true, ...settle(decision) } : { handled: false, noticeCovered: decision.noticeCovered };
   }
 
   /** Tools the model called that the request did not offer — a provider validates this before answering. */

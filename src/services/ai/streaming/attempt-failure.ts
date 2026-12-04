@@ -4,7 +4,7 @@
 
 import OpenAI from 'openai';
 import { CredentialsCoolingDownError } from '../claude-credential-pool.ts';
-import { settleInconclusive } from '../provider-circuit.ts';
+import { providerCircuitClock, settleInconclusive } from '../provider-circuit.ts';
 import { noteFailureForEligibility } from '../provider-eligibility.ts';
 import { failedAttempt, recordAiUsage, skippedAttempt } from '../usage-recorder.ts';
 import { benchChainOf } from './chains.ts';
@@ -12,7 +12,13 @@ import { isCallerAbort } from './error-classification.ts';
 import { ProviderSafetyStopError } from './errors.ts';
 import { describeFailure, failureAttempt, reportSlotFailure, settleCircuitAfterFailure } from './failure.ts';
 import { aiLogger } from './logger.ts';
-import { type AdmittedAttempt, attemptScopeOf, type RoundState, recordPendingHttpFailure } from './round-attempts.ts';
+import {
+  type AdmittedAttempt,
+  attemptScopeOf,
+  type RoundState,
+  recordAccountFailureOnce,
+  recordPendingHttpFailure,
+} from './round-attempts.ts';
 import type { ProviderFailure } from './types.ts';
 
 /** HTTP statuses that say the request was wrong, not that the provider is unavailable: they never bench a provider. */
@@ -24,6 +30,20 @@ const NON_BENCHING_STATUSES: readonly number[] = [400, 403, 422];
  */
 function handleSafetyStop(state: RoundState, attempt: AdmittedAttempt, error: ProviderSafetyStopError): never {
   const { slot, requestModel } = attempt;
+  state.incidentRound.outcome = {
+    kind: 'blocked',
+    reason: 'safety',
+    chain: state.chainKind,
+    observedAtMs: providerCircuitClock.now(),
+  };
+  if (attempt.activeAccount)
+    state.incidentRound.lastAttempt = {
+      account: attempt.activeAccount.account,
+      model: attempt.activeAccount.model,
+      chain: attemptScopeOf(state, slot).chain,
+      state: 'blocked',
+      status: null,
+    };
   recordAiUsage(
     failedAttempt(
       attemptScopeOf(state, slot),
@@ -110,8 +130,10 @@ export function handleAttemptFailure(state: RoundState, attempt: AdmittedAttempt
         attempt.nativeUsage ?? null,
       ),
     );
-  // An account-level failure is owned by the durable circuit, which tells the
-  // admin once per incident from stored facts; it is not reported again here.
+  // Opening failures were observed before credential rotation; stream-consumption
+  // failures first reach account persistence here. A duplicate cannot revoke its ownership.
+  if (!callerAborted && attempt.activeAccount)
+    recordAccountFailureOnce(state, attempt, { ...attempt.activeAccount, error });
   const ownedByCircuit = settleCircuitAfterFailure(circuit, admission, error, failure, callerAborted);
   if (!callerAborted) noteFailureAfterAlert(state, attempt, error, failure, ownedByCircuit);
   discardShownOutput(state, failure);

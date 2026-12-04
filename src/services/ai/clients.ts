@@ -6,6 +6,11 @@
 import OpenAI from 'openai';
 import { loadConfig } from '../../config/env.ts';
 import { createClaudeClient } from './claude-client-pool.ts';
+import {
+  configuredProviderAccount,
+  configuredProviderCredentials,
+  registerProviderAccount,
+} from './provider-account.ts';
 
 const ZAI_TIMEOUT_MS = 15_000;
 const DEFAULT_TIMEOUT_MS = 60_000;
@@ -24,6 +29,8 @@ export function zaiClient(): OpenAI {
       timeout: ZAI_TIMEOUT_MS,
       maxRetries: 0,
     });
+    const account = configuredProviderAccount(cfg, 'zai');
+    if (account) registerProviderAccount(zai, account, configuredProviderCredentials(cfg));
   }
   return zai;
 }
@@ -37,6 +44,8 @@ export function hfClient(): OpenAI {
       timeout: DEFAULT_TIMEOUT_MS,
       maxRetries: 0,
     });
+    const account = configuredProviderAccount(cfg, 'hf');
+    if (account) registerProviderAccount(hf, account, configuredProviderCredentials(cfg));
   }
   return hf;
 }
@@ -50,6 +59,8 @@ export function openrouterClient(): OpenAI {
       timeout: DEFAULT_TIMEOUT_MS,
       maxRetries: 0,
     });
+    const account = configuredProviderAccount(cfg, 'openrouter');
+    if (account) registerProviderAccount(openrouter, account, configuredProviderCredentials(cfg));
   }
   return openrouter;
 }
@@ -70,6 +81,8 @@ export function claudeClient(): OpenAI {
         maxRetries: 0,
       },
       cfg.AI_CLAUDE_TRANSPORT ?? 'native',
+      [cfg.CLAUDE_ACCOUNT_EMAIL, cfg.CLAUDE_ACCOUNT_EMAIL2],
+      configuredProviderCredentials(cfg),
     );
   }
   return claude;

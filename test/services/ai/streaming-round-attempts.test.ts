@@ -246,6 +246,7 @@ describe('runAdmittedAttempt', () => {
     text: 'hi',
     toolCalls: [],
     finishReason: 'stop',
+    completionEvidence: 'provider_terminal',
     assistantMessage: { role: 'assistant', content: 'hi' },
     providerUsed: 'z.ai',
   };

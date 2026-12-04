@@ -75,12 +75,15 @@ export interface EnvConfig {
 
   // AI fallback provider (z.ai coding endpoint)
   ZAI_API_KEY: string;
+  /** Optional known account metadata for private administrator notices. */
+  ZAI_ACCOUNT_EMAIL?: string;
   ZAI_BASE_URL: string;
   ZAI_MODEL: string;
   ZAI_FAST_MODEL: string;
 
   // HuggingFace Router (fallback, tool calling capable)
   HF_TOKEN: string;
+  HF_ACCOUNT_EMAIL?: string;
   HF_BASE_URL: string;
   HF_MODEL: string;
   HF_FAST_MODEL: string;
@@ -102,6 +105,8 @@ export interface EnvConfig {
   CLAUDE_API_TOKEN?: string;
   /** Independent backup credential, used with the same Claude models and request settings. */
   CLAUDE_API_TOKEN2?: string;
+  CLAUDE_ACCOUNT_EMAIL?: string;
+  CLAUDE_ACCOUNT_EMAIL2?: string;
   CLAUDE_MODEL?: string;
   CLAUDE_FAST_MODEL?: string;
   /** Native Messages by default; openai is a scoped transport rollback without changing provider order. */
@@ -109,6 +114,7 @@ export interface EnvConfig {
   // OpenRouter (optional; serves DeepSeek and GLM Flash behind one key). Used only when
   // a chain names it and both the key and that chain's model are set.
   OPENROUTER_API_KEY?: string;
+  OPENROUTER_ACCOUNT_EMAIL?: string;
   OPENROUTER_BASE_URL: string;
   OPENROUTER_MODEL?: string;
   OPENROUTER_FAST_MODEL?: string;
@@ -179,6 +185,15 @@ function parseIntegerEnv(name: string): number | undefined {
   if (!raw) return undefined;
   const parsed = Number.parseInt(raw, 10);
   if (Number.isNaN(parsed)) throw new Error(`${name} must be a valid number`);
+  return parsed;
+}
+
+/** Never turn a numeric prefix of a malformed administrator address into a real recipient. */
+function parseAdminId(): number | undefined {
+  const raw = process.env.BOT_ADMIN_ID?.trim();
+  if (!raw) return undefined;
+  const parsed = Number(raw);
+  if (!/^-?\d+$/.test(raw) || !Number.isSafeInteger(parsed)) throw new Error('BOT_ADMIN_ID must be a valid number');
   return parsed;
 }
 
@@ -259,7 +274,7 @@ export function loadConfig(): EnvConfig {
     process.env.GOOGLE_REDIRECT_URI ||
     (PUBLIC_DOMAIN ? publicUrl(PUBLIC_DOMAIN, GOOGLE_OAUTH_CALLBACK_PATH) : undefined);
 
-  const BOT_ADMIN_ID = parseIntegerEnv('BOT_ADMIN_ID');
+  const BOT_ADMIN_ID = parseAdminId();
   const INTENT_LEARNER_DAILY_LIMIT = parseIntegerEnv('INTENT_LEARNER_DAILY_LIMIT') ?? 100;
   const telegramSessionMasterKey = parseTelegramSessionMasterKey();
 
@@ -270,12 +285,14 @@ export function loadConfig(): EnvConfig {
 
     // AI fallback (z.ai)
     ZAI_API_KEY: requireEnv('ZAI_API_KEY'),
+    ZAI_ACCOUNT_EMAIL: optionalEnv('ZAI_ACCOUNT_EMAIL'),
     ZAI_BASE_URL: requireEnv('ZAI_BASE_URL'),
     ZAI_MODEL: requireEnv('ZAI_MODEL'),
     ZAI_FAST_MODEL: requireEnv('ZAI_FAST_MODEL'),
 
     // HuggingFace
     HF_TOKEN: requireEnv('HF_TOKEN'),
+    HF_ACCOUNT_EMAIL: optionalEnv('HF_ACCOUNT_EMAIL'),
     HF_BASE_URL: requireEnv('HF_BASE_URL'),
     HF_MODEL: requireEnv('HF_MODEL'),
     HF_FAST_MODEL: requireEnv('HF_FAST_MODEL'),
@@ -294,10 +311,13 @@ export function loadConfig(): EnvConfig {
     GROQ_API_KEY: optionalEnv('GROQ_API_KEY'),
     CLAUDE_API_TOKEN: optionalEnv('CLAUDE_API_TOKEN'),
     CLAUDE_API_TOKEN2: optionalEnv('CLAUDE_API_TOKEN2'),
+    CLAUDE_ACCOUNT_EMAIL: optionalEnv('CLAUDE_ACCOUNT_EMAIL'),
+    CLAUDE_ACCOUNT_EMAIL2: optionalEnv('CLAUDE_ACCOUNT_EMAIL2'),
     CLAUDE_MODEL: optionalEnv('CLAUDE_MODEL'),
     CLAUDE_FAST_MODEL: optionalEnv('CLAUDE_FAST_MODEL'),
     AI_CLAUDE_TRANSPORT: claudeTransport,
     OPENROUTER_API_KEY: optionalEnv('OPENROUTER_API_KEY'),
+    OPENROUTER_ACCOUNT_EMAIL: optionalEnv('OPENROUTER_ACCOUNT_EMAIL'),
     OPENROUTER_BASE_URL: process.env.OPENROUTER_BASE_URL || DEFAULT_OPENROUTER_BASE_URL,
     OPENROUTER_MODEL: optionalEnv('OPENROUTER_MODEL'),
     OPENROUTER_FAST_MODEL: optionalEnv('OPENROUTER_FAST_MODEL'),

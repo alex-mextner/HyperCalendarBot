@@ -9,9 +9,37 @@ import {
   reportAllProvidersFailed,
   reportProviderAnswered,
 } from '../../../utils/ai-provider-alert.ts';
-import { type Admission, admitProvider, type CircuitContext, settleAnswered } from '../provider-circuit.ts';
+import {
+  configuredProviderAccounts,
+  configuredProviderCredentials,
+  diagnosticModel,
+  type ProviderAccountAttempt,
+  type ProviderAccountFailure,
+  providerAccountAttemptAtMs,
+} from '../provider-account.ts';
+import {
+  type Admission,
+  admitProvider,
+  type CircuitContext,
+  providerCircuitClock,
+  settleAnswered,
+  settleInconclusive,
+} from '../provider-circuit.ts';
 import { withinProviderDeadline } from '../provider-deadline.ts';
 import { clearBlock, isBlocked } from '../provider-eligibility.ts';
+import {
+  beginProviderIncidentRound,
+  finishProviderIncidentRound,
+  observedProviderIncidentOutcome,
+  recordProviderAccountAnswer,
+  recordProviderAccountAttempt,
+  recordProviderAccountFailure,
+  recordProviderChainAnswer,
+  recordProviderChainFailure,
+  recoverProviderAccountNotices,
+  rememberProviderIncidentOutcome,
+} from '../provider-incident.ts';
+import type { ProviderIncidentRound } from '../provider-incident-types.ts';
 import { roleForPurpose, rolesApplyTo } from '../role-routing.ts';
 import { classifyProviderError } from '../usage-classification.ts';
 import {
@@ -23,7 +51,7 @@ import {
   skippedAttempt,
 } from '../usage-recorder.ts';
 import { benchChainOf, buildFastChain, buildRoleChain, buildSmartChain, withoutModelsOf } from './chains.ts';
-import { AllProvidersFailedError, unexposedToolNamesOf } from './errors.ts';
+import { AllProvidersFailedError } from './errors.ts';
 import { providerFailureMetrics, skippedByCircuit } from './failure.ts';
 import { aiLogger } from './logger.ts';
 import { providerTimeoutCapMs } from './round-budget.ts';
@@ -48,6 +76,7 @@ export interface RoundState {
   readonly chainKind: ProviderChainKind;
   readonly hasTools: boolean;
   readonly failures: ProviderFailure[];
+  readonly incidentRound: ProviderIncidentRound;
   actualAttempts: number;
   // Anything the caller has already shown the user for this round: streamed text
   // or a "running <tool>" label. Both must be cleared before another provider
@@ -65,6 +94,8 @@ export interface AdmittedAttempt {
   attemptStartedAt: number;
   pendingFailure?: FailedHttpAttempt;
   nativeUsage?: AiTokenUsage | null;
+  activeAccount?: ProviderAccountAttempt;
+  observedAccountFailure?: ProviderAccountFailure;
 }
 
 export function createRoundState(options: StreamRoundOptions, callbacks: StreamCallbacks): RoundState {
@@ -86,6 +117,7 @@ export function createRoundState(options: StreamRoundOptions, callbacks: StreamC
     chainKind: options.fast ? 'fast' : 'smart',
     hasTools: (options.tools?.length ?? 0) > 0,
     failures: [],
+    incidentRound: beginProviderIncidentRound(options.fast ? 'fast' : 'smart', options.requestId),
     actualAttempts: 0,
     partialOutputShown: false,
   };
@@ -100,6 +132,29 @@ export function attemptScopeOf(state: RoundState, slot: ProviderSlot): AttemptSc
     role: slot.role ?? null,
     preset: slot.presetId ?? null,
   };
+}
+
+/** Opening errors also reach the outer slot catch; persist each exact account attempt only once. */
+export function recordAccountFailureOnce(
+  state: RoundState,
+  attempt: AdmittedAttempt,
+  failure: ProviderAccountFailure,
+): void {
+  const observed = attempt.observedAccountFailure;
+  if (
+    observed?.account.key === failure.account.key &&
+    observed.model === failure.model &&
+    observed.startedAtMs === failure.startedAtMs &&
+    observed.error === failure.error
+  )
+    return;
+  attempt.observedAccountFailure = failure;
+  recordProviderAccountFailure(
+    state.incidentRound,
+    failure,
+    attemptScopeOf(state, attempt.slot).chain,
+    attempt.circuit,
+  );
 }
 
 /**
@@ -158,6 +213,12 @@ export function selectAttempts(state: RoundState, chain: readonly ProviderSlot[]
 export function recordDeadlineSkips(state: RoundState, unattempted: readonly ProviderSlot[]): void {
   aiLogger.warn({ requestId: state.options.requestId }, 'AI round deadline reached before next provider');
   recordSkips(state, unattempted, 'round_deadline');
+  state.incidentRound.outcome = {
+    kind: 'unconfirmed',
+    chain: state.chainKind,
+    observedAtMs: providerCircuitClock.now(),
+    reason: 'deadline',
+  };
 }
 
 /**
@@ -166,15 +227,23 @@ export function recordDeadlineSkips(state: RoundState, unattempted: readonly Pro
  */
 export function admitSlot(state: RoundState, slot: ProviderSlot): AdmittedAttempt | null {
   const requestModel = modelRequestedFrom(slot);
+  const cfg = loadConfig();
+  const accounts = configuredProviderAccounts(cfg, slot.provider);
+  const model = diagnosticModel(requestModel, configuredProviderCredentials(cfg));
+  for (const account of accounts) state.incidentRound.accounts.push({ key: account.key, model });
+  const account = accounts[0];
   const circuit: CircuitContext = {
     key: slot.circuitKey,
     ...(slot.accountCircuitKey ? { accountKey: slot.accountCircuitKey } : {}),
     provider: slot.provider,
     label: slotName(slot.label, requestModel),
     chain: state.chainKind,
+    managedAccountNotices: false,
   };
   const admission = admitProvider(circuit);
   if (admission.kind === 'skip') {
+    if (admission.failureClass !== 'unavailable' && admission.noticeOwned)
+      state.incidentRound.managedAccountFailure = true;
     state.failures.push(skippedByCircuit(slot, requestModel, admission));
     recordAiUsage(
       skippedAttempt(
@@ -187,7 +256,22 @@ export function admitSlot(state: RoundState, slot: ProviderSlot): AdmittedAttemp
     );
     return null;
   }
-  return { slot, requestModel, circuit, admission, attemptAt: Date.now(), attemptStartedAt: performance.now() };
+  const attemptAt = Date.now();
+  return {
+    slot,
+    requestModel,
+    circuit,
+    admission,
+    attemptAt,
+    attemptStartedAt: performance.now(),
+    activeAccount: account
+      ? {
+          account,
+          model,
+          startedAtMs: providerAccountAttemptAtMs(),
+        }
+      : undefined,
+  };
 }
 
 /** A completed failed HTTP request is recorded once, before another request or the terminal exit. */
@@ -221,7 +305,16 @@ function runUnderDeadline(state: RoundState, attempt: AdmittedAttempt, timeoutMs
         { ...options, signal, providerDeadlineAt },
         {
           onNativeUsage: (usage) => {
-            attempt.nativeUsage = usage;
+            if (!signal.aborted) attempt.nativeUsage = usage;
+          },
+          onAccountAttempt: (accountAttempt) => {
+            if (!signal.aborted) {
+              attempt.activeAccount = accountAttempt;
+              recordProviderAccountAttempt(state.incidentRound, accountAttempt, attemptScopeOf(state, slot).chain);
+            }
+          },
+          onAccountFailure: (failure) => {
+            if (!signal.aborted) recordAccountFailureOnce(state, attempt, failure);
           },
           onTextDelta: (text) => {
             if (!signal.aborted) wrappedCallbacks.onTextDelta?.(text);
@@ -239,6 +332,10 @@ function runUnderDeadline(state: RoundState, attempt: AdmittedAttempt, timeoutMs
           attempt.nativeUsage = null;
           state.actualAttempts++;
           attempt.attemptAt = Date.now();
+          if (attempt.activeAccount) {
+            attempt.activeAccount = { ...attempt.activeAccount, startedAtMs: providerAccountAttemptAtMs() };
+            recordProviderAccountAttempt(state.incidentRound, attempt.activeAccount, attemptScopeOf(state, slot).chain);
+          }
           attempt.attemptStartedAt = performance.now();
         },
       ),
@@ -249,12 +346,23 @@ function runUnderDeadline(state: RoundState, attempt: AdmittedAttempt, timeoutMs
 
 function settleSuccess(state: RoundState, attempt: AdmittedAttempt, result: StreamRoundResult): void {
   const { slot, requestModel, circuit } = attempt;
-  // A slot that answers settles any outstanding outage for it and for its own
-  // chain. The alert layer decides whether that is worth telling the admin
-  // about.
-  reportProviderAnswered(slot.label, state.chainKind);
-  settleAnswered(circuit);
-  clearBlock(slot.provider, benchChainOf(slot, state.chainKind), state.hasTools);
+  // A local output cap still returns the existing user result, but cannot prove provider completion/recovery.
+  if (result.completionEvidence === 'provider_terminal') {
+    const currentRound = attempt.activeAccount
+      ? recordProviderAccountAnswer(state.incidentRound, attempt.activeAccount, attemptScopeOf(state, slot).chain)
+      : recordProviderChainAnswer(state.incidentRound);
+    if (currentRound) reportProviderAnswered(slot.label, state.chainKind);
+    settleAnswered(circuit);
+    clearBlock(slot.provider, benchChainOf(slot, state.chainKind), state.hasTools);
+  } else {
+    state.incidentRound.outcome = {
+      kind: 'unconfirmed',
+      chain: state.chainKind,
+      observedAtMs: providerCircuitClock.now(),
+      reason: result.completionEvidence === 'local_limit' ? 'output_limit' : 'interrupted',
+    };
+    settleInconclusive(attempt.admission, { pushBack: false });
+  }
   if (result.metrics) {
     result.metrics = {
       ...result.metrics,
@@ -295,14 +403,22 @@ export async function runAdmittedAttempt(
   );
   const result = await runUnderDeadline(state, attempt, Math.min(state.cap, remainingMs));
   settleSuccess(state, attempt, result);
+  rememberProviderIncidentOutcome(result, state.incidentRound);
   return result;
 }
 
 /** Every slot failed or was skipped: logs, alerts (unless deferred to the caller) and builds the aggregate error. */
 export function exhaustedRoundError(state: RoundState): AllProvidersFailedError {
-  const { failures, options, chainKind } = state;
-  const deferAlert = options.deferOutageAlert === true && unexposedToolNamesOf(failures).length > 0;
-  const aggregate = new AllProvidersFailedError(
+  const { failures, options, chainKind, incidentRound } = state;
+  if (!incidentRound.outcome)
+    incidentRound.outcome = { kind: 'exhausted', chain: chainKind, observedAtMs: providerCircuitClock.now() };
+  const deferAlert = options.deferOutageAlert === true;
+  const reportFailure = (noticeCovered = false) => {
+    const coverage = recordProviderChainFailure(incidentRound, noticeCovered);
+    if (!coverage.stale) reportAllProvidersFailed(failures, chainKind, { noticeManaged: coverage.managed });
+  };
+  incidentRound.deferredSettlement = deferAlert;
+  const aggregate: AllProvidersFailedError = new AllProvidersFailedError(
     failures,
     {
       totalDurationMs: Math.max(0, performance.now() - state.roundStartedAt),
@@ -310,9 +426,26 @@ export function exhaustedRoundError(state: RoundState): AllProvidersFailedError 
       fallbackCount: Math.max(0, failures.length - 1),
     },
     deferAlert ? chainKind : undefined,
+    deferAlert
+      ? (decision) => {
+          // First expire the original deadline. A later result cannot rewrite a historical unknown notice.
+          recoverProviderAccountNotices();
+          incidentRound.deferredSettlement = false;
+          const observed = observedProviderIncidentOutcome(decision.result, incidentRound);
+          incidentRound.outcome = observed ?? {
+            kind: 'unconfirmed',
+            chain: chainKind,
+            observedAtMs: providerCircuitClock.now(),
+            reason: 'interrupted',
+          };
+          if (decision.kind === 'failed' && decision.result === aggregate) reportFailure(decision.noticeCovered);
+          const settled = finishProviderIncidentRound(incidentRound, false);
+          return { noticeCovered: decision.noticeCovered || (settled && observed !== undefined) };
+        }
+      : undefined,
   );
+  rememberProviderIncidentOutcome(aggregate, incidentRound);
   aiLogger.error({ failures, userId: options.userId }, 'Every AI provider in the chain failed');
-  // The loudest alert there is: nobody answered, so the user got nothing.
-  if (!deferAlert) reportAllProvidersFailed(failures, chainKind);
+  if (!deferAlert) reportFailure();
   return aggregate;
 }

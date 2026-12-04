@@ -105,6 +105,10 @@ const EXEMPT: { [site: string]: Exemption } = {
       "two waits at shutdown. The upload grace: a picture whose upload is still running ends unknown and raises the UncertainSend alert (reportUncertain). The shutdown note budget: deliberately NOT reported, it is best effort at exit (a stuck Telegram call only logs 'shutdown note not sent'); the whole shutdown deadline is already bounded and reported in bootstrap/shutdown.ts",
   },
   // Timers that are not deadlines: nothing is cut off or abandoned when they fire.
+  'src/services/ai/provider-incident-delivery.ts#armProviderNoticeRecovery': {
+    reason:
+      'one-shot durable notice recovery or bounded SQLite retry; it does not cancel an operation or declare a provider timeout',
+  },
   'src/services/image/render-failure-reporter.ts#defaultSchedule': {
     reason: 'the end of the 10 min aggregation window of the render-failure alert; it sends what was held back',
   },

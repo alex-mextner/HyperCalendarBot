@@ -481,7 +481,7 @@ test('asynchronous notification failure is contained, backed off, then delivered
   await flushProviderCircuitNotices();
   expect(sent).toHaveLength(1);
 });
-test('a crashed notice sender leaves a renewable lease, not an eternal lost message', () => {
+test('a crashed legacy notice sender preserves unknown delivery instead of replaying an expired claim', () => {
   const circuit = openProviderCircuitStore(dbPath);
   const context = ctx('hf');
   circuit.recordFailure(
@@ -493,11 +493,10 @@ test('a crashed notice sender leaves a renewable lease, not an eternal lost mess
   const first = circuit.claimNotice(context.key, clock)!;
   expect(circuit.claimNotice(context.key, clock + 1)).toBeNull();
   clock += CIRCUIT_LEASE_MS;
-  const second = circuit.claimNotice(context.key, clock)!;
-  expect(second.notice_owner).not.toBe(first.notice_owner);
-  circuit.finishNotice(context.key, first.notice_owner!, true, clock);
-  expect(circuit.read(context.key)?.notice_owner).toBe(second.notice_owner);
-  circuit.finishNotice(context.key, second.notice_owner!, true, clock);
+  expect(circuit.claimNotice(context.key, clock)).toBeNull();
+  expect(circuit.read(context.key)?.notice_owner).toBe('transport-unknown');
+  circuit.finishNotice(context.key, first.notice_owner!, false, clock);
+  expect(circuit.read(context.key)?.notice_owner).toBe('transport-unknown');
   expect(circuit.claimNotice(context.key, clock + 86400000)).toBeNull();
   circuit.close();
 });

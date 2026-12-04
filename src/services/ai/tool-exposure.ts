@@ -179,6 +179,22 @@ export function createToolExposure(
 type ToolExposure = ReturnType<typeof createToolExposure>;
 const MAX_REJECTED_TOOL_REVEALS = 3;
 
+/** Settle in request order, carrying coverage forward and reporting whether the terminal aggregate was handled. */
+function settleDeferredRounds(
+  deferred: readonly AllProvidersFailedError[],
+  kind: 'answered' | 'failed',
+  result: unknown,
+): boolean {
+  let noticeCovered = false;
+  let handled = false;
+  for (const previous of deferred) {
+    const settlement = previous.settleDeferredOutage({ kind, result, noticeCovered });
+    noticeCovered = settlement.noticeCovered;
+    if (previous === result) handled = settlement.handled;
+  }
+  return handled;
+}
+
 /**
  * Runs one model round with the currently exposed tools. A provider that rejects the
  * request because the model called a tool the request did not offer gets that tool's
@@ -190,15 +206,23 @@ export async function runRoundRevealingRejectedTools<R>(
   exposure: ToolExposure,
   run: (tools: OpenAI.ChatCompletionTool[], deferOutageAlert: boolean) => Promise<R>,
 ): Promise<{ result: R; exposedThisRound: ReadonlySet<string> }> {
+  const deferred: AllProvidersFailedError[] = [];
   for (let reveals = 0; ; reveals++) {
     const exposedThisRound = exposure.snapshot();
     try {
-      return { result: await run(exposure.schemas(), true), exposedThisRound };
+      const result = await run(exposure.schemas(), true);
+      settleDeferredRounds(deferred, 'answered', result);
+      return { result, exposedThisRound };
     } catch (error) {
-      if (!(error instanceof AllProvidersFailedError)) throw error;
+      if (!(error instanceof AllProvidersFailedError)) {
+        settleDeferredRounds(deferred, 'failed', error);
+        throw error;
+      }
       const revealed = error.unexposedToolNames().filter((name) => exposure.reveal(name));
+      deferred.push(error);
       if (revealed.length === 0 || reveals >= MAX_REJECTED_TOOL_REVEALS) {
-        if (error.deferredAlertChain) reportAllProvidersFailed(error.failures, error.deferredAlertChain);
+        const handled = settleDeferredRounds(deferred, 'failed', error);
+        if (!handled && error.deferredAlertChain) reportAllProvidersFailed(error.failures, error.deferredAlertChain);
         throw error;
       }
     }

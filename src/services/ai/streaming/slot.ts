@@ -119,6 +119,7 @@ async function openCompletionStream(
   deadlineAt: number,
   onCredentialRetry: StreamCallbacks['onCredentialRetry'],
   onNativeUsage: StreamCallbacks['onNativeUsage'],
+  accountCallbacks: Pick<StreamCallbacks, 'onAccountAttempt' | 'onAccountFailure'>,
 ): Promise<{ stream: AsyncIterable<OpenAI.ChatCompletionChunk>; startedAt: number }> {
   const native = usesNativeClaude(client) ? prepareNativeRequest(params) : null;
   let startedAt = performance.now();
@@ -131,6 +132,8 @@ async function openCompletionStream(
   };
   const requestOptions = () => ({
     signal,
+    model: params.model,
+    ...accountCallbacks,
     timeoutMs: deadlineAt - performance.now(),
     onHttpAttempt: onAttempt,
     onRetry: (attempt: { error: unknown; startedAt: number; durationMs: number }) =>
@@ -182,6 +185,37 @@ function invalidToolResponse(client: OpenAI, consumed: ConsumedStream): boolean 
   );
 }
 
+function validateUsableResponse(
+  client: OpenAI,
+  consumed: ConsumedStream,
+  opts: StreamRoundOptions,
+  maxOutputTokens: number,
+  providerLabel: string,
+): Exclude<ConsumedStream['termination'], 'incomplete'> {
+  const { text, toolCalls, finishReason, refusalSeen } = consumed;
+  const invalidTools = invalidToolResponse(client, consumed);
+  const normalizedUsage = normalizeUsage(consumed.usage);
+  const diagnostics = buildResponseDiagnostics({
+    refusalSeen,
+    finishReason,
+    finishReasonSeen: consumed.finishReasonSeen,
+    invalidTools,
+    incompleteStream: consumed.termination === 'incomplete' && (text.trim().length > 0 || toolCalls.length > 0),
+    usage: normalizedUsage,
+    chunkCount: consumed.chunkCount,
+    choiceCount: consumed.choiceCount,
+    toolFragmentCount: consumed.toolFragmentCount,
+    maxOutputTokens,
+    messageCount: opts.messages.length,
+    toolCount: opts.tools?.length ?? 0,
+  });
+  if (refusalSeen || finishReason === 'content_filter') throw new ProviderSafetyStopError(diagnostics);
+  if (invalidTools || consumed.termination === 'incomplete' || (!text.trim() && toolCalls.length === 0)) {
+    throw new EmptyProviderResponseError(providerLabel, diagnostics);
+  }
+  return consumed.termination;
+}
+
 /**
  * Standard OpenAI streaming adapter (works for every provider). A `preset` carries the settings its
  * model was measured with, and applies only while the slot sends exactly that model: its temperature
@@ -221,6 +255,7 @@ export function streamingSlot(
         opts.providerDeadlineAt ?? performance.now() + providerTimeoutCapMs(opts),
         cbs.onCredentialRetry,
         cbs.onNativeUsage,
+        { onAccountAttempt: cbs.onAccountAttempt, onAccountFailure: cbs.onAccountFailure },
       );
       const consumed = await consumeStream(
         stream,
@@ -229,32 +264,21 @@ export function streamingSlot(
         opts.signal,
         provider === 'claude' || raisedOutputCap ? opts.maxTokens : undefined,
       );
-      const { text, toolCalls, finishReason, firstUsableMs, refusalSeen } = consumed;
+      const { text, toolCalls, finishReason, firstUsableMs } = consumed;
 
-      const invalidTools = invalidToolResponse(client, consumed);
-      const normalizedUsage = normalizeUsage(consumed.usage);
-      const diagnostics = buildResponseDiagnostics({
-        refusalSeen,
-        finishReason,
-        finishReasonSeen: consumed.finishReasonSeen,
-        invalidTools,
-        usage: normalizedUsage,
-        chunkCount: consumed.chunkCount,
-        choiceCount: consumed.choiceCount,
-        toolFragmentCount: consumed.toolFragmentCount,
-        maxOutputTokens: params.max_tokens ?? opts.maxTokens,
-        messageCount: opts.messages.length,
-        toolCount: opts.tools?.length ?? 0,
-      });
-      if (refusalSeen || finishReason === 'content_filter') throw new ProviderSafetyStopError(diagnostics);
-      if (invalidTools || (!text.trim() && toolCalls.length === 0)) {
-        throw new EmptyProviderResponseError(slotName(label, model), diagnostics);
-      }
+      const completionEvidence = validateUsableResponse(
+        client,
+        consumed,
+        opts,
+        params.max_tokens ?? opts.maxTokens,
+        slotName(label, model),
+      );
 
       return {
         text,
         toolCalls,
         finishReason,
+        completionEvidence,
         assistantMessage: rememberNativeAssistant(
           buildAssistantMessage(text, toolCalls),
           nativeConsumedReplay(consumed),

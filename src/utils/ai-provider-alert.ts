@@ -68,9 +68,13 @@
 // restart discards anyway.
 
 import OpenAI from 'openai';
+import { z } from 'zod';
+import { type Lang, t } from '../config/constants/messages/index.ts';
+import type { ProviderAccountNotice, ProviderNoticeDelivery } from '../services/ai/provider-incident-types.ts';
 import { reportTimeout } from '../services/incident/timeout-reporter.ts';
 import { logger } from './logger.ts';
-import { quotaResetHint, zonedQuotaResetAt } from './quota-reset.ts';
+import { renderProviderAccountNotice } from './provider-account-notice.ts';
+import { boundedQuotaResetHint, quotaResetHint, zonedQuotaResetAt } from './quota-reset.ts';
 
 const alertLogger = logger.child({ module: 'ai-provider-alert' });
 
@@ -195,6 +199,8 @@ export interface AlertDeps {
    * Telegram is a separate question from whether the bot can serve people.
    */
   adminId?: number;
+  /** Read the configured administrator's stored language; old private circuit notices default to Russian. */
+  adminLanguage?: () => Lang;
   /** Overridden in tests. Fire-and-forget: must not throw. */
   send?: (html: string) => void;
   /** Overridden in tests. */
@@ -211,7 +217,11 @@ interface ResolvedDeps {
 
 let deps: ResolvedDeps | null = null;
 let initializedAt = 0;
-let circuitSender: ((html: string) => boolean | Promise<boolean>) | null = null;
+let incidentSender: ((html: string) => ProviderNoticeDelivery | Promise<ProviderNoticeDelivery>) | null = null;
+let adminLanguage: () => Lang = () => 'ru';
+export function isPrivateAdminId(value: number | undefined): value is number {
+  return value !== undefined && Number.isSafeInteger(value) && value > 0;
+}
 
 /**
  * The transport, or a log-only sink when no admin is configured. Alerts have
@@ -220,7 +230,7 @@ let circuitSender: ((html: string) => boolean | Promise<boolean>) | null = null;
  * answer anyone.
  */
 function adminSender(botToken: string, adminId: number | undefined): (html: string) => void {
-  if (adminId === undefined) {
+  if (!isPrivateAdminId(adminId)) {
     // The body is deliberately not logged: it is rendered from provider error
     // messages, which are attacker- and vendor-controlled text on a path CodeQL
     // traces back to the API keys. What went wrong is already logged at the
@@ -247,49 +257,87 @@ function telegramSender(botToken: string, adminId: number): (html: string) => vo
 
 const ADMIN_PING_TIMEOUT_MS = 10_000;
 
+const telegramSentAcknowledgementSchema = z.object({
+  ok: z.literal(true),
+  result: z.object({ message_id: z.number().int().positive() }),
+});
+const telegramRejectedAcknowledgementSchema = z.object({ ok: z.literal(false) });
+const telegramRetryParametersSchema = z.object({
+  parameters: z.object({ retry_after: z.number().int().positive() }),
+});
+
+function telegramRetryAfterMs(status: number, body: unknown): number | undefined {
+  if (status !== 429) return undefined;
+  const parsed = telegramRetryParametersSchema.safeParse(body);
+  if (!parsed.success) return undefined;
+  const retryAfterMs = parsed.data.parameters.retry_after * 1000;
+  return Number.isSafeInteger(Date.now() + retryAfterMs) ? retryAfterMs : undefined;
+}
+
+function decodeTelegramAcknowledgement(
+  response: Pick<Response, 'ok' | 'status'>,
+  body: unknown,
+): ProviderNoticeDelivery {
+  if (response.ok && telegramSentAcknowledgementSchema.safeParse(body).success) return { kind: 'sent' };
+  if (
+    response.status >= 400 &&
+    response.status < 500 &&
+    telegramRejectedAcknowledgementSchema.safeParse(body).success
+  ) {
+    const retryAfterMs = telegramRetryAfterMs(response.status, body);
+    return { kind: 'rejected', ...(retryAfterMs === undefined ? {} : { retryAfterMs }) };
+  }
+  return { kind: 'unknown' };
+}
+
+async function sendIncidentNotice(config: AlertDeps, html: string): Promise<ProviderNoticeDelivery> {
+  const startedAt = Date.now();
+  try {
+    const response = await fetch(`https://api.telegram.org/bot${config.botToken}/sendMessage`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      signal: AbortSignal.timeout(ADMIN_PING_TIMEOUT_MS),
+      body: JSON.stringify({ chat_id: config.adminId, text: html, parse_mode: 'HTML' }),
+    });
+    const body: unknown = await response.json();
+    return decodeTelegramAcknowledgement(response, body);
+  } catch (err) {
+    if (err instanceof Error && err.name === 'TimeoutError') {
+      reportTimeout({
+        kind: 'http',
+        elapsedMs: Date.now() - startedAt,
+        limitMs: ADMIN_PING_TIMEOUT_MS,
+        recovered: false,
+      });
+    }
+    return { kind: 'unknown' };
+  }
+}
+
 /** Call once at startup. Without it every report is a no-op (dev/test without an admin). */
 export function initProviderAlerts(config: AlertDeps): void {
-  circuitSender = config.send
-    ? (html) => {
-        try {
-          const result: unknown = config.send!(html);
-          return result instanceof Promise
-            ? result.then(
-                () => true,
-                () => false,
-              )
-            : true;
-        } catch {
-          return false;
-        }
-      }
-    : config.adminId === undefined
-      ? null
-      : async (html) => {
-          const startedAt = Date.now();
+  incidentSender = !isPrivateAdminId(config.adminId)
+    ? null
+    : config.send
+      ? (html) => {
           try {
-            const response = await fetch(`https://api.telegram.org/bot${config.botToken}/sendMessage`, {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              signal: AbortSignal.timeout(ADMIN_PING_TIMEOUT_MS),
-              body: JSON.stringify({ chat_id: config.adminId, text: html, parse_mode: 'HTML' }),
-            });
-            const body: unknown = await response.json();
-            return response.ok && body !== null && typeof body === 'object' && Reflect.get(body, 'ok') === true;
-          } catch (err) {
-            if (err instanceof Error && err.name === 'TimeoutError') {
-              reportTimeout({
-                kind: 'http',
-                elapsedMs: Date.now() - startedAt,
-                limitMs: ADMIN_PING_TIMEOUT_MS,
-                recovered: false,
-              });
-            }
-            return false;
+            const result: unknown = config.send!(html);
+            return result instanceof Promise
+              ? result.then(
+                  () => ({ kind: 'sent' }) as const,
+                  () => ({ kind: 'rejected' }) as const,
+                )
+              : { kind: 'sent' };
+          } catch {
+            return { kind: 'rejected' };
           }
-        };
+        }
+      : (html) => sendIncidentNotice(config, html);
+  adminLanguage = config.adminLanguage ?? (() => 'ru');
   deps = {
-    send: config.send ?? adminSender(config.botToken, config.adminId),
+    send: isPrivateAdminId(config.adminId)
+      ? (config.send ?? adminSender(config.botToken, config.adminId))
+      : adminSender(config.botToken, config.adminId),
     now: config.now ?? Date.now,
     schedule:
       config.schedule ??
@@ -307,7 +355,8 @@ export function initProviderAlerts(config: AlertDeps): void {
 
 /** Test helper: drop all throttling state and the configured transport. */
 export function resetProviderAlertState(): void {
-  circuitSender = null;
+  incidentSender = null;
+  adminLanguage = () => 'ru';
   deps = null;
   initializedAt = 0;
   outages.clear();
@@ -322,6 +371,7 @@ export function resetProviderAlertState(): void {
 type OutageKind = 'provider' | 'chain';
 
 interface OutageState {
+  noticeManaged: boolean;
   kind: OutageKind;
   provider: string;
   failureClass: ProviderFailureClass;
@@ -379,6 +429,7 @@ function providerKey(chain: ProviderChainKind, provider: string, failureClass: P
 function newOutage(kind: OutageKind, provider: string, failureClass: ProviderFailureClass, now: number): OutageState {
   return {
     kind,
+    noticeManaged: false,
     provider,
     failureClass,
     failures: [],
@@ -421,29 +472,63 @@ export interface ProviderIncidentNotice {
   retryAtMs: number;
 }
 export function canSendProviderIncident(): boolean {
-  return circuitSender !== null;
+  return incidentSender !== null;
 }
 /** The durable circuit owns deduplication; do not create a second digest/outage record. */
-export function sendProviderIncident(notice: ProviderIncidentNotice): boolean | Promise<boolean> {
-  if (!circuitSender) return false;
+export function sendProviderAccountNotice(
+  notice: ProviderAccountNotice,
+): ProviderNoticeDelivery | Promise<ProviderNoticeDelivery> {
+  if (!incidentSender) return { kind: 'rejected' };
+  let lang: Lang = 'ru';
+  try {
+    lang = adminLanguage();
+  } catch {
+    alertLogger.warn('Could not read administrator language; using the existing default');
+  }
+  let html: string;
+  try {
+    html = renderProviderAccountNotice(notice, lang);
+  } catch (error) {
+    if (!(error instanceof RangeError)) throw error;
+    alertLogger.error('Provider account notice exceeds the supported message bound; transport was not attempted');
+    return { kind: 'rejected' };
+  }
+  return incidentSender(html);
+}
+
+export function sendProviderIncident(
+  notice: ProviderIncidentNotice,
+): boolean | 'unknown' | Promise<boolean | 'unknown'> {
+  if (!incidentSender) return false;
   const reasons = {
     quota_exhausted: 'исчерпан лимит или бюджет',
     auth_failed: 'недоступна авторизация',
     unavailable: 'повторяются ошибки соединения или сервера',
   };
+  let language: Lang = 'ru';
+  try {
+    language = adminLanguage();
+  } catch {
+    /* Keep the existing language when profile storage is unavailable. */
+  }
+  const resetHint = boundedQuotaResetHint(notice.resetHint);
   const lines = [
     `⚠️ <b>${escapeHtml(providerLabel(notice.provider))}: ${reasons[notice.failureClass]}</b>`,
-    `Провайдер временно исключён, используются доступные резервные варианты.`,
+    notice.failureClass === 'unavailable' ? '' : t(language).provider_notice.legacyAccountUnknown,
+    `Провайдер временно исключён. Ответ резервного провайдера ещё не подтверждён.`,
     `Статус: ${notice.status ?? 'соединение'}. Повторных сообщений по этому инциденту не будет.`,
-    notice.resetHint
-      ? `Указанный провайдером сброс: <code>${escapeHtml(notice.resetHint)}</code>${zonedQuotaResetAt(notice.resetHint) === null ? ' (часовой пояс не указан)' : ''}.`
+    resetHint
+      ? `Указанный провайдером сброс: <code>${escapeHtml(resetHint)}</code>${zonedQuotaResetAt(resetHint) === null ? ' (часовой пояс не указан)' : ''}.`
       : notice.failureClass === 'quota_exhausted'
         ? 'Время обновления лимита провайдер не сообщил.'
         : '',
     `Следующая проверка — не раньше <code>${new Date(notice.retryAtMs).toISOString()}</code> (UTC).`,
     'Флаг снимается только после успешной проверки ответа.',
   ].filter(Boolean);
-  return circuitSender(lines.join('\n'));
+  const convert = (result: ProviderNoticeDelivery): boolean | 'unknown' =>
+    result.kind === 'sent' ? true : result.kind === 'rejected' ? false : 'unknown';
+  const result = incidentSender(lines.join('\n'));
+  return result instanceof Promise ? result.then(convert) : convert(result);
 }
 
 export function reportProviderFailure(failure: ProviderFailure, chain: ProviderChainKind): boolean {
@@ -458,8 +543,19 @@ export function reportProviderFailure(failure: ProviderFailure, chain: ProviderC
  * This is the alert that matters most, so it escalates fastest and is never
  * dropped by the hourly ceiling.
  */
-export function reportAllProvidersFailed(failures: ProviderFailure[], chain: ProviderChainKind): void {
-  noteFailure(CHAIN_KEYS[chain], 'chain', `all ${chain} providers`, 'transient', failures);
+export function reportAllProvidersFailed(
+  failures: ProviderFailure[],
+  chain: ProviderChainKind,
+  options: { noticeManaged?: boolean } = {},
+): void {
+  noteFailure(
+    CHAIN_KEYS[chain],
+    'chain',
+    `all ${chain} providers`,
+    'transient',
+    failures,
+    options.noticeManaged === true,
+  );
 }
 
 /**
@@ -547,6 +643,7 @@ function noteFailure(
   provider: string,
   failureClass: ProviderFailureClass,
   failures: ProviderFailure[],
+  noticeManaged = false,
 ): boolean {
   if (!deps) return false;
   const now = deps.now();
@@ -563,6 +660,11 @@ function noteFailure(
   state.provider = provider;
   state.failures = failures;
   state.occurrences += 1;
+  state.noticeManaged = noticeManaged;
+  if (noticeManaged) {
+    state.suppressedSinceAlert = 0;
+    return false;
+  }
 
   if (withinStartupGrace) {
     alertLogger.warn(
@@ -630,7 +732,7 @@ function flushDigest(key: string): void {
   const state = outages.get(key);
   if (!deps || !state) return;
   state.digestPending = false;
-  if (state.suppressedSinceAlert === 0) return;
+  if (state.noticeManaged || state.suppressedSinceAlert === 0) return;
   // An outage that never got its first alert out (the ceiling held it back) is
   // announced in full here — a "+N more" digest of something the admin was
   // never told about would be meaningless.
@@ -743,14 +845,13 @@ function renderProviderAlert(state: OutageState, now: number): string {
     '',
     `Provider: <code>${escapeHtml(state.provider)}</code>`,
     failure?.status ? `HTTP status: ${failure.status}` : 'HTTP status: none (network or client-side failure)',
-    `Error: <code>${escapeHtml(truncate(failure?.message ?? '', 300))}</code>`,
     ...(reset
       ? [
           `Quota reset: <code>${escapeHtml(reset)}</code> <i>(provider-reported${zonedQuotaResetAt(reset) === null ? '; timezone not supplied' : ''})</i>`,
         ]
       : []),
     `Do this: ${escapeHtml(actionHint(state.provider, state.failureClass))}`,
-    `The chain fell back to the next provider, so users may still be answered.${repeat}`,
+    `A fallback response has not been confirmed by this notice.${repeat}`,
   ].join('\n');
 }
 
@@ -762,7 +863,7 @@ function renderChainAlert(state: OutageState, now: number): string {
     const resetSuffix = reset
       ? `; reset <code>${escapeHtml(reset)}</code>${zonedQuotaResetAt(reset) === null ? ' (timezone not supplied)' : ''}`
       : '';
-    return `• <code>${escapeHtml(failure.provider)}</code> — ${CLASS_HEADLINE[failureClass]} (${status})${resetSuffix}: <code>${escapeHtml(truncate(failure.message, 200))}</code>`;
+    return `• <code>${escapeHtml(failure.provider)}</code> — ${CLASS_HEADLINE[failureClass]} (${status})${resetSuffix}`;
   });
   const actions = chainActions(state.failures);
   const repeat =
@@ -833,10 +934,6 @@ function formatDuration(ms: number): string {
   const hours = Math.floor(minutes / 60);
   const rest = minutes % 60;
   return rest === 0 ? `${hours} h` : `${hours} h ${rest} min`;
-}
-
-function truncate(text: string, max: number): string {
-  return text.length > max ? `${text.slice(0, max)}…` : text;
 }
 
 function escapeHtml(s: string): string {

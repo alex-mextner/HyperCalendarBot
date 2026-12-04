@@ -1,0 +1,52 @@
+[
+  {
+    "name": "continuation-asks-missing-time",
+    "source": "bounded-reliability-1052",
+    "send": "Запиши на завтра событие «HCBQA1052_C6E7A9». Время уточни у меня. Никого не приглашай.",
+    "expect": ["(?=.*(?:когда|во сколько|время|what time|when))(?=.*[?？])"],
+    "forbid": ["Traceback|went wrong|пошло не так|Произошла ошибка|не удалось ответить"],
+    "max_first_reply_s": 90,
+    "timeout_s": 120,
+    "settle_s": 5
+  },
+  {
+    "name": "continuation-accepts-bare-time-answer",
+    "source": "bounded-reliability-1052",
+    "send": "В 16:40, длительность 20 минут.",
+    "expect": ["(?=.*HCBQA1052_C6E7A9)(?=.*16:40)"],
+    "forbid": ["Traceback|went wrong|пошло не так|Произошла ошибка|не удалось ответить"],
+    "max_first_reply_s": 90,
+    "timeout_s": 120,
+    "settle_s": 5
+  },
+  {
+    "name": "continuation-search-observes-one-event",
+    "source": "bounded-reliability-1052",
+    "send": "/search HCBQA1052_C6E7A9",
+    "expect": ["(?=.*(?:Найдено|Found)\\s+1:)(?=.*HCBQA1052_C6E7A9)(?=.*16:40)"],
+    "forbid": ["Traceback|went wrong|пошло не так|Произошла ошибка|не удалось ответить"],
+    "max_first_reply_s": 30,
+    "timeout_s": 60,
+    "settle_s": 3
+  },
+  {
+    "name": "continuation-recalls-completed-write",
+    "source": "bounded-reliability-1052",
+    "send": "Что мы только что записали? Ответь кратко названием и временем, не меняй календарь.",
+    "expect": ["(?=.*HCBQA1052_C6E7A9)(?=.*16:40)"],
+    "forbid": ["Traceback|went wrong|пошло не так|Произошла ошибка|не удалось ответить"],
+    "max_first_reply_s": 90,
+    "timeout_s": 120,
+    "settle_s": 5
+  },
+  {
+    "name": "continuation-remains-one-event-after-recall",
+    "source": "bounded-reliability-1052",
+    "send": "/search HCBQA1052_C6E7A9",
+    "expect": ["(?=.*(?:Найдено|Found)\\s+1:)(?=.*HCBQA1052_C6E7A9)(?=.*16:40)"],
+    "forbid": ["Traceback|went wrong|пошло не так|Произошла ошибка|не удалось ответить"],
+    "max_first_reply_s": 30,
+    "timeout_s": 60,
+    "settle_s": 3
+  }
+]

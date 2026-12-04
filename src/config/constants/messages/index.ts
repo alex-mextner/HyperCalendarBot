@@ -11,6 +11,7 @@ import { enGcal } from './en/gcal.ts';
 import { enHolidaysNotify } from './en/holidays-notify.ts';
 import { enInvitations } from './en/invitations.ts';
 import { enOnboarding } from './en/onboarding.ts';
+import { enProviderNotice } from './en/provider-notice.ts';
 import { enSettings } from './en/settings.ts';
 import { enSharingVoice } from './en/sharing-voice.ts';
 import { enSpeechSyncStats } from './en/speech-sync-stats.ts';
@@ -26,6 +27,7 @@ import { ruGcal } from './ru/gcal.ts';
 import { ruHolidaysNotify } from './ru/holidays-notify.ts';
 import { ruInvitations } from './ru/invitations.ts';
 import { ruOnboarding } from './ru/onboarding.ts';
+import { ruProviderNotice } from './ru/provider-notice.ts';
 import { ruSettings } from './ru/settings.ts';
 import { ruSharingVoice } from './ru/sharing-voice.ts';
 import { ruSpeechSyncStats } from './ru/speech-sync-stats.ts';
@@ -37,6 +39,7 @@ export const MSG = {
     ...enWorkflow,
     ...enOnboarding,
     ...enAgentStatus,
+    ...enProviderNotice,
     ...enAddWizard,
     ...enHolidaysNotify,
     ...enGcal,
@@ -54,6 +57,7 @@ export const MSG = {
     ...ruWorkflow,
     ...ruOnboarding,
     ...ruAgentStatus,
+    ...ruProviderNotice,
     ...ruAddWizard,
     ...ruHolidaysNotify,
     ...ruGcal,

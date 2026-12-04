@@ -160,6 +160,32 @@ describe('agent failure notices', () => {
     }
   });
 
+  test.each([
+    false,
+    true,
+  ])('provider/account quota diagnostics never reach an ordinary user or group (group=%s)', async (isGroup) => {
+    ctx.isGroup = isGroup;
+    ctx.chatId = isGroup ? -100123456 : USER_ID;
+    ctx.wasExplicitInvocation = true;
+    const diagnostic = 'Claude synthetic-route account #2 owner@example.test quota exhausted';
+    const error = new AllProvidersFailedError([
+      {
+        provider: 'Claude (synthetic)',
+        providerId: 'claude',
+        model: 'synthetic',
+        status: 402,
+        message: diagnostic,
+        transient: false,
+      },
+    ]);
+    const agent = new CalendarBotAgent(config, probe.sender, { streamImpl: failingStream(error) });
+    await agent.run(ctx);
+    const delivered = probe.delivered().join('\n');
+    expect(delivered).toContain(t('ru').ai_degraded);
+    for (const detail of ['owner@example.test', 'synthetic-route', 'account #2', 'quota exhausted'])
+      expect(delivered).not.toContain(detail);
+  });
+
   // Regression for the merge of the provider-failover work: the chain no longer
   // rethrows the last provider's error, it throws an aggregate. A fully dead chain
   // must still read as a hard outage, or the bot goes back to promising a comeback
