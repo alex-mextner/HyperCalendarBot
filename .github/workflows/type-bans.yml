@@ -38,8 +38,11 @@ jobs:
           ref: ${{ github.event.pull_request.base.sha || github.event.repository.default_branch }}
           fetch-depth: 0
 
-      # Fetch only Git objects; the trusted checkout and its executable scripts
-      # stay at the base revision. This step never checks out the fetched head.
+      # codeql[actions/untrusted-checkout/medium]
+      # Justified: this fetch adds Git objects for diffing; the explicit trusted-base
+      # checkout never moves to HEAD_SHA, on pull_request or workflow_dispatch.
+      # No fetched code is built, installed or executed. The token is read-only;
+      # this workflow saves no caches or artifacts.
       - name: Fetch the PR head commit as DATA (not checked out / not executed)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -49,7 +52,11 @@ jobs:
           # base, and a shallow head has no reachable ancestry.
           git fetch --no-tags origin "$HEAD_SHA"
 
-      # Execute only the trusted base script; PR content is read as Git data.
+      # codeql[actions/cache-poisoning/poisonable-step]
+      # Justified: CodeQL treats workflow_dispatch as privileged and propagates
+      # HEAD_SHA through the fetch, but this step runs only the trusted-base script
+      # on Git data. There is no PR-head checkout or execution, package install/build,
+      # cache save or artifact upload.
       - name: Scan added lines for banned types
         env:
           # Manual runs use the unchanged trusted checkout's HEAD after fetch.
