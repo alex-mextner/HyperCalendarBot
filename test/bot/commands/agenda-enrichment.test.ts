@@ -79,7 +79,7 @@ for (const command of ['today', 'tomorrow', 'week', 'search', 'month'] as const)
       start_at: date.toISOString(),
       timezone: 'UTC',
       location: 'Actual venue',
-      description: 'Text only notes',
+      description: 'Personal event notes',
     });
     new InvitationRepository(db).create({ event_id: event.id, inviter_id: 101, invitee_id: 202 });
     const sent: string[] = [];
@@ -123,7 +123,7 @@ for (const command of ['today', 'tomorrow', 'week', 'search', 'month'] as const)
     await delivery.whenIdle(); // the picture is delivered in the background, after the command returned
     if (command !== 'month') {
       expect(sent.join('\n')).toContain('Alice &lt;friend&gt;: ⏳ pending');
-      expect(sent.join('\n')).toContain('Text only notes');
+      expect(sent.join('\n')).toContain('Personal event notes');
       expect(sent.join('\n')).toContain('Actual venue');
     }
     if (command !== 'search') {
@@ -132,7 +132,7 @@ for (const command of ['today', 'tomorrow', 'week', 'search', 'month'] as const)
       expect(JSON.stringify(documents)).toContain('PNG');
       expect(JSON.stringify(jobs)).toContain('Alice <friend>: ⏳ pending');
       expect(JSON.stringify(jobs)).toContain('Actual venue');
-      expect(JSON.stringify(jobs)).not.toContain('Text only notes');
+      expect(JSON.stringify(jobs)).toContain('Personal event notes');
     }
   });
 }
