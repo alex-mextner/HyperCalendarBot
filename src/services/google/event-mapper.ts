@@ -1,3 +1,4 @@
+import type { calendar_v3 } from 'googleapis';
 import type { CalendarEvent } from '../../database/types.ts';
 import { syncLogger } from '../../utils/logger.ts';
 import { formatLocationPlain } from '../location/format-location.ts';
@@ -77,8 +78,8 @@ export function localToGoogle(local: LocalEventForGoogle): GoogleEvent {
   const event: GoogleEvent = {
     summary: local.title,
     description: local.description ?? undefined,
-    // Free-form text Google geocodes: the verified place, else the typed text. Pull never reads it
-    // back into a bot event: copies carrying BOT_EVENT_MARKER are skipped.
+    // Free-form text Google geocodes: the verified place, else the typed text. Linked-copy pulls
+    // recognize this projection and preserve the typed location unless Google changed the place.
     location: formatLocationPlain(local) || undefined,
     extendedProperties: {
       private: {
@@ -128,19 +129,31 @@ export function localToGoogle(local: LocalEventForGoogle): GoogleEvent {
   return event;
 }
 
-export function googleToLocal(gEvent: GoogleEvent, userId: number, googleCalendarId: string): LocalEventFromGoogle {
+/** Google all-day values are dates; timed values keep their timestamp and timezone defaults. */
+function googleTimeFields(
+  gEvent: calendar_v3.Schema$Event,
+): Pick<LocalEventFromGoogle, 'start_at' | 'end_at' | 'all_day' | 'timezone'> {
   const isAllDay = !!gEvent.start?.date;
-
   return {
-    user_id: userId,
-    title: gEvent.summary ?? 'Untitled',
-    description: gEvent.description ?? null,
     start_at: isAllDay ? (gEvent.start?.date ?? '') : (gEvent.start?.dateTime ?? ''),
     end_at: isAllDay ? (gEvent.end?.date ?? null) : (gEvent.end?.dateTime ?? null),
     all_day: isAllDay,
     timezone: gEvent.start?.timeZone ?? 'UTC',
+  };
+}
+
+export function googleToLocal(
+  gEvent: calendar_v3.Schema$Event,
+  userId: number,
+  googleCalendarId: string,
+): LocalEventFromGoogle {
+  return {
+    user_id: userId,
+    title: gEvent.summary ?? 'Untitled',
+    description: gEvent.description ?? null,
+    ...googleTimeFields(gEvent),
     location: gEvent.location ?? null,
-    recurrence_rule: gEvent.recurrence ? gEvent.recurrence.join('\n') : null,
+    recurrence_rule: gEvent.recurrence?.join('\n') || null,
     google_calendar_id: googleCalendarId,
     google_event_id: gEvent.id ?? '',
     google_etag: gEvent.etag ?? null,

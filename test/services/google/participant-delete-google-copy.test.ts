@@ -82,6 +82,7 @@ describe('organizer delete removes the participant Google copy', () => {
     jobs = [];
     queue = recordingQueue(jobs);
     const notifier = new EventChangeNotifier({
+      eventRepo,
       participantRepo,
       editProposalRepo: new EditProposalRepository(db),
       participantSyncRepo,

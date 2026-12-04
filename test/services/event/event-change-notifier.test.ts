@@ -1,10 +1,17 @@
+import { Database } from 'bun:sqlite';
 import { describe, expect, mock, test } from 'bun:test';
+import { migrations } from '../../../src/database/migrations.ts';
+import { EventRepository } from '../../../src/database/repositories/event.repository.ts';
+import { EventReminderRepository } from '../../../src/database/repositories/event-reminder.repository.ts';
+import { NotificationPreferencesRepository } from '../../../src/database/repositories/notification-preferences.repository.ts';
+import { runMigrations } from '../../../src/database/schema.ts';
 import type { CalendarEvent, EditProposal, EventParticipant } from '../../../src/database/types.ts';
 import {
   EventChangeNotifier,
   type EventChangeNotifierDeps,
 } from '../../../src/services/event/event-change-notifier.ts';
 import type { FieldChange } from '../../../src/services/google/change-detection.ts';
+import { ReminderMaterializer } from '../../../src/services/notification/materializer.ts';
 
 function makeEvent(overrides: Partial<CalendarEvent> = {}): CalendarEvent {
   return {
@@ -70,6 +77,7 @@ function makeDeps(overrides: { participants?: EventParticipant[]; pendingProposa
   const deleteByEvent = mock(() => {});
 
   const deps = {
+    eventRepo: { getExceptions: mock(() => []) },
     participantRepo: {
       getByEvent: mock(() => participants),
     },
@@ -309,3 +317,48 @@ describe('EventChangeNotifier.onEventDeleted', () => {
     expect(notifyUser).not.toHaveBeenCalled();
   });
 });
+
+function makeReminderNotifier(overrides: Partial<EventChangeNotifierDeps>, participants: EventParticipant[]) {
+  const { deps, notifyUser, syncQueueAdd } = makeDeps({ participants });
+  const notifier = new EventChangeNotifier({ ...deps, ...overrides } as unknown as EventChangeNotifierDeps);
+  return { notifier, notifyUser, syncQueueAdd };
+}
+
+for (const [label, participants] of [
+  ['no participants', []],
+  ['only declined participants', [makeParticipant(200, 'declined')]],
+  ['only the owner', [makeParticipant(100)]],
+] as const) {
+  test(`a Google time change replaces the owner reminders with ${label}`, async () => {
+    const db = new Database(':memory:');
+    try {
+      runMigrations(db, migrations);
+      db.run('INSERT INTO users (telegram_id) VALUES (100)');
+      const events = new EventRepository(db);
+      const reminders = new EventReminderRepository(db);
+      const materializer = new ReminderMaterializer(reminders, new NotificationPreferencesRepository(db));
+      const start = Math.ceil(Date.now() / 60_000) * 60_000 + 86_400_000;
+      const event = events.create({
+        user_id: 100,
+        title: 'Synthetic event',
+        start_at: new Date(start).toISOString(),
+        timezone: 'UTC',
+      });
+      materializer.materialize({ ...event, user_timezone: 'UTC', reminder_overrides: '[30]' }, 100);
+      const moved = { ...event, start_at: new Date(start + 3_600_000).toISOString(), reminder_overrides: '[30]' };
+      const { notifier, notifyUser, syncQueueAdd } = makeReminderNotifier({ materializer }, [...participants]);
+      await notifier.onEventChanged({
+        event: moved,
+        source: 'google_sync',
+        changes: [{ field: 'start_at', oldValue: event.start_at, newValue: moved.start_at }],
+      });
+      expect(reminders.getForEvent(event.id).map((reminder) => reminder.remind_at_utc)).toEqual([
+        new Date(start + 1_800_000).toISOString(),
+      ]);
+      expect(notifyUser).not.toHaveBeenCalled();
+      expect(syncQueueAdd).not.toHaveBeenCalled();
+    } finally {
+      db.close();
+    }
+  });
+}

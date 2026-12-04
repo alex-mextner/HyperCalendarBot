@@ -1,7 +1,7 @@
 // src/services/google/sync-queue.ts
 
 import type { Database } from 'bun:sqlite';
-import { Queue, Worker } from 'bullmq';
+import { type Job, Queue, UnrecoverableError, Worker } from 'bullmq';
 import type { OAuth2Client } from 'google-auth-library';
 import { type Lang, t } from '../../config/constants.ts';
 import type { EnvConfig } from '../../config/env.ts';
@@ -18,6 +18,7 @@ import { EventChangeNotifier } from '../event/event-change-notifier.ts';
 import type { ReminderMaterializer } from '../notification/materializer.ts';
 import { GoogleCalendarApi } from './calendar-api.ts';
 import type { GoogleOAuthService } from './oauth.ts';
+import { GooglePushFailures, StalePushRetryError } from './push-failure.ts';
 import { SyncService } from './sync-service.ts';
 
 export type GoogleSyncJobType =
@@ -41,6 +42,8 @@ export interface GoogleSyncJobData {
   action?: 'create' | 'update' | 'delete';
   trigger?: 'cron' | 'webhook' | 'manual' | 'startup';
   googleEventId?: string;
+  /** Explicit operator repair of one durable terminal receipt, never set by cron. */
+  failureLogId?: number;
 }
 
 export interface ChangeNotifierSyncDeps {
@@ -98,6 +101,7 @@ export function createGoogleSyncQueue(deps: GoogleSyncQueueDeps) {
   if (deps.changeNotifierDeps) {
     const cnd = deps.changeNotifierDeps;
     changeNotifier = new EventChangeNotifier({
+      eventRepo: deps.eventRepo,
       participantRepo: cnd.participantRepo,
       editProposalRepo: cnd.editProposalRepo,
       participantSyncRepo: cnd.participantSyncRepo,
@@ -261,6 +265,8 @@ export function createGoogleSyncQueue(deps: GoogleSyncQueueDeps) {
     }
   }
 
+  const pushFailures = new GooglePushFailures(deps);
+
   const worker = new Worker<GoogleSyncJobData>(
     'google-sync',
     async (job) => {
@@ -269,13 +275,31 @@ export function createGoogleSyncQueue(deps: GoogleSyncQueueDeps) {
 
       syncLogger.info({ type, userId, calendarId, jobId: job.id }, 'Processing sync job');
 
-      const authClient = await authClientOrSkip(userId, type);
-      if (!authClient) return;
-
-      const api = deps.createCalendarApi ? deps.createCalendarApi(authClient) : new GoogleCalendarApi(authClient);
-      await runApiJob(api, job.data);
+      let attempt = pushFailures.capture(job.data);
+      try {
+        const authClient = await authClientOrSkip(userId, type);
+        if (!authClient && job.data.failureLogId !== undefined) {
+          throw new UnrecoverableError('Google connection unavailable; this push repair remains failed');
+        }
+        if (!authClient) return;
+        const api = deps.createCalendarApi ? deps.createCalendarApi(authClient) : new GoogleCalendarApi(authClient);
+        attempt = pushFailures.begin(job.data);
+        await runApiJob(api, job.data);
+        pushFailures.complete(job.data);
+      } catch (err) {
+        applyGoogleRetryDelay(job, err);
+        if (!(err instanceof StalePushRetryError) && job.attemptsMade + 1 >= (job.opts?.attempts ?? 5)) {
+          await pushFailures.record(attempt, job.id, job.attemptsMade + 1, err).catch((recordError) => {
+            syncLogger.error({ err: recordError, jobId: job.id }, 'Failed to persist terminal Google push');
+          });
+        }
+        throw err;
+      }
     },
-    { connection, concurrency: 1 },
+    {
+      connection,
+      concurrency: 1,
+    },
   );
 
   worker.on('failed', (job, err) => {
@@ -297,20 +321,46 @@ export function createGoogleSyncQueue(deps: GoogleSyncQueueDeps) {
       const revokedLang = deps.getUserLang?.(job.data.userId) ?? 'en';
       deps.sendMessage(job.data.userId, t(revokedLang).gcal_revoked).catch(() => {});
     }
-
-    if (errorStr.includes('Rate Limit Exceeded') || (err as { code?: number }).code === 429) {
-      const retryAfterMs = parseRetryAfter(err) ?? 60_000;
-      queue.add(job.name, job.data, { delay: retryAfterMs }).catch(() => {});
-      syncLogger.warn({ userId: job.data.userId, retryAfterMs }, 'Rate limited by Google, re-queued with delay');
-    }
   });
 
   return { queue, worker, syncService, changeNotifier };
 }
 
+/** Only this live attempt changes: moveToFailed persists its due time, while Redis opts stay exponential. */
+function applyGoogleRetryDelay(job: Pick<Job, 'opts' | 'attemptsMade'>, err: unknown): void {
+  if (!isGoogleRateLimit(err)) return;
+  job.opts.backoff = {
+    type: 'fixed',
+    delay: Math.max(5000 * 2 ** job.attemptsMade, parseRetryAfter(err) ?? 60_000),
+  };
+}
+
+function isGoogleRateLimit(err: unknown): boolean {
+  if (err instanceof Error && err.message.includes('Rate Limit Exceeded')) return true;
+  return typeof err === 'object' && err !== null && 'code' in err && err.code === 429;
+}
+
+function retryAfterHeader(err: unknown): unknown {
+  if (typeof err !== 'object' || err === null || !('response' in err)) return undefined;
+  const response = err.response;
+  if (typeof response !== 'object' || response === null || !('headers' in response)) return undefined;
+  const headers = response.headers;
+  if (headers instanceof Headers) return headers.get('retry-after');
+  if (typeof headers !== 'object' || headers === null) return undefined;
+  return Object.entries(headers).find(([key]) => key.toLowerCase() === 'retry-after')?.[1];
+}
+
+/** Retry-After can be seconds or an HTTP date; an invalid value never schedules an immediate retry. */
 function parseRetryAfter(err: unknown): number | undefined {
-  const headers = (err as { response?: { headers?: Record<string, string> } }).response?.headers;
-  const retryAfter = headers?.['retry-after'];
-  if (retryAfter) return Number(retryAfter) * 1000;
-  return undefined;
+  const value = retryAfterHeader(err);
+  if (typeof value !== 'number' && (typeof value !== 'string' || value.trim() === '')) return undefined;
+  const seconds = Number(value);
+  if (Number.isFinite(seconds)) {
+    const delay = seconds * 1000;
+    return delay >= 0 && Number.isFinite(delay) ? delay : undefined;
+  }
+  if (typeof value !== 'string') return undefined;
+  const date = Date.parse(value);
+  const delay = date - Date.now();
+  return Number.isFinite(delay) && delay >= 0 ? delay : undefined;
 }

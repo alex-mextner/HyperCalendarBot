@@ -1,8 +1,8 @@
-import { TZDate } from '@date-fns/tz';
 import { z } from 'zod';
 import type { EventRepository } from '../../database/repositories/event.repository.ts';
 import type { EventReminderRepository } from '../../database/repositories/event-reminder.repository.ts';
 import type { NotificationPreferencesRepository } from '../../database/repositories/notification-preferences.repository.ts';
+import { allDayCalendarDate, localCalendarDate } from '../../utils/date.ts';
 import { jsonCodec } from '../../utils/json-codec.ts';
 import { logger } from '../../utils/logger.ts';
 import { expandRecurrence } from '../event/recurrence.ts';
@@ -41,7 +41,7 @@ const DEFAULT_ALL_DAY_TIME = '09:00';
 
 export function allDayReminderUtc(dateStr: string, localTime: string, timezone: string): Date {
   const [h, m] = localTime.split(':').map(Number);
-  const local = new TZDate(new Date(dateStr), timezone);
+  const local = localCalendarDate(allDayCalendarDate(dateStr, timezone), timezone);
   local.setHours(h!, m!, 0, 0);
   return new Date(local.getTime());
 }
@@ -93,8 +93,7 @@ export class ReminderMaterializer {
     const timezone = event.user_timezone;
     const now = Date.now();
 
-    // event.start_at is like '2099-07-10T00:00:00Z'; extract the date part only
-    const datePart = event.start_at.substring(0, 10);
+    const datePart = allDayCalendarDate(event.start_at, timezone);
     const [year, month, day] = datePart.split('-').map(Number);
     const dayBeforeParts = new Date(Date.UTC(year!, month! - 1, day! - 1));
     const dayBeforeStr = dayBeforeParts.toISOString().substring(0, 10);
@@ -147,7 +146,7 @@ export class ReminderMaterializer {
     if (allDay) {
       const prefs = this.prefsRepo.get(userId);
       const localTime = prefs?.morning_agenda_time ?? DEFAULT_ALL_DAY_TIME;
-      const datePart = occurrenceStart.substring(0, 10);
+      const datePart = allDayCalendarDate(occurrenceStart, userTimezone);
       const [year, month, day] = datePart.split('-').map(Number);
       const dayBeforeParts = new Date(Date.UTC(year!, month! - 1, day! - 1));
       const dayBeforeStr = dayBeforeParts.toISOString().substring(0, 10);

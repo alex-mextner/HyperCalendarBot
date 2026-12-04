@@ -68,6 +68,7 @@ function setup(): Fixture {
     new NotificationPreferencesRepository(db),
   );
   const changeNotifier = new EventChangeNotifier({
+    eventRepo,
     participantRepo: participants,
     editProposalRepo: new EditProposalRepository(db),
     participantSyncRepo: new ParticipantGoogleSyncRepository(db),

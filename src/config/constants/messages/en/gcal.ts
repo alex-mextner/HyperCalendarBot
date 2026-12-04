@@ -19,6 +19,8 @@ export const enGcal = {
   gcal_calendar_readonly: '(read-only)',
   gcal_calendars_saved: '✅ Calendar selection saved. Initial sync starting...',
   gcal_sync_complete: '✅ Initial sync complete. Your Google events are now in the bot.',
+  gcal_push_failed:
+    'Google Calendar did not confirm a change after the retry limit. Your local changes are saved; automatic retries for this operation have stopped. An administrator can retry this operation after checking the connection.',
   gcal_revoked: '⚠️ Google Calendar connection lost. Use /connect_google to reconnect.',
   gcal_conflict: (title: string, winner: string) =>
     `⚠️ Sync conflict on "${title}"\n\n${winner === 'google' ? 'Google Calendar' : 'Local'} version was applied (more recent).`,

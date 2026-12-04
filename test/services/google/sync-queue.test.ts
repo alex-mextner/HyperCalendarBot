@@ -1,15 +1,22 @@
 import { describe, expect, mock, test } from 'bun:test';
+import { Job, type JobsOptions } from 'bullmq';
+import { z } from 'zod';
 import type { EnvConfig } from '../../../src/config/env.ts';
+import type { EventRepository } from '../../../src/database/repositories/event.repository.ts';
+import { jsonCodec } from '../../../src/utils/json-codec.ts';
+import { makeJobQueue } from '../../helpers/google-sync-mocks.ts';
+
 import { mockBullmq } from '../../helpers/mock-bullmq.ts';
 import { flushPromises } from '../../helpers/mock-context.ts';
 
 // ─── BullMQ mock setup (must come before dynamic import) ──────────────────────
 
 type JobProcessor = (job: {
-  id: string;
+  id?: string;
   name: string;
   data: Record<string, unknown>;
   attemptsMade: number;
+  opts?: JobsOptions;
 }) => Promise<void>;
 type FailedHandler = (
   job:
@@ -106,7 +113,10 @@ const fakeOauthService = {
   getAuthClient: mock(async () => ({})),
 };
 
-const fakeEventRepo = {} as never;
+function makeEventRepo(partial: Partial<EventRepository>): EventRepository {
+  return partial as unknown as EventRepository;
+}
+const fakeEventRepo = makeEventRepo({ findById: () => null, findByIdUnfiltered: () => null });
 const fakeSyncRepo = {
   markRevoked: mock(() => {}),
 } as never;
@@ -176,7 +186,7 @@ describe('createGoogleSyncQueue', () => {
     expect(opts.defaultJobOptions.attempts).toBe(5);
   });
 
-  test('queue default job options use exponential backoff', () => {
+  test('queue stores built-in backoff understood by the rollback worker', () => {
     createGoogleSyncQueue(makeDeps());
     const opts = capturedQueueOpts as {
       defaultJobOptions: { backoff: { type: string; delay: number } };
@@ -643,58 +653,82 @@ describe('google-sync failed handler', () => {
     expect(userId).toBe(77);
   });
 
-  test('re-queues job with delay on rate limit error (429 code)', async () => {
+  test('repeated rate limits consume the original job budget without adding copies', async () => {
     mockQueueAdd.mockClear();
     createGoogleSyncQueue(makeDeps());
     const rateLimitErr = Object.assign(new Error('Rate Limit Exceeded'), { code: 429 });
-    capturedFailedHandler(
-      { id: 'j44', name: 'pull-sync', data: { type: 'pull-sync', userId: 1 }, attemptsMade: 1 },
-      rateLimitErr,
-    );
+    for (let attempt = 1; attempt <= 5; attempt++) {
+      capturedFailedHandler(
+        { id: 'limited-job', name: 'pull-sync', data: { type: 'pull-sync', userId: 1 }, attemptsMade: attempt },
+        rateLimitErr,
+      );
+    }
     await flushPromises();
-    expect(mockQueueAdd).toHaveBeenCalledTimes(1);
-    const [, , opts] = mockQueueAdd.mock.calls[0] as unknown as [string, unknown, { delay: number }];
-    expect(opts.delay).toBeGreaterThan(0);
+    expect(mockQueueAdd).not.toHaveBeenCalled();
   });
 
-  test('re-queues job with delay on Rate Limit Exceeded message', async () => {
-    mockQueueAdd.mockClear();
-    createGoogleSyncQueue(makeDeps());
-    capturedFailedHandler(
-      { id: 'j45', name: 'pull-sync', data: { type: 'pull-sync', userId: 1 }, attemptsMade: 1 },
-      new Error('Rate Limit Exceeded'),
-    );
-    await flushPromises();
-    expect(mockQueueAdd).toHaveBeenCalledTimes(1);
+  test('rate limit retry waits for Retry-After and retains exponential delay', async () => {
+    const error = Object.assign(new Error('limited'), { code: 429, response: { headers: { 'retry-after': '30' } } });
+    expect((await retryThroughInstalledJob(0, error)).delay).toBe(30_000);
+    expect((await retryThroughInstalledJob(3, error)).delay).toBe(40_000);
   });
 
-  test('uses retry-after header when present on rate limit', async () => {
-    mockQueueAdd.mockClear();
-    createGoogleSyncQueue(makeDeps());
-    const rateLimitErr = Object.assign(new Error('Rate Limit Exceeded'), {
-      response: { headers: { 'retry-after': '30' } },
+  test('Retry-After dates are respected and malformed or negative values use the quota fallback', async () => {
+    const future = new Date(Date.now() + 120_000).toUTCString();
+    const error = Object.assign(new Error('limited'), {
+      code: 429,
+      response: { headers: new Headers({ 'retry-after': future }) },
     });
-    capturedFailedHandler(
-      { id: 'j46', name: 'pull-sync', data: { type: 'pull-sync', userId: 1 }, attemptsMade: 1 },
-      rateLimitErr,
-    );
-    await flushPromises();
-    expect(mockQueueAdd).toHaveBeenCalledTimes(1);
-    const [, , opts] = mockQueueAdd.mock.calls[0] as unknown as [string, unknown, { delay: number }];
-    expect(opts.delay).toBe(30_000);
+    const { delay } = await retryThroughInstalledJob(0, error);
+    expect(delay).toBeGreaterThan(118_000);
+    expect(delay).toBeLessThanOrEqual(120_000);
+    for (const retryAfter of ['invalid', '-5', 'Infinity', '1e308']) {
+      const invalid = Object.assign(new Error('limited'), {
+        code: 429,
+        response: { headers: { 'retry-after': retryAfter } },
+      });
+      expect((await retryThroughInstalledJob(0, invalid)).delay).toBe(60_000);
+    }
   });
 
-  test('uses 60s fallback delay when no retry-after header on rate limit', async () => {
+  test.each([
+    { 'Retry-After': '120' },
+    { 'RETRY-AFTER': 120 },
+    { 'retry-after': 120 },
+  ])('transport-neutral Retry-After respects casing and finite numeric seconds: %j', async (headers) => {
+    const error = Object.assign(new Error('limited'), { code: 429, response: { headers } });
+    expect((await retryThroughInstalledJob(0, error)).delay).toBe(120_000);
+  });
+
+  test('rate limit without Retry-After waits once through the job backoff', async () => {
+    expect((await retryThroughInstalledJob(0, new Error('Rate Limit Exceeded'))).delay).toBe(60_000);
+    expect((await retryThroughInstalledJob(2, new Error('network failure'))).delay).toBe(20_000);
+  });
+
+  test('one live delay override leaves persisted options readable by an older worker', async () => {
+    const error = Object.assign(new Error('limited'), { code: 429, response: { headers: { 'Retry-After': 90 } } });
+    const result = await retryThroughInstalledJob(0, error);
+    expect(result.delay).toBe(90_000);
+    expect(result.job.opts.backoff).toEqual({ type: 'fixed', delay: 90_000 });
+    expect(StoredJobOptionsCodec.parse(result.persistedOptions).backoff).toEqual({ type: 'exponential', delay: 5000 });
+    expect(result.fieldsToUpdate).not.toHaveProperty('opts');
+    expect(result.fieldsToUpdate).not.toHaveProperty('backoff');
+    const restored = failureProbe(StoredJobOptionsCodec.parse(result.persistedOptions), 1);
+    // No custom strategy exists in this queue: the old worker can process the same persisted format.
+    await restored.job.moveToFailed(new Error('ordinary failure after rollback'), 'synthetic-token');
+    expect(restored.result.delay).toBe(10_000);
+  });
+
+  test('five ordinary failures consume one job budget: four delays, then terminal failure', async () => {
     mockQueueAdd.mockClear();
-    createGoogleSyncQueue(makeDeps());
-    capturedFailedHandler(
-      { id: 'j47', name: 'pull-sync', data: { type: 'pull-sync', userId: 1 }, attemptsMade: 1 },
-      new Error('Rate Limit Exceeded'),
-    );
-    await flushPromises();
-    expect(mockQueueAdd).toHaveBeenCalledTimes(1);
-    const [, , opts] = mockQueueAdd.mock.calls[0] as unknown as [string, unknown, { delay: number }];
-    expect(opts.delay).toBe(60_000);
+    const error = Object.assign(new Error('limited'), { code: 429, response: { headers: { 'Retry-After': '90' } } });
+    const outcomes = [];
+    for (let made = 0; made < 5; made++) outcomes.push(await retryThroughInstalledJob(made, error));
+    expect(outcomes.map((entry) => entry.job.attemptsMade)).toEqual([1, 2, 3, 4, 5]);
+    expect(outcomes.map((entry) => entry.terminal)).toEqual([false, false, false, false, true]);
+    expect(outcomes.slice(0, 4).map((entry) => entry.delay)).toEqual([90_000, 90_000, 90_000, 90_000]);
+    expect(outcomes[4]!.delay).toBeNull();
+    expect(mockQueueAdd).not.toHaveBeenCalled();
   });
 
   test('does not call markRevoked or re-queue on generic error', async () => {
@@ -711,3 +745,68 @@ describe('google-sync failed handler', () => {
     expect(mockQueueAdd).not.toHaveBeenCalled();
   });
 });
+
+/** Real installed Job.moveToFailed; only calls to its Redis scripts are substituted. */
+const StoredJobOptionsCodec = jsonCodec(
+  z.object({
+    attempts: z.number(),
+    backoff: z.object({ type: z.enum(['exponential', 'fixed']), delay: z.number() }),
+    removeOnComplete: z.object({ count: z.number() }),
+    removeOnFail: z.object({ count: z.number() }),
+  }),
+);
+
+function failureProbe(options: JobsOptions, attemptsMade: number) {
+  const result: { delay: number | null; terminal: boolean; fieldsToUpdate: { [key: string]: unknown } } = {
+    delay: null,
+    terminal: false,
+    fieldsToUpdate: {},
+  };
+  const job = new Job(
+    makeJobQueue(),
+    'pull-sync',
+    { type: 'pull-sync', userId: 100, calendarId: 'synthetic-calendar' },
+    options,
+    'one-logical-job',
+  );
+  job.attemptsMade = attemptsMade;
+  Object.defineProperty(job, 'scripts', {
+    value: {
+      moveToDelayed: async (
+        _id: string,
+        _now: number,
+        delay: number,
+        _token: string,
+        fields: { fieldsToUpdate: { [key: string]: unknown } },
+      ) => {
+        result.delay = delay;
+        result.fieldsToUpdate = fields.fieldsToUpdate;
+      },
+      moveToFailedArgs: () => [],
+      moveToFinishedKeys: [],
+      moveToFinished: async () => {
+        result.terminal = true;
+      },
+    },
+  });
+  return { job, result };
+}
+
+async function retryThroughInstalledJob(attemptsMade: number, error: Error) {
+  createGoogleSyncQueue(
+    makeDeps({
+      syncService: {
+        ...fakeSyncService,
+        incrementalPull: async () => {
+          throw error;
+        },
+      },
+      oauthService: { getAuthClient: async () => ({}) },
+    }),
+  );
+  const persistedOptions = JSON.stringify(capturedQueueOpts.defaultJobOptions);
+  const { job, result } = failureProbe(StoredJobOptionsCodec.parse(persistedOptions), attemptsMade);
+  await expect(capturedProcessor(job)).rejects.toBe(error);
+  await job.moveToFailed(error, 'synthetic-token');
+  return { ...result, job, persistedOptions };
+}
