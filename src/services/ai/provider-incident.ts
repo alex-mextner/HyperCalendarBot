@@ -25,6 +25,14 @@ import type {
 } from './provider-incident-types.ts';
 import { ROUND_DEADLINE_MS } from './streaming/round-budget.ts';
 
+// SQLite supplies durable cross-process order. During a storage failure this local
+// fence preserves already observed readiness outcomes for this process's in-flight rounds.
+let nextRoundOrdinal = 0;
+const observedChainOrdinals = new Map<string, number>();
+function isStaleObservedRound(round: ProviderIncidentRound): boolean {
+  return round.localOrdinal < (observedChainOrdinals.get(round.chain) ?? 0);
+}
+
 // Request-owned, non-serializable evidence survives measured-stream by object identity; no account metadata enters a user result.
 interface ObservedProviderOutcome {
   roundId?: string;
@@ -82,6 +90,7 @@ export function observedProviderIncidentOutcome(
 }
 
 export function beginProviderIncidentRound(chain: string, requestId?: string): ProviderIncidentRound {
+  const localOrdinal = ++nextRoundOrdinal;
   recoverProviderAccountNotices();
   const now = providerCircuitClock.now();
   const round: ProviderIncidentRound = {
@@ -91,6 +100,7 @@ export function beginProviderIncidentRound(chain: string, requestId?: string): P
     startedAtMs: now,
     settleAfterMs: now + ROUND_DEADLINE_MS,
     managedAccountFailure: false,
+    localOrdinal,
     generation: withProviderIncidentStore(null, (store) => store.chains.begin(chain)),
     accounts: [],
   };
@@ -179,7 +189,11 @@ export function recordProviderAccountFailure(
 }
 
 export function recordProviderChainAnswer(round: ProviderIncidentRound): boolean {
-  return withProviderIncidentStore(false, (store) => store.chains.answer(round, providerCircuitClock.now()));
+  if (isStaleObservedRound(round)) return false;
+  const answered = withProviderIncidentStore(false, (store) => store.chains.answer(round, providerCircuitClock.now()));
+  // A response only establishes recovery after its durable generation is confirmed.
+  if (answered) observedChainOrdinals.set(round.chain, round.localOrdinal);
+  return answered;
 }
 
 export function recordProviderAccountAnswer(
@@ -201,6 +215,9 @@ export function recordProviderAccountAnswer(
 export function recordProviderChainFailure(round: ProviderIncidentRound, noticeCovered = false): ProviderChainCoverage {
   const outcome = round.outcome;
   if (!outcome || outcome.kind === 'answered') return { managed: false, stale: false };
+  if (isStaleObservedRound(round)) return { managed: false, stale: true };
+  // Failure is already observed even if this write or the earlier generation allocation fails.
+  observedChainOrdinals.set(round.chain, round.localOrdinal);
   return withProviderIncidentStore({ managed: false, stale: false }, (store) =>
     store.chains.fail(round, outcome, noticeCovered),
   );

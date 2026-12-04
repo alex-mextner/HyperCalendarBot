@@ -56,6 +56,7 @@ import {
 import { logger } from '../../utils/logger.ts';
 import { quotaResetHint, zonedQuotaResetAt } from '../../utils/quota-reset.ts';
 import { reportIfDatabaseBusy } from '../incident/database-busy.ts';
+import { CIRCUIT_BUSY_TIMEOUT_MS } from './provider-circuit-constants.ts';
 import { retryAfterMs } from './provider-eligibility.ts';
 import type { ProviderId } from './provider-ids.ts';
 import { flushProviderAccountNotices, resetProviderAccountNoticeDelivery } from './provider-incident-delivery.ts';
@@ -63,9 +64,6 @@ import { ProviderIncidentStore } from './provider-incident-store.ts';
 import { MODERATION_REJECTION } from './usage-classification.ts';
 
 const circuitLogger = logger.child({ module: 'ai-circuit' });
-
-/** How long SQLite waits on a locked sidecar before the statement fails with SQLITE_BUSY. */
-const CIRCUIT_BUSY_TIMEOUT_MS = 3000;
 
 const MINUTE_MS = 60_000;
 const DAY_MS = 24 * 60 * MINUTE_MS;

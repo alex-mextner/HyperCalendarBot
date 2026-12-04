@@ -1,5 +1,7 @@
 import { canSendProviderIncident, sendProviderAccountNotice } from '../../utils/ai-provider-alert.ts';
 import { logger } from '../../utils/logger.ts';
+import { reportIfDatabaseBusy } from '../incident/database-busy.ts';
+import { CIRCUIT_BUSY_TIMEOUT_MS } from './provider-circuit-constants.ts';
 import type { ProviderIncidentStore } from './provider-incident-store.ts';
 
 const pending = new Set<Promise<void>>();
@@ -26,7 +28,8 @@ function armProviderNoticeRecovery(recover: () => void, delayMs: number): void {
       if (currentGeneration !== generation) return;
       try {
         recover();
-      } catch {
+      } catch (error) {
+        reportIfDatabaseBusy(error, CIRCUIT_BUSY_TIMEOUT_MS);
         retryProviderNoticeStorage(recover);
       }
     },
@@ -50,7 +53,8 @@ export function scheduleProviderAccountNotices(store: ProviderIncidentStore, now
     recoveryTimer = undefined;
     if (wakeAt !== null) armProviderNoticeRecovery(recover, wakeAt - now() + 1);
     return true;
-  } catch {
+  } catch (error) {
+    reportIfDatabaseBusy(error, CIRCUIT_BUSY_TIMEOUT_MS);
     retryProviderNoticeStorage(recover);
     return false;
   }
@@ -62,7 +66,8 @@ export function recoverAndDeliverProviderAccountNotices(store: ProviderIncidentS
     store.recover(now());
     deliverProviderAccountNotices(store, now);
     if (scheduleProviderAccountNotices(store, now)) storageFailures = 0;
-  } catch {
+  } catch (error) {
+    reportIfDatabaseBusy(error, CIRCUIT_BUSY_TIMEOUT_MS);
     retryProviderNoticeStorage(() => recoverAndDeliverProviderAccountNotices(store, now));
   }
 }
@@ -83,7 +88,8 @@ function deliverProviderAccountNotices(store: ProviderIncidentStore, now: () => 
       .then(() => {
         if (currentGeneration === generation) recoverAndDeliverProviderAccountNotices(store, now);
       })
-      .catch(() => {
+      .catch((error) => {
+        reportIfDatabaseBusy(error, CIRCUIT_BUSY_TIMEOUT_MS);
         // A send may have succeeded. Leave its durable claim for recovery as unknown; never expose the body.
         logger.warn(
           { module: 'ai-provider-incident' },

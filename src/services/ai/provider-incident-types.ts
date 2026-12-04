@@ -61,6 +61,8 @@ export interface ProviderIncidentRound {
   settleAfterMs: number;
   managedAccountFailure: boolean;
   generation: number | null;
+  /** Process-local start order also exists when SQLite generation allocation fails. */
+  localOrdinal: number;
   accounts: Array<{ key: string; model: string }>;
   /** The schema-recovery caller owns settlement, bounded by this original round deadline. */
   deferredSettlement?: boolean;
