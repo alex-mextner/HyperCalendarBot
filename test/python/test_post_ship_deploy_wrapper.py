@@ -6,6 +6,8 @@ import sys
 import tempfile
 import unittest
 import unittest.mock
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 from post_ship_deploy_support import (
@@ -46,7 +48,7 @@ class WrapperTests(unittest.TestCase):
         config.mkdir(parents=True)
         (config / "env").write_text("export HYPERCAL_BUN_BIN=/synthetic/pinned-bun\n")
         blob.write_text(
-            'import os,sys,json\nprint(json.dumps({"cwd":os.getcwd(),"args":sys.argv[1:],"bun":os.environ.get("HYPERCAL_BUN_BIN")}))\n'
+            'import os,sys,json\nprint(json.dumps({"cwd":os.getcwd(),"args":sys.argv[1:],"bun":os.environ.get("HYPERCAL_BUN_BIN"),"hosted_only":os.environ.get("HYPERCAL_HOSTED_ONLY")}))\n'
         )
         env = {
             **os.environ,
@@ -98,10 +100,33 @@ class WrapperTests(unittest.TestCase):
                     self.check_delegated(mode, out, d, root, work)
 
 
+    def test_hosted_only_environment_survives_shared_ship_and_worktree_removal(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            root, work, env = self.build_world(d, "normal")
+            env["HYPERCAL_HOSTED_ONLY"] = "1"
+            out = self.run_wrapper(work, env, "normal")
+            self.check_delegated("normal", out, d, root, work)
+            self.assertEqual(json.loads(out.stdout)["hosted_only"], "1")
+
+
+    def test_invalid_hosted_only_environment_refuses_before_shared_ship(self):
+        for value in ("", "true", "yes", "1 ", "2"):
+            with self.subTest(value=value), tempfile.TemporaryDirectory() as tmp:
+                d = Path(tmp)
+                _, work, env = self.build_world(d, "normal")
+                env["HYPERCAL_HOSTED_ONLY"] = value
+                out = self.run_wrapper(work, env, "normal")
+                self.assertEqual(out.returncode, 2, out.stderr)
+                self.assertIn("HYPERCAL_HOSTED_ONLY must be 0 or 1", out.stderr)
+                self.assertFalse((d / "calls").exists(), "shared ship must not run")
+                self.assertTrue(work.exists(), "no merge or worktree removal is allowed")
+
+
 class RemoteProbeHostTests(unittest.TestCase):
     """The probe runs on the odroid and must follow PUBLIC_DOMAIN, not a host baked into the script (#828)."""
 
-    def probe_urls(self, env_text):
+    def probe_urls(self, env_text, *, require_client_identity=False, forbidden=False):
         with tempfile.TemporaryDirectory() as tmp:
             deploy = Path(tmp)
             if env_text is not None:
@@ -118,8 +143,14 @@ class RemoteProbeHostTests(unittest.TestCase):
                 def read(self, size):
                     return b"ok"
 
-            def fake_urlopen(url, timeout):
+            def fake_urlopen(request, timeout):
+                url = request.full_url if isinstance(request, urllib.request.Request) else request
                 seen.append(url)
+                agent = request.get_header("User-agent") if isinstance(request, urllib.request.Request) else None
+                if forbidden or (require_client_identity and agent != "HyperCalendarBot-release-probe/1.0"):
+                    failure = urllib.error.HTTPError(url, 403, "Forbidden", None, None)
+                    failure.close()
+                    raise failure
                 return Reply()
 
             inspect = "sha256:" + "b" * 64 + "|true|" + SHA
@@ -127,11 +158,12 @@ class RemoteProbeHostTests(unittest.TestCase):
                 unittest.mock.patch.object(sys, "argv", ["probe", str(deploy)]),
                 unittest.mock.patch("subprocess.check_output", return_value=inspect),
                 unittest.mock.patch("urllib.request.urlopen", fake_urlopen),
-                unittest.mock.patch("builtins.print"),
+                unittest.mock.patch("builtins.print") as output,
             ):
                 probe = Path(tmp) / "probe.py"
                 probe.write_text(module.REMOTE_PROBE)
                 runpy.run_path(str(probe))
+                self.probe_snapshot = json.loads(output.call_args.args[0])
             return seen
 
     def test_probe_uses_the_public_domain_from_the_deploy_env_file(self):
@@ -164,6 +196,19 @@ class RemoteProbeHostTests(unittest.TestCase):
                     self.probe_urls(env_text),
                     ["http://127.0.0.1:3001/health", "http://127.0.0.1:3001/ready"],
                 )
+
+    def test_public_probe_identifies_its_client_instead_of_a_blocked_library_default(self):
+        self.assertEqual(
+            self.probe_urls("PUBLIC_DOMAIN=hypercal.example\n", require_client_identity=True),
+            ["https://hypercal.example/health", "https://hypercal.example/ready"],
+        )
+        self.assertEqual(self.probe_snapshot["health"], "ok")
+        self.assertEqual(self.probe_snapshot["ready"], "ok")
+
+    def test_a_forbidden_public_route_never_becomes_a_successful_health_check(self):
+        self.probe_urls("PUBLIC_DOMAIN=hypercal.example\n", forbidden=True)
+        self.assertIsNone(self.probe_snapshot["health"])
+        self.assertIsNone(self.probe_snapshot["ready"])
 
     def test_no_retired_host_is_baked_into_the_script(self):
         self.assertNotIn("invntrm", module.REMOTE_PROBE)

@@ -14,6 +14,11 @@ env_file="${XDG_CONFIG_HOME:-$HOME/.config}/agent-tools/env"
 # shellcheck source=/dev/null
 if [[ -f "$env_file" && ! -L "$env_file" ]]; then . "$env_file"; fi
 root="${root:-${AGENT_TOOLS_ROOT:-}}"
+# Refuse a mistyped deployment policy before shared ship can merge the PR.
+case "${HYPERCAL_HOSTED_ONLY-0}" in
+  0|1) ;;
+  *) echo 'HYPERCAL_HOSTED_ONLY must be 0 or 1' >&2; exit 2 ;;
+esac
 [[ -n "$root" && -x "$root/ci/ship/ship.sh" ]] || {
   echo 'Shared gh ship unavailable' >&2
   exit 127

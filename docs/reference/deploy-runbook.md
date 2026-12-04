@@ -71,6 +71,14 @@ rm -f "$f"
 ssh root@bananapi-m4 'docker logs --since 3h hypercal-bot 2>&1 | grep -E "\"level\":(40|50|60)|AI request metric|Delivered via|deep-link fallback attempted"'
 ```
 
+### When Docker logs omit recent requests
+
+A successful `docker logs` exit with no recent records is not proof that the bot was idle. Compare the newest chat-log timestamp, the container's `LogPath` metadata and a bounded recent tail. On 4 December 2026, one JSON-file record containing NUL bytes stopped Docker's forward reader; later valid records remained in the same file and were readable with a short tail. Preserve an owner-only snapshot and a checksum/offset manifest before any container replacement. Parse a private copy while counting malformed records; never silently call a partial read complete and never rewrite a live Docker-managed file. After a verified normal rollout, confirm that `docker logs --since` and the newest physical records agree.
+
+### Server browser test runtime
+
+The test server's Chromium dependencies are already provisioned by the stage browser installer under `$HOME/hypercal-stage-qa/chrome-libs/root`. For `server-run` browser checks, scope `LD_LIBRARY_PATH` to that root's `usr/lib/x86_64-linux-gnu` and `lib/x86_64-linux-gnu`, set `FONTCONFIG_FILE=$HOME/hypercal-stage-qa/fonts.conf`, and retain `server-run`'s private `TMPDIR`. Keep `PLAYWRIGHT_HOST_PLATFORM_OVERRIDE=ubuntu24.04-x64` for browser downloads. `.ship-config` applies this environment to its remote CI fallback. The browser-pool gate must report all six real child scenarios passed with zero failures/skips; a present binary alone is insufficient when shared libraries are missing.
+
 ## Shared Server
 
 Production runs on the home Banana Pi BPI-M4 `root@bananapi-m4` since 2026-11-20 (#1015; see "Move of 2026-11-20 to the Banana Pi"): Tailscale MagicDNS name `bananapi-m4`, LAN `192.168.0.42`, Armbian 26.11 trixie (Debian 13), aarch64, 4 Cortex-A53 cores, 2 GB RAM (1.7 GB usable) plus 864 MB zram swap, root filesystem on a 29 GB microSD card, Docker 29 with Compose v5 and the containerd image store. The host is configured declaratively from `machines/bananapi-m4` in `alex-mextner/ha-configs-rs-bg-spomenik` (`install.sh`). The bot and redis run there from `/opt/hypercal` (Compose project `hypercalinvntrmru`); at boot `compose@hypercalinvntrmru.service` starts the stack (`/srv/compose/hypercalinvntrmru` is a symlink to `/opt/hypercal`, `/opt/hypercal/compose.yaml` a symlink to `docker-compose.yml`), and deploys still go through the activator.
@@ -276,9 +284,41 @@ Rollback (the odroid's `/opt/hypercal` and redis volume stay untouched until the
 
 The post-merge runner uses a nonblocking local release lock, then compares the production receipt, actual running image/revision, health and readiness. An already verified target is a no-op. A newer main is reported as superseded. An active hosted deployment remains its owner; an actual executed failing hosted step is not bypassed. A failed platform run with zero executable steps/runner or a bounded absence of a run may use the local gate. API errors are not treated as proof CI is down.
 
+The public health probe identifies itself as `HyperCalendarBot-release-probe/1.0`. A [Cloudflare `403` with error `1010`](https://developers.cloudflare.com/support/troubleshooting/http-status-codes/cloudflare-1xxx-errors/error-1010/) can reject a library's default Python user agent before the request reaches the bot. Keep the descriptive application identity; do not disable Cloudflare checks, accept a forbidden response as healthy, or silently substitute a local URL when `PUBLIC_DOMAIN` is configured. The public `/health` and `/ready` responses remain required.
+
 Since 2026-11-20 the `deploy` job runs on the Banana's self-hosted runner `bananapi-hcb` (from 2026-10-09 to then on the odroid's). While that runner is offline the job stays queued and the run is `in_progress`, so post-ship reports `hosted_pending` (exit 75) and the queued job deploys when the runner returns. A run that was cancelled, or whose build ran, is never treated as runner unavailability; deploy such a commit with `scripts/deploy-local-fallback.sh` directly.
 
 Set the existing `HYPERCAL_BUN_BIN` operator variable before shipping when the default `bun` differs from the pinned local toolchain. `HYPERCAL_DOCKER_BIN`/`HYPERCAL_DOCKER_CONTEXT` are only for building with a real Docker Engine instead of Apple `container`: setting `HYPERCAL_DOCKER_CONTEXT` alone switches the builder to Docker, so do not leave a stale value (e.g. `colima`) exported — the post-merge runner inherits the environment. Status is recorded under the common Git directory as `post-ship-release.json`. `hosted_pending`, `busy` and `superseded` return exit 75, not a false deployment success. `ok (unverified)` remains runtime-only verification.
+
+### Hosted-only ship from a workstation
+
+On a workstation where full verification and image builds belong on other hosts, invoke the normal
+ship with `HYPERCAL_HOSTED_ONLY=1 gh ship <PR> --task GH-<issue>`. The environment setting survives the
+shared ship, canonical-checkout transition and removal of the PR worktree; the exact merged
+`post-ship-deploy.py` reads it. Review, acceptance, CI, Stage QA, release locks and live receipt checks
+are unchanged. Without this setting the existing fallback policy remains in effect. Only `0` and `1`
+are accepted; the wrapper refuses an invalid value before calling shared ship or merging the PR.
+The post-ship script validates direct invocations as well.
+
+In this mode, a merged revision whose CI/CD run has not appeared is recorded as `hosted_missing`.
+A failed run with proven runner unavailability is recorded as `hosted_unavailable`. Both return exit
+75 and stop before loading or executing the local verification/build/deploy script. They do not mean
+the release is deployed. Queued or running hosted deployments remain `hosted_pending`; actual job
+failures, API failures and missing live evidence remain failures rather than authorizing a fallback.
+
+The mode is explicit for each invocation: the saved result is diagnostic state, not a persistent
+policy setting. Always repeat `--hosted-only` (or keep `HYPERCAL_HOSTED_ONLY=1`) when resuming on this
+workstation. No background task resumes a deferred release. Reconcile the exact merged SHA, current
+release owner and hosted run before resuming. Once the hosted run is available, use the script from
+that accepted revision:
+
+```bash
+python3 scripts/post-ship-deploy.py --repo <canonical-checkout> --pr <PR> --sha <merged-sha40> --hosted-only
+```
+
+Keeping `HYPERCAL_HOSTED_ONLY=1` has the same effect. Only a matching verified runtime receipt returns
+deployment success. Resume never rebuilds locally in this mode; hosted runner availability must be
+restored through the ordinary hosted workflow.
 
 ## Local deploy fallback
 

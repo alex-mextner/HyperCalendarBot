@@ -244,6 +244,95 @@ class DeployContractTests(unittest.TestCase):
         self.assertEqual(self.status()["state"], "hosted_pending")
         self.assertEqual([a[0] for a, _ in fake.calls].count("ssh"), 1)
 
+    def invoke_hosted_only_main(self, fake, *, flag=False, setting="1"):
+        deploy = module.deploy
+        argv = ["post-ship-deploy", "--repo", str(self.root), "--pr", "42", "--sha", SHA]
+        if flag:
+            argv.append("--hosted-only")
+        def call_deploy(repo, pr, sha, **options):
+            return deploy(repo, pr, sha, call=fake, sleep=lambda _: None, **options)
+        with (
+            unittest.mock.patch.dict(os.environ, {"HYPERCAL_HOSTED_ONLY": setting}),
+            unittest.mock.patch.object(sys, "argv", argv),
+            unittest.mock.patch.object(module, "deploy", side_effect=call_deploy),
+            unittest.mock.patch("builtins.print") as printed,
+        ):
+            code = module.main()
+        return code, json.loads(printed.call_args.args[0])
+
+    def assert_no_local_fallback(self, fake):
+        self.assertNotIn(("git", "show"), self.heads(fake))
+        self.assertFalse(any(args[0] in ("bash", "bun", "docker", "container") for args, _ in fake.calls))
+
+    def test_hosted_only_env_defers_a_missing_run_without_fetching_or_running_the_fallback(self):
+        fake = FakeCommands(self.root, "none")
+        code, outcome = self.invoke_hosted_only_main(fake)
+        self.assertEqual(code, 75)
+        self.assertEqual(outcome["state"], "hosted_missing")
+        self.assertIn("not appeared", outcome["reason"])
+        self.assertEqual(self.status(), outcome)
+        self.assertFalse(fake.deployed)
+        self.assert_no_local_fallback(fake)
+
+    def test_hosted_only_env_distinguishes_proven_runner_unavailability(self):
+        fake = FakeCommands(self.root, "unavailable-with-skipped")
+        code, outcome = self.invoke_hosted_only_main(fake)
+        self.assertEqual(code, 75)
+        self.assertEqual(outcome["state"], "hosted_unavailable")
+        self.assertIn("runner", outcome["reason"])
+        self.assertEqual(self.status(), outcome)
+        self.assertFalse(fake.deployed)
+        self.assert_no_local_fallback(fake)
+
+    def test_hosted_only_flag_preserves_pending_and_live_receipt_verification(self):
+        cases = [
+            (FakeCommands(self.root, "active"), 75, "hosted_pending"),
+            (FakeCommands(self.root, "success"), 1, "failed"),
+            (Scripted(FakeCommands(self.root, "success")).on(
+                ("ssh",), in_order(json.dumps(snapshot("c" * 40)), json.dumps(snapshot()))
+            ), 0, "verified"),
+        ]
+        for fake, expected_code, state in cases:
+            with self.subTest(state=state):
+                code, outcome = self.invoke_hosted_only_main(fake, flag=True, setting="0")
+                self.assertEqual((code, outcome["state"]), (expected_code, state))
+                self.assertEqual((self.status()["state"], self.status()["target"]), (state, SHA))
+                self.assert_no_local_fallback(fake)
+
+    def test_hosted_only_does_not_convert_real_job_or_metadata_failures_into_a_deferred_run(self):
+        failed_job = {
+            "status": "completed", "conclusion": "failure", "runner_id": 9,
+            "runner_name": "hosted-arm", "steps": [{"name": "Build", "conclusion": "failure"}],
+        }
+        real_failure = Scripted(FakeCommands(self.root, "failed")).on(
+            ("gh", "api"), json.dumps({"jobs": [failed_job], "total_count": 1})
+        )
+        for fake in [real_failure, FakeCommands(self.root, "metadata-error")]:
+            with self.subTest(fake=type(fake).__name__):
+                code, outcome = self.invoke_hosted_only_main(fake)
+                self.assertEqual((code, outcome["state"]), (1, "failed"))
+                self.assertEqual(self.status()["state"], "failed")
+                self.assert_no_local_fallback(fake)
+
+    def test_hosted_only_resume_reconciles_the_verified_runtime(self):
+        fake = FakeCommands(self.root, "none")
+        self.assertEqual(self.invoke_hosted_only_main(fake)[0], 75)
+        fake.deployed = True
+        code, outcome = self.invoke_hosted_only_main(fake)
+        self.assertEqual((code, outcome["state"]), (0, "already_deployed"))
+        self.assertEqual(outcome["image"], IMAGE)
+        self.assertEqual(self.status(), outcome)
+        self.assert_no_local_fallback(fake)
+
+    def test_invalid_hosted_only_setting_is_refused_before_remote_or_local_commands(self):
+        for setting in ["", "true", "typo"]:
+            with self.subTest(setting=setting):
+                fake = FakeCommands(self.root, "none")
+                code, outcome = self.invoke_hosted_only_main(fake, setting=setting)
+                self.assertEqual((code, outcome["state"]), (1, "failed"))
+                self.assertIn("HYPERCAL_HOSTED_ONLY", outcome["reason"])
+                self.assertEqual(fake.calls, [])
+
     def test_local_fallback_runs_exact_blob_in_order_and_records_progress(self):
         fake = FakeCommands(self.root, "none")
         seen = {}
@@ -344,6 +433,8 @@ class MainExitCodeTests(unittest.TestCase):
             ("busy", 75),
             ("superseded", 75),
             ("hosted_pending", 75),
+            ("hosted_missing", 75),
+            ("hosted_unavailable", 75),
         ]:
             with self.subTest(state=state):
                 got, call = self.run_main({"state": state, "target": SHA})
