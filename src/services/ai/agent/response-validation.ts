@@ -1,6 +1,8 @@
 // Validates the turn's final prose before it is trusted: always for tool-less prose, plus factual
-// claims the run's tools cannot support. A rejected answer gets one corrective retry with tools,
-// and a retry is never approval — unverified text stays out of delivery and history.
+// claims the run's tools cannot support. Prose repair must not replay a completed preceding write;
+// a corrective retry is never approval — unverified text stays out of delivery and history.
+import { z } from 'zod';
+import { jsonCodec } from '../../../utils/json-codec.ts';
 import { logger } from '../../../utils/logger.ts';
 import {
   shouldValidateResponse,
@@ -9,15 +11,29 @@ import {
   validateResponse,
 } from '../response-validator.ts';
 import { buildUserProfileEvidence } from '../system-prompt.ts';
+import { isMutationTool } from '../tool-executor.ts';
 import { isSkipText, toolDefinitionsFor } from './round-support.ts';
 import { requestBudgetSpent } from './run-limits.ts';
 import type { TurnEnv, TurnState } from './turn-state.ts';
 import { runRetryAfterRejection, type ValidationRetryOutcome } from './validation-retry.ts';
 
+const PreviousToolInputCodec = jsonCodec(z.json());
+
 const aiLogger = logger.child({ module: 'ai-agent' });
 
 /** What the validator is shown: the user's request, the run's tool evidence, and the prose. */
 type ProseEvidence = Parameters<typeof shouldValidateResponse>[0];
+
+/** Historical writes block tool-based prose repair without becoming this turn's execution results. */
+function hasPreviousCompletedWrite(previous: ProseEvidence['previousTurn']): boolean {
+  return (
+    previous?.tools.some((tool) => {
+      if (!tool.success) return false;
+      const parsed = PreviousToolInputCodec.safeParse(tool.input);
+      return parsed.success && isMutationTool(tool.name, parsed.data);
+    }) ?? false
+  );
+}
 
 /** A supplement is dropped, not retried, when it states facts its own reads do not back. */
 function supplementIsRejected(env: TurnEnv, state: TurnState, evidence: ProseEvidence): boolean {
@@ -104,6 +120,14 @@ async function validateWithRetry(env: TurnEnv, state: TurnState, evidence: Prose
     );
     return true;
   }
+  // This check uses complete persisted receipts even when their validator block exceeded its size limit.
+  if (hasPreviousCompletedWrite(evidence.previousTurn)) {
+    aiLogger.warn(
+      { userId: ctx.user.telegram_id, requestId: env.requestId },
+      'Persisted write receipt before ask_user — no tool retry for unverified prose',
+    );
+    return true;
+  }
   aiLogger.info(
     {
       userId: ctx.user.telegram_id,
@@ -145,6 +169,7 @@ export async function settleFinalResponse(env: TurnEnv, state: TurnState): Promi
     userMessage: ctx.messageText,
     timezone: ctx.user.timezone,
     tools: env.ledger.toolEvidence,
+    previousTurn: state.previousTurn,
     response: state.pendingResponseText.trim(),
   };
 

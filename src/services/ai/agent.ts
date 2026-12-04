@@ -19,6 +19,7 @@ import {
   regroupToolCallBlocks,
   sanitizeMessages,
 } from './agent/message-sanitizer.ts';
+import { previousTurnEvidence } from './agent/previous-turn-evidence.ts';
 import { announceExpiredQueueLease, prepareQueuedTurn, showTypingWhileQueued, turnIds } from './agent/queued-turn.ts';
 import { settleFinalResponse } from './agent/response-validation.ts';
 import { type RetryOutcome, storeRetryAfterFailure } from './agent/retry-store.ts';
@@ -239,6 +240,7 @@ export class CalendarBotAgent {
     const history = ctx.chatHistory.getRecent(ctx.user.telegram_id, 30, ctx.deferredTurnRowIds?.());
     // A bare "Да" answers the ask_user of the conversation it was saved to: the group's own.
     const turnHistory = relevantHistoryRows(ctx, history, 30);
+    state.previousTurn = previousTurnEvidence(ctx, turnHistory);
     ctx.dayReferences = resolveTurnDayReferences(ctx.messageText, turnHistory, new Date(), ctx.user.timezone);
     const { systemParts, messages: rawHistoryMessages } = await waitForAbort(
       () => this.buildMessages(ctx, history, summaryStream, requestSignal),

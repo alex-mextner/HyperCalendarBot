@@ -18,7 +18,7 @@ import type { WorkflowSession, WorkflowSessionStore } from '../pipeline/types.ts
 import type { BotCommandContext } from '../types.ts';
 import { isGroupRelevant, mentionsBot, startsWithCalendarAddress } from './group-message-filter.ts';
 import { tryHandleAdminSessions } from './message/admin-sessions.ts';
-import { buildAgentContextFactory } from './message/agent-context.ts';
+import { buildAgentContextFactory, groupSessionResponseTracker } from './message/agent-context.ts';
 import { createIntentLayerFor, type IntentLayerShared, rememberMentionedEvent } from './message/intent-layer.ts';
 import { handlePrivateLocation } from './message/location-message.ts';
 import { handleProposeTimeInput } from './message/propose-time.ts';
@@ -273,23 +273,6 @@ function groupMessagePrefix(ctx: BotCommandContext, isGroup: boolean): string {
   // GramIO's MessageContext exposes .id as the Telegram message_id via NodeMixinMetadata
   const msgIdPart = ctx.id ? `, msg_id:${ctx.id}` : '';
   return `[Group: ${groupName}, From: ${senderName}${msgIdPart}] `;
-}
-
-/** Keeps the group's bot session alive: refresh while one is active, otherwise open a new one. */
-function groupSessionResponseTracker(
-  deps: MessageHandlerDeps,
-  chatId: number,
-  userId: number,
-): ((messageId: number) => void) | undefined {
-  const sessions = deps.groupSessions;
-  if (!sessions) return undefined;
-  return (messageId) => {
-    if (sessions.hasActiveSession(chatId)) {
-      sessions.refresh(chatId, messageId);
-    } else {
-      sessions.activate(chatId, userId, messageId);
-    }
-  };
 }
 
 async function runPipelineWithTyping(run: () => Promise<void>, chatId: number, botToken: string): Promise<void> {

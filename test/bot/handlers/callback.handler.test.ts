@@ -136,7 +136,7 @@ describe('createCallbackHandler', () => {
       Object.assign(ctx.message, { text: question, entities: [{ payload: bold }] });
       await aiButtonHandler(onAiButtonClick)(ctx);
       expect(ctx.editText).toHaveBeenCalledWith(`${question}\n\n✅ Да`, { entities: [bold] });
-      expect(onAiButtonClick).toHaveBeenCalledWith(100, 100, 'Да');
+      expect(onAiButtonClick).toHaveBeenCalledWith(100, 100, 'Да', undefined);
     });
 
     test('on a message whose text is unavailable still records the answer', async () => {
@@ -144,7 +144,7 @@ describe('createCallbackHandler', () => {
       const ctx = makeCtx('ai_btn:Да');
       await aiButtonHandler(onAiButtonClick)(ctx);
       expect(ctx.editText).toHaveBeenCalledWith('✅ Да', { entities: [] });
-      expect(onAiButtonClick).toHaveBeenCalledWith(100, 100, 'Да');
+      expect(onAiButtonClick).toHaveBeenCalledWith(100, 100, 'Да', undefined);
     });
 
     test('records the answer alone when question plus answer is too long, and still continues', async () => {
@@ -156,7 +156,7 @@ describe('createCallbackHandler', () => {
       Object.assign(ctx.message, { text: 'x'.repeat(4096) });
       await aiButtonHandler(onAiButtonClick)(ctx);
       expect(editText).toHaveBeenLastCalledWith('✅ Да');
-      expect(onAiButtonClick).toHaveBeenCalledWith(100, 100, 'Да');
+      expect(onAiButtonClick).toHaveBeenCalledWith(100, 100, 'Да', undefined);
     });
 
     // Two taps racing on the original question: the second edit changes nothing.
@@ -193,7 +193,7 @@ describe('createCallbackHandler', () => {
       ctx.editText.mockImplementation(() => Promise.reject(new Error('Too Many Requests: retry after 5')));
       await aiButtonHandler(onAiButtonClick)(ctx);
       expect(ctx.editText).toHaveBeenCalledTimes(1);
-      expect(onAiButtonClick).toHaveBeenCalledWith(100, 100, 'Да');
+      expect(onAiButtonClick).toHaveBeenCalledWith(100, 100, 'Да', undefined);
     });
 
     test('preserves a private time answer containing a colon', async () => {
@@ -202,7 +202,7 @@ describe('createCallbackHandler', () => {
       Object.assign(ctx.message, { text: 'Во сколько?' });
       await aiButtonHandler(onAiButtonClick)(ctx);
       expect(ctx.editText).toHaveBeenCalledWith('Во сколько?\n\n✅ 19:00', { entities: [] });
-      expect(onAiButtonClick).toHaveBeenCalledWith(100, 100, '19:00');
+      expect(onAiButtonClick).toHaveBeenCalledWith(100, 100, '19:00', undefined);
     });
 
     test('with userId restriction allows matching user', async () => {
@@ -213,7 +213,7 @@ describe('createCallbackHandler', () => {
       Object.assign(ctx.message, { text: 'Удалить?' });
       await aiButtonHandler(onAiButtonClick)(ctx);
       expect(ctx.editText).toHaveBeenCalledWith('Удалить?\n\n✅ Да', { entities: [] });
-      expect(onAiButtonClick).toHaveBeenCalledWith(100, 100, 'Да');
+      expect(onAiButtonClick).toHaveBeenCalledWith(100, 100, 'Да', undefined);
     });
 
     test('with userId restriction blocks wrong user', async () => {

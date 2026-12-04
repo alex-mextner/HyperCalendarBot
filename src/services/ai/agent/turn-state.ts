@@ -5,12 +5,15 @@ import type { AgentTermination } from '../request-metrics.ts';
 import type { ValidationResult } from '../response-validator.ts';
 import type { aiStreamRound } from '../streaming.ts';
 import type { MessageParam } from './message-sanitizer.ts';
+import type { PreviousTurnEvidence } from './previous-turn-evidence.ts';
 import type { RetryOutcome } from './retry-store.ts';
 import type { ValidationRetryEnv } from './validation-retry.ts';
 
 export interface TurnState {
   /** The conversation the next model round is asked to continue. */
   currentMessages: MessageParam[];
+  /** Paired receipts from the preceding ask_user turn; never added to this run's ledger. */
+  previousTurn?: PreviousTurnEvidence;
   termination: AgentTermination;
   /**
    * Last text-only assistant turn — buffered so a tool-less hallucination is not persisted to

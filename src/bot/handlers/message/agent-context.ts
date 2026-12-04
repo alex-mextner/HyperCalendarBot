@@ -5,6 +5,7 @@ import type { EventOccurrence, User } from '../../../database/types.ts';
 import { scheduleWindowAround } from '../../../services/ai/agent/queued-turn.ts';
 import type { AgentContext } from '../../../services/ai/types.ts';
 import { cmdLogger } from '../../../utils/logger.ts';
+import type { BotCallbackContext } from '../../types.ts';
 import type { MessageHandlerDeps } from './types.ts';
 
 interface AgentGroupInfo {
@@ -192,4 +193,40 @@ export function buildAgentContextFactory(deps: MessageHandlerDeps) {
     pendingGeoStore: deps.pendingGeoStore,
     weatherService: deps.weatherService,
   });
+}
+
+/** Keeps the group's bot session alive: refresh while one is active, otherwise open a new one. */
+export function groupSessionResponseTracker(
+  deps: MessageHandlerDeps,
+  chatId: number,
+  userId: number,
+): ((messageId: number) => void) | undefined {
+  const sessions = deps.groupSessions;
+  if (!sessions) return undefined;
+  return (messageId) => {
+    if (sessions.hasActiveSession(chatId)) {
+      sessions.refresh(chatId, messageId);
+    } else {
+      sessions.activate(chatId, userId, messageId);
+    }
+  };
+}
+
+/** Carry the Telegram question's group metadata into every continuation started by its callback. */
+export function buildCallbackAgentContextFactory(
+  deps: MessageHandlerDeps,
+  callback: Pick<BotCallbackContext, 'message'>,
+) {
+  const buildContext = buildAgentContextFactory(deps);
+  return (user: User, chatId: number, messageText: string, groupInfo?: AgentGroupInfo): AgentContext => {
+    if (!groupInfo?.isGroup) return buildContext(user, chatId, messageText, groupInfo);
+    const message = callback.message;
+    const sameChat = message?.chat.id === chatId;
+    return buildContext(user, chatId, messageText, {
+      ...groupInfo,
+      groupTitle: (sameChat ? message?.chat.title : groupInfo.groupTitle) || 'group',
+      topicThreadId: sameChat ? message?.threadId : groupInfo.topicThreadId,
+      onBotResponse: groupSessionResponseTracker(deps, chatId, user.telegram_id) ?? groupInfo.onBotResponse,
+    });
+  };
 }
