@@ -1,5 +1,6 @@
 // src/bot/pipeline/intent-matcher-layer.ts
 
+import { t, toLang } from '../../config/constants.ts';
 import type { ActionLogRepository } from '../../database/repositories/action-log.repository.ts';
 import type { IntentRepository } from '../../database/repositories/intent.repository.ts';
 import type { Intent, User } from '../../database/types.ts';
@@ -198,7 +199,9 @@ export function createIntentMatcherLayer(
     );
     if (result.errorCode === 'AVAILABILITY_UNAVAILABLE') {
       const message =
-        evidence === 'none' && result.response ? result.response : evidenceMessage(user.language, evidence);
+        evidence === 'none' && result.response
+          ? `${result.response}\n\n${t(toLang(user.language)).intentWorkflow.nothingChanged}`
+          : evidenceMessage(user.language, evidence);
       await deliverResponse(ctx, message, session.workflow.version === 2);
     } else {
       await ctx.send(evidenceMessage(user.language, evidence));

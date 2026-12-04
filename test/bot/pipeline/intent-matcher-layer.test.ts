@@ -810,11 +810,11 @@ describe('needsSupplement', () => {
     });
 
     test.each([
-      ['personal', 'en'],
-      ['group', 'en'],
-      ['personal', 'ru'],
-      ['group', 'ru'],
-    ] as const)('a resumed %s read preserves its %s explanation without replaying', async (scope, language) => {
+      ['personal', 'en', 'Nothing was changed.'],
+      ['group', 'en', 'Nothing was changed.'],
+      ['personal', 'ru', 'Ничего не изменилось.'],
+      ['group', 'ru', 'Ничего не изменилось.'],
+    ] as const)('a resumed %s read preserves its %s explanation without replaying', async (scope, language, nothingChanged) => {
       const canaryId = corruptCalendar(scope);
       fixture.ctx.user.language = language;
       const calls: string[] = [];
@@ -849,7 +849,7 @@ describe('needsSupplement', () => {
       expect(reads[0]?.errorCode).toBe('AVAILABILITY_UNAVAILABLE');
       expect(reads[0]?.error).toBeDefined();
       expect(botCtx.send).toHaveBeenCalledTimes(2);
-      expect(botCtx.send).toHaveBeenLastCalledWith(reads[0]?.error, {
+      expect(botCtx.send).toHaveBeenLastCalledWith(`${reads[0]?.error}\n\n${nothingChanged}`, {
         parse_mode: 'HTML',
         reply_markup: { remove_keyboard: true, selective: true },
       });

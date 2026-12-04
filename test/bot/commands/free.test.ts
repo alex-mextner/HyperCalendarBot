@@ -212,10 +212,10 @@ describe('handleFree', () => {
     });
 
     test.each([
-      ['personal', 'en', 'Cannot reliably determine free time'],
-      ['personal', 'ru', 'Не могу надёжно определить свободное время'],
-      ['group', 'en', 'Cannot reliably determine free time'],
-      ['group', 'ru', 'Не могу надёжно определить свободное время'],
+      ['personal', 'en', 'Cannot reliably check availability'],
+      ['personal', 'ru', 'Не могу надёжно проверить занятость'],
+      ['group', 'en', 'Cannot reliably check availability'],
+      ['group', 'ru', 'Не могу надёжно проверить занятость'],
     ] as const)('reports %s availability as unavailable in %s', async (scope, language, expected) => {
       const { handleFree } = await import('../../../src/bot/commands/free.ts');
       const { AvailabilityUnavailableError } = await import('../../../src/services/event/event-service.ts');

@@ -6,6 +6,7 @@ import { capitalize } from '../../text-helpers.ts';
 
 export const ruWorkflow = {
   intentWorkflow: {
+    nothingChanged: 'Ничего не изменилось.',
     failedUnchanged: 'Не получилось выполнить, ничего не изменилось. Попробуй ещё раз или скажи иначе.',
     appliedIncomplete:
       'Изменение применено, но остальную часть запроса выполнить не удалось. Проверь календарь: повторять я не буду.',

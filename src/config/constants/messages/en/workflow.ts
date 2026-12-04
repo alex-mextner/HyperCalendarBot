@@ -5,6 +5,7 @@ import { capitalize } from '../../text-helpers.ts';
 
 export const enWorkflow = {
   intentWorkflow: {
+    nothingChanged: 'Nothing was changed.',
     failedUnchanged: 'I could not complete that, and nothing was changed. Please try again or rephrase.',
     appliedIncomplete:
       'The change went through, but I could not finish the rest of the request. Check your calendar; I will not repeat it.',
