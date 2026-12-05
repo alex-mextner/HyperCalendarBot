@@ -391,6 +391,7 @@ def smoke_command(config, python, sha, ready, cases_file):
         python,
         str(SMOKE_SCRIPT),
         "run",
+        "--prepare-onboarding",
         "--cases-json",
         cases_file,
         "--username",

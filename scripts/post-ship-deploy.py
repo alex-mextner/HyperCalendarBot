@@ -137,7 +137,8 @@ def public_base_url():
 BASE=public_base_url()
 def body(path):
  try:
-  with urllib.request.urlopen(BASE+'/'+path,timeout=10) as r:
+  request=urllib.request.Request(BASE+'/'+path,headers={'User-Agent':'HyperCalendarBot-release-probe/1.0'})
+  with urllib.request.urlopen(request,timeout=10) as r:
    return r.read(256).decode().strip()
  except Exception:
   return None
@@ -253,17 +254,18 @@ def failed_run_jobs(repo, name, workflow, call):
     return jobs
 
 
-def inspect_hosted(repo, name, sha, call, sleep=time.sleep):
+def inspect_hosted(repo, name, sha, call, sleep=time.sleep, *, hosted_only=False):
     workflows = hosted_runs(repo, name, sha, call, sleep)
     if not workflows:
-        return "local"
+        return "hosted_missing" if hosted_only else "local"
     workflow = workflows[0]
     if not isinstance(workflow, dict) or workflow.get("headSha") != sha:
         raise DeploymentError("workflow SHA mismatch")
     jobs = None
     if workflow.get("status") == "completed" and workflow.get("conclusion") == "failure":
         jobs = failed_run_jobs(repo, name, workflow, call)
-    return hosted_action(workflow, jobs)
+    action = hosted_action(workflow, jobs)
+    return "hosted_unavailable" if hosted_only and action == "local" else action
 
 
 def merged_target(repo, pr, sha, call):
@@ -362,7 +364,7 @@ def run_local_fallback(repo, sha, acquired, call):
         )
 
 
-def run_release(repo, name, sha, probe, acquired, state_path, call, sleep):
+def run_release(repo, name, sha, probe, acquired, state_path, call, sleep, *, hosted_only=False):
     """The release phases under the lock; every state, including failure, is recorded."""
     result = functools.partial(write_result, state_path, sha)
     try:
@@ -371,9 +373,16 @@ def run_release(repo, name, sha, probe, acquired, state_path, call, sleep):
         before = probe()
         if runtime_matches(before, sha):
             return result("already_deployed", **live_fields(before))
-        action = inspect_hosted(repo, name, sha, call, sleep)
+        action = inspect_hosted(repo, name, sha, call, sleep, hosted_only=hosted_only)
         if action == "hosted_pending":
             return result(action)
+        if action in ("hosted_missing", "hosted_unavailable"):
+            reason = (
+                "The merged revision's CI/CD run has not appeared within the lookup window"
+                if action == "hosted_missing"
+                else "CI/CD could not obtain a hosted runner"
+            )
+            return result(action, reason=f"{reason}; local fallback is disabled by hosted-only mode")
         if action == "hosted_success":
             return result(
                 "verified",
@@ -396,7 +405,7 @@ def run_release(repo, name, sha, probe, acquired, state_path, call, sleep):
         raise
 
 
-def deploy(repo, pr, sha, *, call=run, sleep=time.sleep):
+def deploy(repo, pr, sha, *, call=run, sleep=time.sleep, hosted_only=False):
     repo, git_dir, name = merged_target(repo, pr, sha, call)
     host, directory = deploy_destination()
     with release_lock(git_dir) as acquired:
@@ -404,7 +413,7 @@ def deploy(repo, pr, sha, *, call=run, sleep=time.sleep):
             return {"state": "busy", "target": sha}
         probe = functools.partial(snapshot_remote, repo, host, directory, call)
         state_path = git_dir / "post-ship-release.json"
-        return run_release(repo, name, sha, probe, acquired, state_path, call, sleep)
+        return run_release(repo, name, sha, probe, acquired, state_path, call, sleep, hosted_only=hosted_only)
 
 
 def main():
@@ -412,9 +421,16 @@ def main():
     parser.add_argument("--repo", required=True)
     parser.add_argument("--pr", required=True, type=int)
     parser.add_argument("--sha", required=True)
+    parser.add_argument(
+        "--hosted-only", action="store_true",
+        help="Never run the local verify/build/deploy fallback (also HYPERCAL_HOSTED_ONLY=1)",
+    )
     args = parser.parse_args()
     try:
-        outcome = deploy(args.repo, args.pr, args.sha)
+        setting = os.environ.get("HYPERCAL_HOSTED_ONLY", "0")
+        if setting not in ("0", "1"):
+            raise DeploymentError("HYPERCAL_HOSTED_ONLY must be 0 or 1")
+        outcome = deploy(args.repo, args.pr, args.sha, hosted_only=args.hosted_only or setting == "1")
     except (DeploymentError, OSError, subprocess.TimeoutExpired) as error:
         print(
             json.dumps({"state": "failed", "target": args.sha, "reason": str(error)}),

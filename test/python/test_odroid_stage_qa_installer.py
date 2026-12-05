@@ -4,6 +4,7 @@ Shared fixtures live in odroid_stage_qa_support.py."""
 
 import json
 import os
+import shlex
 import shutil
 import stat
 import subprocess
@@ -47,6 +48,14 @@ class Installer(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp()).resolve()
         self.addCleanup(shutil.rmtree, self.tmp, True)
+        # The test host may provide git through mamba/Homebrew, outside the root installer's SAFE_PATH.
+        # Expose only that real tool in the copied installer's private command directory.
+        git = shutil.which("git")
+        self.assertIsNotNone(git, "git is required by the installer fixture")
+        self.git_binary = Path(git).resolve()
+        self.commands = self.tmp / "commands"
+        self.commands.mkdir()
+        (self.commands / "git").symlink_to(self.git_binary)
         self.src = self.tmp / "checkout"
         (self.src / "scripts").mkdir(parents=True)
         self.lib = self.tmp / "usr/lib/hypercal-stage"
@@ -97,6 +106,10 @@ class Installer(unittest.TestCase):
                     "readonly RUNNER_HOME=/var/lib/hcb-qa-runner\n",
                     f"readonly RUNNER_HOME={self.runner_home}\n",
                 ),
+                (
+                    "readonly SAFE_PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\n",
+                    f"readonly SAFE_PATH={shlex.quote(str(self.commands))}:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\n",
+                ),
                 # The copy runs as the test user, which may not chown to root.
                 ("install -d -m 0755 -o root -g root --", "install -d -m 0755 --"),
             ],
@@ -143,6 +156,22 @@ class Installer(unittest.TestCase):
             timeout=60,
             check=False,
         )
+
+    def test_the_copied_installer_uses_the_fixture_git(self):
+        # Record dispatch, then execute real git; no repository or provenance checks are stubbed.
+        marker = self.tmp / "git-invoked"
+        command = self.commands / "git"
+        command.unlink()
+        command.write_text(
+            "#!/bin/bash\n"
+            f"printf '%s\\n' invoked >> {shlex.quote(str(marker))}\n"
+            f"exec {shlex.quote(str(self.git_binary))} \"$@\"\n"
+        )
+        command.chmod(0o755)
+        result = self.install()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(marker.is_file(), "the installer bypassed its fixture git")
+        self.assertIn("invoked", marker.read_text())
 
     def test_fresh_install_copies_exactly_the_lib_files_and_the_entry(self):
         result = self.install()

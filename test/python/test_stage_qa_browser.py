@@ -365,9 +365,9 @@ class Verdicts(BrowserCase):
         self.assert_result(out, "passed", cases=6, failed=0)
         record = self.smoke()
         argv = record["argv"]
-        self.assertEqual(argv[:2], ["run", "--cases-json"])
+        self.assertEqual(argv[:3], ["run", "--prepare-onboarding", "--cases-json"])
         self.assertEqual(
-            argv[3:],
+            argv[4:],
             [
                 "--username",
                 USERNAME,
@@ -391,8 +391,8 @@ class Verdicts(BrowserCase):
         )
         self.assertEqual(record["cases"], cases)
         self.assertEqual(record["cases_mode"], 0o600)
-        self.assertFalse(Path(argv[2]).exists(), "the cases file must be removed after the run")
-        self.assertEqual(Path(argv[2]).parent, self.state)
+        self.assertFalse(Path(argv[3]).exists(), "the cases file must be removed after the run")
+        self.assertEqual(Path(argv[3]).parent, self.state)
         self.assertEqual(stat.S_IMODE((self.state / "receipts").stat().st_mode), 0o700)
 
     def test_smoke_runs_in_its_own_session_with_no_stdin(self):
