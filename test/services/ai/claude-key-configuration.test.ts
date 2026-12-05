@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, expect, test } from 'bun:test';
+import OpenAI from 'openai';
 import { loadConfig } from '../../../src/config/env.ts';
+import { withClaudeCredentials } from '../../../src/services/ai/claude-client-pool.ts';
 import { claudeClient, resetClients } from '../../../src/services/ai/clients.ts';
 import { buildFastChain, buildRoleChain, buildSmartChain } from '../../../src/services/ai/streaming/chains.ts';
 
@@ -55,4 +57,66 @@ test('rotating or adding the backup invalidates a previously exhausted durable c
   expect(before).toBeTruthy();
   expect(added).not.toBe(before);
   expect(rotated).not.toBe(added);
+});
+
+test('fallback 2 alone enables Claude and changes durable circuit identity when added', () => {
+  delete process.env.CLAUDE_API_TOKEN;
+  delete process.env.CLAUDE_API_TOKEN2;
+  process.env.CLAUDE_API_TOKEN3 = ' third ';
+  expect(claudeClient().apiKey).toBe('third');
+  const cfg = loadConfig();
+  expect(cfg.CLAUDE_API_TOKEN3).toBe(' third ');
+  expect(buildSmartChain(cfg)[0]?.provider).toBe('claude');
+  expect(buildFastChain(cfg)[0]?.provider).toBe('claude');
+  cfg.AI_ROLE_CHAINS.executor = [{ provider: 'claude' }];
+  expect(buildRoleChain('executor', cfg)[0]?.provider).toBe('claude');
+  process.env.CLAUDE_API_TOKEN = 'primary';
+  process.env.CLAUDE_API_TOKEN2 = 'backup';
+  const withThird = buildSmartChain(loadConfig())[0]?.circuitKey;
+  process.env.CLAUDE_API_TOKEN3 = 'replacement-third';
+  expect(buildSmartChain(loadConfig())[0]?.circuitKey).not.toBe(withThird);
+  delete process.env.CLAUDE_API_TOKEN3;
+  expect(buildSmartChain(loadConfig())[0]?.circuitKey).not.toBe(withThird);
+});
+
+test('rotates to fallback 2 after both preceding credentials are rejected', async () => {
+  process.env.CLAUDE_API_TOKEN = 'primary';
+  process.env.CLAUDE_API_TOKEN2 = 'secondary';
+  process.env.CLAUDE_API_TOKEN3 = 'third';
+  const attempts: (string | null)[] = [];
+  const result = await withClaudeCredentials(
+    claudeClient(),
+    async (client) => {
+      attempts.push(client.apiKey);
+      if (attempts.length < 3) {
+        throw OpenAI.APIError.generate(401, { error: { message: 'synthetic rejection' } }, undefined, new Headers());
+      }
+      return 'ok';
+    },
+    { timeoutMs: 1000 },
+  );
+  expect(result).toBe('ok');
+  expect(attempts).toEqual(['primary', 'secondary', 'third']);
+});
+
+test('adding fallback 2 preserves the primary header budget and availability', async () => {
+  process.env.CLAUDE_API_TOKEN = 'primary';
+  process.env.CLAUDE_API_TOKEN2 = 'secondary';
+  process.env.CLAUDE_API_TOKEN3 = 'third';
+  const client = claudeClient();
+  const attempts: (string | null)[] = [];
+  const result = await withClaudeCredentials(
+    client,
+    async (credential) => {
+      attempts.push(credential.apiKey);
+      if (credential.apiKey === 'primary') await Bun.sleep(1600);
+      return credential.apiKey;
+    },
+    { timeoutMs: 4000 },
+  );
+  expect(result).toBe('primary');
+  expect(attempts).toEqual(['primary']);
+  expect(await withClaudeCredentials(client, async (credential) => credential.apiKey, { timeoutMs: 1000 })).toBe(
+    'primary',
+  );
 });

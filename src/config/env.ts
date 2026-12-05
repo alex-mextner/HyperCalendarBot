@@ -102,6 +102,8 @@ export interface EnvConfig {
   CLAUDE_API_TOKEN?: string;
   /** Independent backup credential, used with the same Claude models and request settings. */
   CLAUDE_API_TOKEN2?: string;
+  /** Second backup, attempted after the primary and first backup using the same request. */
+  CLAUDE_API_TOKEN3?: string;
   CLAUDE_MODEL?: string;
   CLAUDE_FAST_MODEL?: string;
   /** Native Messages by default; openai is a scoped transport rollback without changing provider order. */
@@ -294,6 +296,7 @@ export function loadConfig(): EnvConfig {
     GROQ_API_KEY: optionalEnv('GROQ_API_KEY'),
     CLAUDE_API_TOKEN: optionalEnv('CLAUDE_API_TOKEN'),
     CLAUDE_API_TOKEN2: optionalEnv('CLAUDE_API_TOKEN2'),
+    CLAUDE_API_TOKEN3: optionalEnv('CLAUDE_API_TOKEN3'),
     CLAUDE_MODEL: optionalEnv('CLAUDE_MODEL'),
     CLAUDE_FAST_MODEL: optionalEnv('CLAUDE_FAST_MODEL'),
     AI_CLAUDE_TRANSPORT: claudeTransport,

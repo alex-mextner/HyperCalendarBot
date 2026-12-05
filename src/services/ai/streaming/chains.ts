@@ -168,7 +168,10 @@ export function buildSmartChain(cfg: EnvConfig): ProviderSlot[] {
   return buildChain('smart', cfg.AI_SMART_CHAIN, {
     zai: { model: cfg.ZAI_MODEL, apiKey: cfg.ZAI_API_KEY, baseUrl: cfg.ZAI_BASE_URL },
     hf: { model: cfg.HF_MODEL, apiKey: cfg.HF_TOKEN, baseUrl: cfg.HF_BASE_URL },
-    claude: { model: cfg.CLAUDE_MODEL, apiKey: claudeCredentialScope(cfg.CLAUDE_API_TOKEN, cfg.CLAUDE_API_TOKEN2) },
+    claude: {
+      model: cfg.CLAUDE_MODEL,
+      apiKey: claudeCredentialScope(cfg.CLAUDE_API_TOKEN, cfg.CLAUDE_API_TOKEN2, cfg.CLAUDE_API_TOKEN3),
+    },
     openrouter: {
       model: cfg.OPENROUTER_MODEL,
       apiKey: cfg.OPENROUTER_API_KEY,
@@ -183,7 +186,7 @@ export function buildFastChain(cfg: EnvConfig): ProviderSlot[] {
     hf: { model: cfg.HF_FAST_MODEL, apiKey: cfg.HF_TOKEN, baseUrl: cfg.HF_BASE_URL },
     claude: {
       model: cfg.CLAUDE_FAST_MODEL,
-      apiKey: claudeCredentialScope(cfg.CLAUDE_API_TOKEN, cfg.CLAUDE_API_TOKEN2),
+      apiKey: claudeCredentialScope(cfg.CLAUDE_API_TOKEN, cfg.CLAUDE_API_TOKEN2, cfg.CLAUDE_API_TOKEN3),
     },
     openrouter: {
       model: cfg.OPENROUTER_FAST_MODEL,
@@ -203,7 +206,10 @@ function providerAccount(cfg: EnvConfig, provider: ProviderId): { apiKey?: strin
     case 'hf':
       return { apiKey: cfg.HF_TOKEN, baseUrl: cfg.HF_BASE_URL, model: cfg.HF_MODEL };
     case 'claude':
-      return { apiKey: claudeCredentialScope(cfg.CLAUDE_API_TOKEN, cfg.CLAUDE_API_TOKEN2), model: cfg.CLAUDE_MODEL };
+      return {
+        apiKey: claudeCredentialScope(cfg.CLAUDE_API_TOKEN, cfg.CLAUDE_API_TOKEN2, cfg.CLAUDE_API_TOKEN3),
+        model: cfg.CLAUDE_MODEL,
+      };
     case 'openrouter':
       return { apiKey: cfg.OPENROUTER_API_KEY, baseUrl: cfg.OPENROUTER_BASE_URL, model: cfg.OPENROUTER_MODEL };
   }

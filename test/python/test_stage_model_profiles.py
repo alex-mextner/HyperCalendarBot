@@ -135,12 +135,32 @@ class StageModelProfiles(StageWorld):
     def test_glm_overrides_only_fixed_model_and_chain_keys(self):
         self.check_fixed_profile("glm", "ZAI", "glm-5.3", "zai", "ZAI_API_KEY")
 
-    def test_opus_accepts_the_existing_second_credential(self):
-        self.append_production([("CLAUDE_API_TOKEN", '""'), ("CLAUDE_API_TOKEN2", "synthetic-second-token")])
+    def test_opus_accepts_either_backup_credential_alone(self):
+        for credential in ("CLAUDE_API_TOKEN2", "CLAUDE_API_TOKEN3"):
+            with self.subTest(credential):
+                self.build()
+                self.append_production([("CLAUDE_API_TOKEN", '""'), (credential, "synthetic-backup-token")])
+                result = self.run_arguments([SHA, "opus"])
+                self.assertOutcome(result, 0, "passed")
+                self.assertEqual(self.environment()["CLAUDE_MODEL"], "claude-opus-5-5")
+                self.assertNotIn("synthetic-backup-token", result.stdout + result.stderr + self.record_text())
+
+    def test_opus_rejects_the_empty_third_credential_example(self):
+        example = next(
+            line.removeprefix("# ")
+            for line in (ROOT / ".env.example").read_text().splitlines()
+            if line.startswith("# CLAUDE_API_TOKEN3=")
+        )
+        key, _, value = example.partition("=")
+        self.append_production([
+            ("CLAUDE_API_TOKEN", '""'),
+            ("CLAUDE_API_TOKEN2", '""'),
+            (key, value),
+        ])
         result = self.run_arguments([SHA, "opus"])
-        self.assertOutcome(result, 0, "passed")
-        self.assertEqual(self.environment()["CLAUDE_MODEL"], "claude-opus-5-5")
-        self.assertNotIn("synthetic-second-token", result.stdout + result.stderr + self.record_text())
+        self.assertOutcome(result, 3, "not-provisioned")
+        self.assertNotIn("STAGE_READY", result.stdout)
+        self.assertFalse(self.has_event("compose-up"))
 
     def test_missing_effective_provider_credential_refuses_before_startup(self):
         for profile, credential in (("opus", "CLAUDE_API_TOKEN"), ("glm", "ZAI_API_KEY")):

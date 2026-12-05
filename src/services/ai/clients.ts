@@ -62,7 +62,7 @@ export function claudeClient(): OpenAI {
   if (!claude) {
     const cfg = loadConfig();
     claude = createClaudeClient(
-      [cfg.CLAUDE_API_TOKEN, cfg.CLAUDE_API_TOKEN2],
+      [cfg.CLAUDE_API_TOKEN, cfg.CLAUDE_API_TOKEN2, cfg.CLAUDE_API_TOKEN3],
       {
         baseURL: 'https://api.anthropic.com/v1/',
         defaultHeaders: { 'anthropic-version': '2023-06-01' },

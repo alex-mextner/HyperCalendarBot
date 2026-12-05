@@ -32,11 +32,9 @@ export function usesNativeClaude(client: OpenAI): boolean {
   return nativeClients.has(client);
 }
 
-/** Both credentials scope durable circuits; adding/rotating a backup must invalidate an old exhausted circuit. */
-export function claudeCredentialScope(primary?: string, secondary?: string): string | undefined {
-  const tokens = [
-    ...new Set([primary, secondary].map((token) => token?.trim()).filter((token): token is string => !!token)),
-  ];
+/** All credentials scope durable circuits; adding/rotating a backup must invalidate an old exhausted circuit. */
+export function claudeCredentialScope(...credentials: (string | undefined)[]): string | undefined {
+  const tokens = [...new Set(credentials.map((token) => token?.trim()).filter((token): token is string => !!token))];
   return tokens.length ? tokens.join('\0') : undefined;
 }
 

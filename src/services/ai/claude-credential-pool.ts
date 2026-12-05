@@ -1,8 +1,8 @@
 import { reportTimeout } from '../incident/timeout-reporter.ts';
 
 /**
- * Same 1s floor as the streaming round budget (`roundDeadlineReached`), but never above a quarter of a short
- * budget, so a first attempt that merely used some of a 1s budget still leaves room for the backup.
+ * Same 1s floor as the streaming round budget (`roundDeadlineReached`), but never above half of the
+ * smallest reserved credential slice, so short shared budgets still leave room for later backups.
  */
 const MIN_USEFUL_ATTEMPT_MS = 1000;
 
@@ -268,6 +268,7 @@ export function createClaudeCredentialPool(
         throw new Error('Claude request budget must be positive');
       if (credentials.length === 0) throw new Error('Claude API token is not configured');
       const startedAt = performance.now();
+      const minimumRemaining = Math.min(options.timeoutMs / 2 ** credentials.length, MIN_USEFUL_ATTEMPT_MS);
       const attempted = new Set<string>();
       const failures: FailedAttempt[] = [];
       try {
@@ -280,9 +281,16 @@ export function createClaudeCredentialPool(
           const remaining = options.timeoutMs - (performance.now() - startedAt);
           if (remaining <= 0 && !lastFailure) throw new CredentialAttemptTimeoutError();
           // A sliver cannot complete a request and would cool a healthy key; keep the real failure instead.
-          if (lastFailure && remaining < Math.min(options.timeoutMs / 4, MIN_USEFUL_ATTEMPT_MS)) break;
+          if (lastFailure && remaining < minimumRemaining) break;
           attempted.add(token);
-          const result = await attempt(operation, token, remaining / eligible.length, options, lastFailure);
+          // Reserve half for later credentials without shrinking the primary's two-key header budget.
+          const result = await attempt(
+            operation,
+            token,
+            remaining / Math.min(eligible.length, 2),
+            options,
+            lastFailure,
+          );
           if (result.ok) {
             reportKeyTimeouts(failures, { ok: true });
             return result.value;
