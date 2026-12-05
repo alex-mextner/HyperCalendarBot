@@ -164,7 +164,7 @@ chains = ("AI_SMART_CHAIN", "AI_FAST_CHAIN", "AI_PLANNER_CHAIN",
 profiles = {
     "opus": {"provider": "claude", "model": "claude-opus-5-5",
              "model_keys": ("CLAUDE_MODEL", "CLAUDE_FAST_MODEL"),
-             "credential_keys": ("CLAUDE_API_TOKEN", "CLAUDE_API_TOKEN2")},
+             "credential_keys": ("CLAUDE_API_TOKEN", "CLAUDE_API_TOKEN2", "CLAUDE_API_TOKEN3")},
     "glm": {"provider": "zai", "model": "glm-5.3",
             "model_keys": ("ZAI_MODEL", "ZAI_FAST_MODEL"), "credential_keys": ("ZAI_API_KEY",)},
 }

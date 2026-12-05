@@ -498,7 +498,7 @@ The installed root entry accepts `hypercal-stage-qa <sha40> [default|opus|glm]` 
 | Profile | Fixed models in the generated stage environment | Smart, fast, planner, executor and repair chains | Existing provider credential required |
 | --- | --- | --- | --- |
 | `default` or omitted | Original allow-listed settings | Original allow-listed settings | Existing application requirements |
-| `opus` | `CLAUDE_MODEL` and `CLAUDE_FAST_MODEL`: `claude-opus-5-5` | `claude` | `CLAUDE_API_TOKEN` or `CLAUDE_API_TOKEN2` |
+| `opus` | `CLAUDE_MODEL` and `CLAUDE_FAST_MODEL`: `claude-opus-5-5` | `claude` | `CLAUDE_API_TOKEN`, `CLAUDE_API_TOKEN2` or `CLAUDE_API_TOKEN3` |
 | `glm` | `ZAI_MODEL` and `ZAI_FAST_MODEL`: `glm-5.3` | `zai` | `ZAI_API_KEY` |
 
 A selected profile removes duplicate occurrences of only those exact model and chain keys, then appends one fixed value for each. Credential checks use the final effective allow-listed value, so an earlier nonempty duplicate cannot hide an empty last value. Missing selected-provider configuration exits 3 as not-provisioned before waiting for the host deploy lock or loading the image. The same parser checks the final private environment again after the lock, so a credential removed meanwhile still prevents `compose up`. Provider endpoints, credentials, `AI_ROUTING`, `AI_ROUTING_USER_IDS`, transport, account exclusions and circuit/budget policies are preserved. Profiles are per-run settings in the generated stage file, never production configuration.

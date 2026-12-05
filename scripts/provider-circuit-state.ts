@@ -23,7 +23,11 @@ interface Circuit {
 const accounts: [ProviderId, string, string][] = [
   ['zai', config.ZAI_BASE_URL, config.ZAI_API_KEY],
   ['hf', config.HF_BASE_URL, config.HF_TOKEN],
-  ['claude', '', claudeCredentialScope(config.CLAUDE_API_TOKEN, config.CLAUDE_API_TOKEN2) ?? ''],
+  [
+    'claude',
+    '',
+    claudeCredentialScope(config.CLAUDE_API_TOKEN, config.CLAUDE_API_TOKEN2, config.CLAUDE_API_TOKEN3) ?? '',
+  ],
   ['openrouter', config.OPENROUTER_BASE_URL, config.OPENROUTER_API_KEY ?? ''],
 ];
 

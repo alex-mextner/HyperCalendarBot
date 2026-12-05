@@ -768,3 +768,36 @@ test.each([
       clock.mockRestore();
     }
   }));
+
+test.each([
+  { budgetMs: 60, primaryElapsedMs: 31, secondaryElapsedMs: 46, nextCredential: 'primary' },
+  { budgetMs: 4000, primaryElapsedMs: 2001, secondaryElapsedMs: 3001, nextCredential: 'backup' },
+])('third credential answers after two late header timeouts within $budgetMs ms', (scenario) =>
+  withCountingReporter(async (reporter) => {
+    const clock = spyOn(performance, 'now').mockReturnValue(0);
+    const seen: string[] = [];
+    const pool = createClaudeCredentialPool(['primary', 'backup', 'third']);
+    try {
+      const result = await pool.run(
+        async (token, signal) => {
+          seen.push(token);
+          if (token === 'third') return 'third answered';
+          signal.addEventListener(
+            'abort',
+            () => clock.mockReturnValue(token === 'primary' ? scenario.primaryElapsedMs : scenario.secondaryElapsedMs),
+            { once: true },
+          );
+          return neverAnswers(token, signal);
+        },
+        { timeoutMs: scenario.budgetMs },
+      );
+      expect(result).toBe('third answered');
+      expect(seen).toEqual(['primary', 'backup', 'third']);
+      expect(performance.now()).toBeLessThan(scenario.budgetMs);
+      expect(reporter.reports).toHaveLength(2);
+      expect(reporter.reports.every((report) => report.kind === 'claude_credential' && report.recovered)).toBe(true);
+      expect(await pool.run(async (token) => token, options)).toBe(scenario.nextCredential);
+    } finally {
+      clock.mockRestore();
+    }
+  }));
