@@ -6,6 +6,7 @@ import { CB, t, toLang } from '../../../config/constants.ts';
 import {
   AI_BUTTON_ACTION,
   AI_OPTION_ACTION,
+  ASK_USER_CANCEL_LABEL,
   type InlineKeyboardRows,
   parseAiOptionPayload,
 } from '../../../services/ai/ask-user-buttons.ts';
@@ -188,6 +189,9 @@ async function reportDeleteOutcome(
 /**
  * Acknowledges the tap, records the answer in the chat and starts the AI continuation. A callback
  * query too old to answer says nothing about the user's answer, so that failure is only logged.
+ * A tap on the cancel button ends here: the "✅ Отмена" edit is the whole answer, and no AI run
+ * means no write can follow it (production 2026-12-05: a cancel tap made the corrective retry move
+ * two events the user had not confirmed).
  */
 async function acknowledgeAndContinue(
   ctx: BotCallbackContext,
@@ -199,6 +203,10 @@ async function acknowledgeAndContinue(
   await ctx.answer().catch((err: unknown) => cmdLogger.warn({ err }, 'Failed to answer the ask_user tap'));
   const recorded = await recordAskUserAnswer(ctx, question, answerText);
   if (!recorded) return;
+  if (answerText === ASK_USER_CANCEL_LABEL) {
+    cmdLogger.info({ userId }, 'ask_user cancel tapped — recorded, no AI run started');
+    return;
+  }
   const cbChatId = ctx.chatId;
   if (onAiButtonClick && cbChatId) {
     onAiButtonClick(userId, cbChatId, answerText).catch((e) => {
@@ -207,7 +215,10 @@ async function acknowledgeAndContinue(
   }
 }
 
-/** Handler of both ask_user button forms: records the answer once and hands it to the AI. */
+/**
+ * Handler of both ask_user button forms: records the answer once and hands it to the AI, except
+ * the cancel button, which ends after the record.
+ */
 function createAskUserTapHandler(onAiButtonClick: CallbackHandlerOpts['onAiButtonClick']): CallbackHandler {
   return async (ctx, _payload, _parts, user, data) => {
     const tap = readAiButtonTap(data, isGroup(ctx), ctx.message?.replyMarkup?.payload.inline_keyboard);

@@ -15,6 +15,13 @@
 export const AI_BUTTON_ACTION = 'ai_btn';
 export const AI_OPTION_ACTION = 'ai_opt';
 
+/**
+ * The label of the cancel button every ask_user question carries (the tool adds it when the model
+ * did not). A tap on it is the bot's own answer: the tap handler records it and starts no AI run,
+ * because a cancel needs no model and a model turn could act on an earlier unconfirmed proposal.
+ */
+export const ASK_USER_CANCEL_LABEL = 'Отмена';
+
 const CALLBACK_DATA_MAX_BYTES = 64;
 
 /**
