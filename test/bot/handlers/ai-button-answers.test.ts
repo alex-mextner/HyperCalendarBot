@@ -7,6 +7,7 @@ import { describe, expect, mock, test } from 'bun:test';
 import { InlineKeyboardMarkup, type TelegramInlineKeyboardMarkup } from 'gramio';
 import type { CallbackHandlerOpts } from '../../../src/bot/handlers/callback/types.ts';
 import { t } from '../../../src/config/constants.ts';
+import { ASK_USER_CANCEL_LABEL } from '../../../src/services/ai/ask-user-buttons.ts';
 import { cyrillicOption, fakeTelegram } from '../../helpers/ask-user-keyboard.ts';
 import { makeCallbackHandler, makeCallbackTap } from '../../helpers/callback-handler.ts';
 
@@ -99,7 +100,9 @@ describe('an ask_user option of any length reaches the AI unchanged', () => {
   }
 
   test.each(
-    INCIDENT_OPTIONS.map((option, index) => [option, index] as const),
+    INCIDENT_OPTIONS.map((option, index) => [option, index] as const).filter(
+      ([option]) => option !== ASK_USER_CANCEL_LABEL,
+    ),
   )('incident question: "%s" is delivered and answered verbatim', async (option, index) => {
     const keyboard = await ask(INCIDENT_OPTIONS, false);
     const { onAiButtonClick, handler } = setup();
@@ -151,6 +154,72 @@ describe('only the asking user may answer in a group', () => {
     expect(answer).toHaveBeenCalledWith({ text: t('ru').callbackErrors.notYourQuestion, show_alert: false });
     expect(editText).not.toHaveBeenCalled();
     expect(onAiButtonClick).not.toHaveBeenCalled();
+  });
+});
+
+// Production 2026-12-05: a tap on «Отмена» went to the AI as a user message. The validator rejected
+// the model's "nothing changed" reply and the corrective retry, told to complete the calendar task,
+// moved two events the user had not confirmed. The cancel is the bot's own answer: no AI run.
+describe('a tap on the cancel button is answered by the bot alone', () => {
+  test.each([
+    ['private chat', false],
+    ['group, tapped by the asker', true],
+  ])('the question shows the cancel and the AI is not started: %s', async (_where, group) => {
+    const keyboard = await ask(['Да, перенести', 'Другое время', ASK_USER_CANCEL_LABEL], group);
+    const { onAiButtonClick, handler } = setup();
+    const { ctx, answer, editText } = tap(dataOfButton(keyboard, 2), { group, keyboard });
+
+    await handler(ctx);
+
+    expect(answer).toHaveBeenCalled();
+    expect(editText).toHaveBeenCalledWith(`${QUESTION}\n\n✅ ${ASK_USER_CANCEL_LABEL}`, { entities: [] });
+    expect(onAiButtonClick).not.toHaveBeenCalled();
+  });
+
+  test('a button sent before the index form existed is a cancel too', async () => {
+    const { onAiButtonClick, handler } = setup();
+    const { ctx, editText } = tap(`ai_btn:${ASK_USER_CANCEL_LABEL}`);
+
+    await handler(ctx);
+
+    expect(editText).toHaveBeenCalledWith(`${QUESTION}\n\n✅ ${ASK_USER_CANCEL_LABEL}`, { entities: [] });
+    expect(onAiButtonClick).not.toHaveBeenCalled();
+  });
+
+  test('two taps on the same cancel record it once and still start no AI run', async () => {
+    const keyboard = await ask(['Да', ASK_USER_CANCEL_LABEL], false);
+    const { onAiButtonClick, handler } = setup();
+    const first = tap(dataOfButton(keyboard, 1), { keyboard, messageId: 777 });
+    const second = tap(dataOfButton(keyboard, 1), { keyboard, messageId: 777 });
+
+    await handler(first.ctx);
+    await handler(second.ctx);
+
+    expect(first.editText).toHaveBeenCalledTimes(1);
+    expect(second.editText).not.toHaveBeenCalled();
+    expect(onAiButtonClick).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    'Отменить перенос',
+    'Отмена переноса',
+    'Cancel',
+  ])('an option worded like a cancel but not the cancel button still reaches the AI: %s', async (option) => {
+    const keyboard = await ask([option, 'Да'], false);
+    const { onAiButtonClick, handler } = setup();
+
+    await handler(tap(dataOfButton(keyboard, 0), { keyboard }).ctx);
+
+    expect(onAiButtonClick).toHaveBeenCalledWith(ASKER, ASKER, option);
+  });
+
+  test('the sibling option beside the cancel still reaches the AI', async () => {
+    const keyboard = await ask(['Да, перенести', ASK_USER_CANCEL_LABEL], false);
+    const { onAiButtonClick, handler } = setup();
+
+    await handler(tap(dataOfButton(keyboard, 0), { keyboard }).ctx);
+
+    expect(onAiButtonClick).toHaveBeenCalledWith(ASKER, ASKER, 'Да, перенести');
   });
 });
 
