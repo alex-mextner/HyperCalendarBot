@@ -1,6 +1,6 @@
 import { t, toLang } from '../../../config/constants.ts';
 import { logger } from '../../../utils/logger.ts';
-import { askUserInputProblem } from '../ask-user-buttons.ts';
+import { ASK_USER_CANCEL_LABEL, askUserInputProblem } from '../ask-user-buttons.ts';
 import {
   canResolveRecipientUsername,
   lookUpUsername,
@@ -114,11 +114,10 @@ export async function handleAskUser(
   if (!ctx.sender?.sendButtons) {
     return { success: false, error: 'Buttons not supported.' };
   }
-  const CANCEL = 'Отмена';
-  const cancelAdded = !askedOptions.some((o) => o === CANCEL);
-  const options = cancelAdded ? [...askedOptions, CANCEL] : askedOptions;
+  const cancelAdded = !askedOptions.some((o) => o === ASK_USER_CANCEL_LABEL);
+  const options = cancelAdded ? [...askedOptions, ASK_USER_CANCEL_LABEL] : askedOptions;
   const userId = ctx.isGroup ? ctx.user.telegram_id : undefined;
-  const problem = askUserInputProblem(question, options, cancelAdded ? CANCEL : undefined);
+  const problem = askUserInputProblem(question, options, cancelAdded ? ASK_USER_CANCEL_LABEL : undefined);
   if (problem) {
     return {
       success: false,
